@@ -1,0 +1,9 @@
+{
+  "name": "moleculer-rs-bench-js",
+  "private": true,
+  "description": "Moleculer (Node.js) benchmark subject, driven by bench/harness.mjs.",
+  "dependencies": {
+    "moleculer": "0.15.2",
+    "nats": "^2.29.3"
+  }
+}

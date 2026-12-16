@@ -17,6 +17,18 @@ Rust and Node.js services can share one cluster: they discover each other, call 
 - **Modular**: compile only the transporters and features you enable.
 - **Typed**: action params and responses are checked at compile time.
 
+## Performance
+
+Same machine, one thread each, NATS on localhost ([details and how to run](https://github.com/hotdream1990/moleculer-rs/tree/main/bench)):
+
+| | Moleculer (Node.js) | moleculer-rs |
+|---|--:|--:|
+| Local calls per second | 4.9 M | 5.6 M |
+| Local events per second | 1.6 M | 4.9 M |
+| Remote calls per second, 100 in flight | 217 k | 352 k |
+| Server memory under load | 80 MB | 9 MB |
+| Startup | 103 ms | 4.5 ms |
+
 ## Roadmap
 
 See [ROADMAP.md](https://github.com/hotdream1990/moleculer-rs/blob/main/ROADMAP.md).

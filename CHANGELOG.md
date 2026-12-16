@@ -25,7 +25,14 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - Streams, wire-compatible with Moleculer 0.15: send one with `CallOptions::stream`, read it from `Context::stream`, answer with `Context::reply_stream` and receive it with `ServiceBroker::call_stream`. Bytes or object mode.
 - Metrics: request and event metrics named as in Moleculer, custom metrics, and a Prometheus reporter (`prometheus` feature).
 - Tracing: spans with sampling that continue across nodes, custom spans, event and console exporters, and an OpenTelemetry bridge (`otel` feature).
+- Benchmarks against Moleculer (Node.js) on the same machine: `bench/run.sh`.
+- `preserve-order` feature: keep JSON object keys in arrival order, for cache keys shared with Moleculer JS.
 - Shared `Meta`: changes made by a handler flow back to the caller, also across nodes.
 - `wait_for_services`.
 - `$node` internal service: `list`, `services`, `actions`, `events`.
 - Interop check against Moleculer 0.15 (Node.js) over NATS with both serializers, TCP, Redis, MQTT, AMQP and Kafka: `interop/run.sh`.
+
+### Changed
+
+- `ServiceBroker::call` and `call_with` pick the endpoint when called and return the request future, which keeps local calls fast.
+- Minimum Rust version is 1.91.
