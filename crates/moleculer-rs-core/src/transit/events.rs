@@ -48,7 +48,7 @@ impl ServiceBroker {
             stream: None,
             deadline: None,
         };
-        deliver_local(ctx, &endpoints).await;
+        deliver_local(ctx, &endpoints, true).await;
         Ok(())
     }
 

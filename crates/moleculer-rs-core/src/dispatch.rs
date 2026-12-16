@@ -144,20 +144,44 @@ impl ServiceBroker {
         if endpoints.is_empty() {
             return Ok(());
         }
+        // Exact subscriptions already hold the name: no allocation per event.
+        let exact = endpoints
+            .iter()
+            .map(|ep| &ep.def.name)
+            .find(|n| ***n == *event);
         base.event = Some(EventInfo {
-            name: Arc::from(event),
+            name: exact.cloned().unwrap_or_else(|| Arc::from(event)),
             kind,
             groups: opts.groups,
         });
-        self.send_remote_events(&base, &endpoints, broadcast)
-            .await?;
-        deliver_local(base, &endpoints).await;
+        if endpoints.iter().any(|ep| ep.handler.is_none()) {
+            self.send_remote_events(&base, &endpoints, broadcast)
+                .await?;
+        }
+        deliver_local(base, &endpoints, false).await;
         Ok(())
     }
 }
 
-/// Calls the local handlers of `endpoints`, each with its own copy of `base`.
-pub(crate) async fn deliver_local(base: Context, endpoints: &[Arc<EventEndpoint>]) {
+/// Calls the local handlers of `endpoints`, each with its own copy of `base`. `fresh_id` gives
+/// even a lone handler a new context ID, as for events that came from another node.
+pub(crate) async fn deliver_local(base: Context, endpoints: &[Arc<EventEndpoint>], fresh_id: bool) {
+    // One local handler and nothing sent away: the base context is not used after, so it is
+    // handed over as is, keeping its ID unless asked otherwise.
+    if let [ep] = endpoints
+        && let Some(handler) = &ep.handler
+    {
+        let mut ctx = base;
+        if fresh_id {
+            ctx.id = uid();
+        }
+        ctx.service = Some(ep.def.service.clone());
+        let event = ctx.event.as_ref().map(|e| e.name.clone());
+        if let Err(err) = handler(ctx).await {
+            tracing::error!(event = event.as_deref(), %err, "event handler failed");
+        }
+        return;
+    }
     let deliveries = endpoints.iter().filter_map(|ep| {
         let handler = ep.handler.as_ref()?;
         let mut ctx = base.clone();
