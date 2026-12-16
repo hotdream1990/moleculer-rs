@@ -150,6 +150,12 @@ async fn main() -> Result<()> {
             udp_discovery: false,
             ..Default::default()
         })),
+        Ok("TCP-UDP") => builder.transporter(Tcp::new(TcpOptions {
+            port: 6100,
+            udp_discovery: true,
+            udp_port: 4455,
+            ..Default::default()
+        })),
         Ok("Redis") => builder.transporter(Redis::new(url)),
         Ok("MQTT") => builder.transporter(Mqtt::new(url)),
         Ok("AMQP") => builder.transporter(Amqp::new(url)),

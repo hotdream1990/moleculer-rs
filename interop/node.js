@@ -5,11 +5,14 @@ const { PassThrough, Readable } = require("stream");
 
 const url = process.argv[2] || "nats://127.0.0.1:4222";
 const tcp = process.env.TRANSPORTER === "TCP";
+const udp = process.env.TRANSPORTER === "TCP-UDP";
 const broker = new ServiceBroker({
 	nodeID: "js-node",
 	transporter: tcp
 		? { type: "TCP", options: { udpDiscovery: false, port: 6101, urls: ["127.0.0.1:6100/rust-node"] } }
-		: url,
+		: udp
+			? { type: "TCP", options: { udpDiscovery: true, udpPort: 4455, port: 6101 } }
+			: url,
 	serializer: process.env.SERIALIZER || "JSON",
 	middlewares: process.env.TRANSMIT
 		? [

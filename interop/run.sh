@@ -45,6 +45,7 @@ for serializer in ${SERIALIZERS:-JSON MsgPack}; do
 	run "$serializer" NATS "$nats_url"
 done
 run JSON TCP "$nats_url"
+run JSON TCP-UDP "$nats_url" # discovery over UDP multicast
 run JSON Redis "$redis_url"
 optional() { # transporter url-variable-name url
 	if [ -n "$3" ]; then
