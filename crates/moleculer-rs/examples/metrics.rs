@@ -49,6 +49,8 @@ async fn main() -> Result<()> {
         broker.call("math.add", json!({ "a": i, "b": 2 })).await?;
     }
     let _ = broker.call("math.fail", json!({})).await;
+    broker.emit("demo.emitted", json!({})).await?;
+    broker.broadcast_local("demo.local", json!({})).await?;
 
     println!("metrics on http://localhost:3031/metrics for a few seconds");
     tokio::time::sleep(Duration::from_secs(8)).await;

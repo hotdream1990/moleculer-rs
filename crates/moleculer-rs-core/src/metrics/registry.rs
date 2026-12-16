@@ -2,10 +2,15 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, RwLock},
+    sync::{Arc, OnceLock, RwLock},
 };
 
-use super::metric::{Metric, MetricOptions, MetricSnapshot};
+use super::{
+    broker::BrokerMetrics,
+    common::Common,
+    core::CoreMetrics,
+    metric::{Metric, MetricOptions, MetricSnapshot},
+};
 
 /// Holds all metrics of a broker. Cheap to clone.
 #[derive(Clone)]
@@ -15,6 +20,9 @@ struct Shared {
     namespace: String,
     node_id: String,
     store: RwLock<Store>,
+    core: OnceLock<CoreMetrics>,
+    broker: OnceLock<BrokerMetrics>,
+    common: OnceLock<Common>,
 }
 
 #[derive(Default)]
@@ -25,11 +33,32 @@ struct Store {
 
 impl MetricRegistry {
     pub(crate) fn new(namespace: &str, node_id: &str) -> Self {
-        Self(Arc::new(Shared {
+        let registry = Self(Arc::new(Shared {
             namespace: namespace.to_owned(),
             node_id: node_id.to_owned(),
             store: RwLock::default(),
-        }))
+            core: OnceLock::new(),
+            broker: OnceLock::new(),
+            common: OnceLock::new(),
+        }));
+        registry.core();
+        registry.broker();
+        registry.common();
+        registry
+    }
+
+    /// Metrics updated on hot paths, registered on first use.
+    pub(crate) fn core(&self) -> &CoreMetrics {
+        self.0.core.get_or_init(|| CoreMetrics::new(self))
+    }
+
+    /// Broker and registry metrics.
+    pub(crate) fn broker(&self) -> &BrokerMetrics {
+        self.0.broker.get_or_init(|| BrokerMetrics::new(self))
+    }
+
+    fn common(&self) -> &Common {
+        self.0.common.get_or_init(|| Common::new(self))
     }
 
     /// Namespace of the broker.
@@ -87,8 +116,9 @@ impl MetricRegistry {
         }
     }
 
-    /// Current state of all metrics, in registration order.
+    /// Current state of all metrics, in registration order. Process and OS values are read first.
     pub fn snapshot(&self) -> Vec<MetricSnapshot> {
+        self.common().collect();
         let store = self.0.store.read().unwrap_or_else(|e| e.into_inner());
         store.order.iter().map(|m| m.snapshot()).collect()
     }

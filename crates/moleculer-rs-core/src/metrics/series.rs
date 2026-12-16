@@ -1,5 +1,6 @@
 // Ported from moleculerjs/moleculer src/metrics/types/{counter,gauge,histogram,info}.js
 
+use super::rate::Rate;
 use std::{
     collections::VecDeque,
     sync::{
@@ -18,6 +19,7 @@ const MAX_SAMPLES: usize = 4096;
 pub struct Series {
     labels: Vec<(String, String)>,
     data: Data,
+    rate: Option<Rate>,
 }
 
 enum Data {
@@ -93,18 +95,19 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Series {
-    pub(super) fn value(labels: Vec<(String, String)>) -> Self {
-        Self::new(labels, Data::Value(AtomicU64::new(0f64.to_bits())))
+    pub(super) fn value(labels: Vec<(String, String)>, rate: bool) -> Self {
+        Self::new(labels, Data::Value(AtomicU64::new(0f64.to_bits())), rate)
     }
 
     pub(super) fn info(labels: Vec<(String, String)>) -> Self {
-        Self::new(labels, Data::Info(Mutex::default()))
+        Self::new(labels, Data::Info(Mutex::default()), false)
     }
 
     pub(super) fn histogram(
         labels: Vec<(String, String)>,
         bounds: Arc<[f64]>,
         quantiles: Arc<[f64]>,
+        rate: bool,
     ) -> Self {
         let buckets = bounds.iter().map(|_| AtomicU64::new(0)).collect();
         let histogram = Histogram {
@@ -115,11 +118,23 @@ impl Series {
             quantiles,
             window: Mutex::default(),
         };
-        Self::new(labels, Data::Histogram(histogram))
+        Self::new(labels, Data::Histogram(histogram), rate)
     }
 
-    fn new(labels: Vec<(String, String)>, data: Data) -> Self {
-        Self { labels, data }
+    fn new(labels: Vec<(String, String)>, data: Data, rate: bool) -> Self {
+        let rate = rate.then(Rate::new);
+        Self { labels, data, rate }
+    }
+
+    /// Smoothed change per minute of a counter, gauge or histogram count, for metrics defined
+    /// with [`rate`](super::MetricOptions::rate). `None` while it is zero.
+    pub fn rate(&self) -> Option<f64> {
+        let value = match &self.data {
+            Data::Value(cell) => f64::from_bits(cell.load(Relaxed)),
+            Data::Histogram(h) => h.count.load(Relaxed) as f64,
+            Data::Info(_) => return None,
+        };
+        self.rate.as_ref()?.get(value)
     }
 
     /// Label names and values of this series.

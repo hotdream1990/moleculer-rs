@@ -13,7 +13,7 @@ use std::{
     collections::HashMap,
     future::Future,
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicU16, AtomicU64},
     },
     time::Duration,
@@ -25,6 +25,7 @@ use tokio::{sync::oneshot, task::JoinHandle};
 use crate::{
     BoxFuture, Result, Serializer, ServiceBroker, Transporter,
     fxhash::FxHashMap,
+    metrics::MetricRegistry,
     packets::{Header, PROTOCOL_VERSION, Packet, PacketType, ResponsePacket},
     transporter::{Incoming, Subscription},
 };
@@ -57,6 +58,8 @@ pub(crate) struct Transit {
     nodes: Mutex<HashMap<Arc<str>, nodes::Node>>,
     pings: Mutex<HashMap<Arc<str>, oneshot::Sender<serde_json::Value>>>,
     load: load::Load,
+    /// Set on connect when metrics are enabled.
+    metrics: OnceLock<MetricRegistry>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -92,6 +95,7 @@ impl Transit {
             nodes: Mutex::default(),
             pings: Mutex::default(),
             load: load::Load::default(),
+            metrics: OnceLock::new(),
             tasks: Mutex::default(),
         }
     }
@@ -127,7 +131,46 @@ impl Transit {
         packet: &T,
     ) -> Result<BoxFuture<Result<()>>> {
         let data = self.serializer.encode(packet)?;
+        if let Some(registry) = self.metrics.get() {
+            self.count_sent(registry, kind, data.len());
+        }
         Ok(self.tx.publish(self.topic(kind, target), data))
+    }
+
+    fn count_sent(&self, registry: &MetricRegistry, kind: PacketType, bytes: usize) {
+        let m = &registry.core().transit;
+        m.sent(kind, bytes);
+        let size = |len: Option<usize>| len.map_or(0.0, |n| n as f64);
+        match kind {
+            // try_lock: never wait for a lock a caller may hold while publishing
+            PacketType::Request => m
+                .requests_active
+                .set(size(self.pending.try_lock().ok().map(|p| p.len()))),
+            PacketType::Response => {
+                let streams = |n: Option<usize>, o: Option<usize>| size(n) + size(o);
+                let req = self.req_streams.try_lock().ok().map(|s| s.len());
+                let res = self.res_streams.try_lock().ok().map(|s| s.len());
+                m.streams_active.set(streams(req, res));
+            }
+            _ => {}
+        }
+    }
+
+    fn set_gauges(&self, connected: f64, ready: f64) {
+        if let Some(registry) = self.metrics.get() {
+            let m = &registry.core().transit;
+            m.connected.set(connected);
+            m.ready.set(ready);
+        }
+    }
+
+    /// Known nodes and online nodes, this one included.
+    pub fn node_counts(&self) -> (usize, usize) {
+        let nodes = lock(&self.nodes);
+        (
+            nodes.len() + 1,
+            nodes.values().filter(|n| n.available).count() + 1,
+        )
     }
 
     /// Bumps the INFO sequence so other nodes re-read our services.
@@ -138,6 +181,9 @@ impl Transit {
     pub async fn connect(&self, broker: &ServiceBroker) -> Result<()> {
         use PacketType::*;
         let node = broker.node_id();
+        if let Some(registry) = broker.metrics() {
+            let _ = self.metrics.set(registry.clone());
+        }
         let subscriptions = [
             (Event, true),
             (Request, true),
@@ -166,6 +212,7 @@ impl Transit {
         });
         self.tx.attach(Cluster::new(broker));
         self.tx.connect(subscriptions, incoming).await?;
+        self.set_gauges(1.0, 0.0);
         let discovery = self.tx.discovery();
         lock(&self.tasks).extend(load::spawn_timers(broker, discovery));
         if !discovery {
@@ -173,6 +220,7 @@ impl Transit {
             tokio::time::sleep(DISCOVER_WAIT).await;
             lock(&self.tasks).push(nodes::spawn_timers(broker));
         }
+        self.set_gauges(1.0, 1.0);
         let event = serde_json::json!({ "wasReconnect": false });
         broker.emit_internal("$transporter.connected", event).await;
         Ok(())
@@ -185,6 +233,7 @@ impl Transit {
         self.publish(PacketType::Disconnect, None, &self.header(broker))
             .await?;
         self.tx.disconnect().await?;
+        self.set_gauges(0.0, 0.0);
         let event = serde_json::json!({ "graceFul": true });
         broker
             .emit_internal("$transporter.disconnected", event)
@@ -203,6 +252,9 @@ impl ServiceBroker {
             Ok(packet) => packet,
             Err(err) => return tracing::warn!(?kind, %err, "invalid packet"),
         };
+        if let Some(registry) = transit.metrics.get() {
+            registry.core().transit.received(kind, data.len());
+        }
         let (ver, sender) = packet.header();
         if ver != PROTOCOL_VERSION {
             return tracing::warn!(%sender, ver, "protocol version mismatch");

@@ -36,11 +36,16 @@ fn render_metric(out: &mut String, defaults: &Labels, metric: &MetricSnapshot) {
         kind => kind.as_str(),
     };
     let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} {kind}");
-    for (labels, value) in &metric.series {
+    for ((labels, value), rate) in metric.series.iter().zip(&metric.rates) {
         match value {
-            SeriesValue::Value(v) => line(out, &name, defaults, labels, &[], v),
+            SeriesValue::Value(v) => {
+                line(out, &name, defaults, labels, &[], v);
+                if let Some(rate) = rate {
+                    line(out, &format!("{name}_rate"), defaults, labels, &[], rate);
+                }
+            }
             SeriesValue::Info(v) => line(out, &name, defaults, labels, &[("value", v)], &1),
-            SeriesValue::Histogram(h) => histogram(out, &name, defaults, labels, h),
+            SeriesValue::Histogram(h) => histogram(out, &name, defaults, labels, h, *rate),
         }
     }
     out.push('\n');
@@ -52,6 +57,7 @@ fn histogram(
     defaults: &Labels,
     labels: &Labels,
     h: &HistogramSnapshot,
+    rate: Option<f64>,
 ) {
     for (bound, count) in &h.buckets {
         line(
@@ -111,6 +117,9 @@ fn histogram(
                 &num(v),
             );
         }
+    }
+    if let Some(rate) = rate {
+        line(out, &format!("{name}_rate"), defaults, labels, &[], &rate);
     }
 }
 

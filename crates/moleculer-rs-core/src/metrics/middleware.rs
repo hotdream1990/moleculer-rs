@@ -2,10 +2,7 @@
 
 use std::{sync::Arc, time::Instant};
 
-use super::{
-    DEFAULT_BUCKETS, DEFAULT_QUANTILES, Metric, MetricKind, MetricOptions, MetricRegistry, Series,
-    constants::*,
-};
+use super::{Metric, MetricKind, MetricRegistry, Series, constants::*, core::define};
 use crate::{
     ActionDef, ActionHandler, BoxFuture, Context, Error, EventDef, EventHandler, Middleware, Result,
 };
@@ -29,51 +26,92 @@ pub(crate) struct MetricsMiddleware {
 }
 
 impl MetricsMiddleware {
-    pub fn new(registry: &MetricRegistry) -> Self {
-        let counter = |name, labels: &[&str], help: &str| {
-            let opts = MetricOptions::new(name, MetricKind::Counter);
-            registry.register(opts.labels(labels).description(help))
-        };
-        let gauge = |name, labels: &[&str], help: &str| {
-            let opts = MetricOptions::new(name, MetricKind::Gauge);
-            registry.register(opts.labels(labels).description(help))
-        };
-        let time = |name, labels: &[&str], help: &str| {
-            let opts = MetricOptions::new(name, MetricKind::Histogram).unit("milliseconds");
-            let opts = opts.buckets(&DEFAULT_BUCKETS).quantiles(&DEFAULT_QUANTILES);
-            registry.register(opts.labels(labels).description(help))
-        };
+    pub fn new(r: &MetricRegistry) -> Self {
+        use MetricKind::*;
         let request_errors = [&REQUEST[..], &["errorName", "errorCode", "errorType"]].concat();
         let event_errors = [&EVENT[..], &["errorName", "errorCode", "errorType"]].concat();
+        let (req, ev, ms) = ("request", "event", "millisecond");
         Self {
-            request_total: counter(REQUEST_TOTAL, &REQUEST, "Number of requests"),
-            request_active: gauge(REQUEST_ACTIVE, &REQUEST, "Number of active requests"),
-            request_errors: counter(
+            request_total: define(
+                r,
+                Counter,
+                REQUEST_TOTAL,
+                "Number of requests",
+                req,
+                &REQUEST,
+                true,
+            ),
+            request_active: define(
+                r,
+                Gauge,
+                REQUEST_ACTIVE,
+                "Number of active requests",
+                req,
+                &REQUEST,
+                false,
+            ),
+            request_errors: define(
+                r,
+                Counter,
                 REQUEST_ERROR_TOTAL,
-                &request_errors,
                 "Number of request errors",
+                req,
+                &request_errors,
+                true,
             ),
-            request_time: time(REQUEST_TIME, &REQUEST, "Request times in milliseconds"),
-            request_levels: counter(
+            request_time: define(
+                r,
+                Histogram,
+                REQUEST_TIME,
+                "Request times in milliseconds",
+                ms,
+                &REQUEST,
+                true,
+            ),
+            request_levels: define(
+                r,
+                Counter,
                 REQUEST_LEVELS,
-                &["level"],
                 "Number of requests by context level",
+                req,
+                &["level"],
+                false,
             ),
-            event_total: counter(EVENT_RECEIVED_TOTAL, &EVENT, "Number of received events"),
-            event_active: gauge(
+            event_total: define(
+                r,
+                Counter,
+                EVENT_RECEIVED_TOTAL,
+                "Number of received events",
+                ev,
+                &EVENT,
+                true,
+            ),
+            event_active: define(
+                r,
+                Gauge,
                 EVENT_RECEIVED_ACTIVE,
-                &EVENT,
                 "Number of active event executions",
-            ),
-            event_errors: counter(
-                EVENT_RECEIVED_ERROR_TOTAL,
-                &event_errors,
-                "Number of event execution errors",
-            ),
-            event_time: time(
-                EVENT_RECEIVED_TIME,
+                req,
                 &EVENT,
+                false,
+            ),
+            event_errors: define(
+                r,
+                Counter,
+                EVENT_RECEIVED_ERROR_TOTAL,
+                "Number of event execution errors",
+                req,
+                &event_errors,
+                true,
+            ),
+            event_time: define(
+                r,
+                Histogram,
+                EVENT_RECEIVED_TIME,
                 "Execution time of events in milliseconds",
+                ms,
+                &EVENT,
+                true,
             ),
         }
     }

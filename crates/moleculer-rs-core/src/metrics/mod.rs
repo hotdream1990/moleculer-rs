@@ -3,9 +3,13 @@
 //! Enable with [`BrokerBuilder::metrics`](crate::BrokerBuilder::metrics) and read or extend
 //! through [`ServiceBroker::metrics`](crate::ServiceBroker::metrics).
 
+mod broker;
+mod common;
 pub mod constants;
+mod core;
 mod metric;
 mod middleware;
+mod rate;
 mod registry;
 mod series;
 

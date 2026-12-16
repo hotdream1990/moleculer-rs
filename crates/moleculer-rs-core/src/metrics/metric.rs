@@ -56,6 +56,8 @@ pub struct MetricOptions {
     pub buckets: Vec<f64>,
     /// Histogram quantiles over the last minute; none when empty.
     pub quantiles: Vec<f64>,
+    /// Also report the change per minute (`rate: true` in Moleculer).
+    pub rate: bool,
 }
 
 impl MetricOptions {
@@ -69,7 +71,14 @@ impl MetricOptions {
             label_names: Vec::new(),
             buckets: Vec::new(),
             quantiles: Vec::new(),
+            rate: false,
         }
+    }
+
+    /// Reports the change per minute too.
+    pub fn rate(mut self) -> Self {
+        self.rate = true;
+        self
     }
 
     /// Sets the help text.
@@ -114,6 +123,7 @@ pub struct Metric {
     label_names: Vec<String>,
     buckets: Arc<[f64]>,
     quantiles: Arc<[f64]>,
+    rate: bool,
     series: RwLock<BTreeMap<String, Arc<Series>>>,
 }
 
@@ -130,6 +140,8 @@ pub struct MetricSnapshot {
     pub unit: Option<String>,
     /// Value per label set.
     pub series: Vec<(Vec<(String, String)>, SeriesValue)>,
+    /// Change per minute of each entry of `series`; `None` when off or zero.
+    pub rates: Vec<Option<f64>>,
 }
 
 impl Metric {
@@ -142,6 +154,7 @@ impl Metric {
             label_names: opts.label_names,
             buckets: opts.buckets.into(),
             quantiles: opts.quantiles.into(),
+            rate: opts.rate,
             series: RwLock::default(),
         }
     }
@@ -159,30 +172,27 @@ impl Metric {
     /// Values of one label set, created on first use. Labels not declared on the metric are
     /// ignored. Keep the handle to skip the lookup on hot paths.
     pub fn series(&self, labels: &[(&str, &str)]) -> Arc<Series> {
-        let values = self
-            .label_names
-            .iter()
-            .map(|name| labels.iter().find(|(n, _)| n == name).map(|(_, v)| *v));
-        let key = values
-            .clone()
-            .map(|v| v.unwrap_or_default())
-            .collect::<Vec<_>>()
-            .join("\u{1f}");
+        let key = self.key(labels);
         if let Some(series) = read(&self.series).get(&key) {
             return series.clone();
         }
         let labels = self
             .label_names
             .iter()
-            .zip(values)
-            .filter_map(|(name, v)| Some((name.clone(), v?.to_owned())))
+            .filter_map(|name| {
+                let (_, v) = labels.iter().find(|(n, _)| n == name)?;
+                Some((name.clone(), (*v).to_owned()))
+            })
             .collect();
         let created = Arc::new(match self.kind {
-            MetricKind::Counter | MetricKind::Gauge => Series::value(labels),
+            MetricKind::Counter | MetricKind::Gauge => Series::value(labels, self.rate),
             MetricKind::Info => Series::info(labels),
-            MetricKind::Histogram => {
-                Series::histogram(labels, self.buckets.clone(), self.quantiles.clone())
-            }
+            MetricKind::Histogram => Series::histogram(
+                labels,
+                self.buckets.clone(),
+                self.quantiles.clone(),
+                self.rate,
+            ),
         });
         let mut map = self.series.write().unwrap_or_else(|e| e.into_inner());
         map.entry(key).or_insert(created).clone()
@@ -215,30 +225,40 @@ impl Metric {
 
     /// Current counter or gauge value of a label set, if it has been used.
     pub fn value(&self, labels: &[(&str, &str)]) -> Option<f64> {
-        let probe = self.label_names.iter().map(|name| {
-            labels
-                .iter()
-                .find(|(n, _)| n == name)
-                .map_or("", |(_, v)| *v)
-        });
-        let key = probe.collect::<Vec<_>>().join("\u{1f}");
+        let key = self.key(labels);
         match read(&self.series).get(&key)?.snapshot() {
             SeriesValue::Value(v) => Some(v),
             _ => None,
         }
     }
 
+    /// Series key: label values in declaration order, missing ones empty.
+    fn key(&self, labels: &[(&str, &str)]) -> String {
+        let mut key = String::new();
+        for (i, name) in self.label_names.iter().enumerate() {
+            if i > 0 {
+                key.push('\u{1f}');
+            }
+            if let Some((_, v)) = labels.iter().find(|(n, _)| n == name) {
+                key.push_str(v);
+            }
+        }
+        key
+    }
+
     /// Current state of all label sets.
     pub fn snapshot(&self) -> MetricSnapshot {
+        let series = read(&self.series);
         MetricSnapshot {
             name: self.name.clone(),
             kind: self.kind,
             description: self.description.clone(),
             unit: self.unit.clone(),
-            series: read(&self.series)
+            series: series
                 .values()
                 .map(|s| (s.labels().to_vec(), s.snapshot()))
                 .collect(),
+            rates: series.values().map(|s| s.rate()).collect(),
         }
     }
 }

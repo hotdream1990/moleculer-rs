@@ -126,6 +126,14 @@ impl ServiceBroker {
         kind: EventType,
         parent: Option<&Context>,
     ) -> Result<()> {
+        if let Some(metrics) = self.metrics() {
+            metrics.core().count_event(kind, event);
+            if matches!(event, "$broker.started" | "$services.changed")
+                || event.starts_with("$node.")
+            {
+                metrics.broker().update(self);
+            }
+        }
         let broadcast = kind != EventType::Emit;
         let local_only = kind == EventType::BroadcastLocal;
         let mut base = Context::create(self, data, opts.meta, None, parent);
