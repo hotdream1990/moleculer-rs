@@ -5,7 +5,10 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
-use crate::{CallOptions, Context, Result, ServiceBroker, fault::Change, registry::ActionEndpoint};
+use crate::{
+    CallOptions, Context, Result, ServiceBroker, fault::Change, registry::ActionEndpoint,
+    strategy::Hint,
+};
 
 impl ServiceBroker {
     /// Picks an endpoint and calls it; retries and fallbacks wrap the whole request.
@@ -28,10 +31,6 @@ impl ServiceBroker {
         // Last endpoint that failed, with a copy of the context for its fallback.
         let mut failed = None;
         let err = loop {
-            let ep = match self.endpoint(action, opts.node_id.as_deref()) {
-                Ok(ep) => ep,
-                Err(err) => break err,
-            };
             let last = attempt >= retries;
             let (p, meta) = if last {
                 (std::mem::take(&mut params), opts.meta.take())
@@ -39,6 +38,10 @@ impl ServiceBroker {
                 (params.clone(), opts.meta.clone())
             };
             let mut ctx = Context::create(self, p, meta, opts.timeout, parent);
+            let ep = match self.endpoint(action, opts.node_id.as_deref(), &ctx) {
+                Ok(ep) => ep,
+                Err(err) => break err,
+            };
             ctx.node_id = ep.node_id.clone();
             ctx.action = Some(ep.def.name.clone());
             ctx.service = Some(ep.def.service.clone());
@@ -75,13 +78,25 @@ impl ServiceBroker {
         }
     }
 
-    fn endpoint(&self, action: &str, node_id: Option<&str>) -> Result<Arc<ActionEndpoint>> {
+    fn endpoint(
+        &self,
+        action: &str,
+        node_id: Option<&str>,
+        ctx: &Context,
+    ) -> Result<Arc<ActionEndpoint>> {
         let cb = self.0.options.circuit_breaker.as_ref();
+        let usable = |ep: &ActionEndpoint| cb.is_none_or(|cb| ep.circuit.available(cb));
         self.registry()
-            .action(action, node_id, |ep| {
-                cb.is_none_or(|cb| ep.circuit.available(cb))
-            })
+            .action(action, node_id, &self.hint(ctx), usable)
             .inspect_err(|err| tracing::warn!("{}", err.message))
+    }
+
+    /// Shard key and node load source for the balancing strategy.
+    pub(crate) fn hint(&self, ctx: &Context) -> Hint<'_> {
+        Hint {
+            key: self.0.options.strategy.shard_key(&ctx.params, &ctx.meta),
+            broker: Some(self),
+        }
     }
 
     async fn invoke(

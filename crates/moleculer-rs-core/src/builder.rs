@@ -129,7 +129,7 @@ impl BrokerBuilder {
             .chain(self.services)
             .map(|svc| prepare(svc, &node_id, &middlewares))
             .collect();
-        let registry = Registry::new(self.options.strategy, self.options.prefer_local);
+        let registry = Registry::new(self.options.strategy.clone(), self.options.prefer_local);
         let transit = self
             .transporter
             .map(|tx| Transit::new(tx, self.serializer, &self.options.namespace));

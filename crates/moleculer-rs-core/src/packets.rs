@@ -183,8 +183,9 @@ pub(crate) struct InfoPacket {
 pub(crate) struct HeartbeatPacket {
     pub ver: Arc<str>,
     pub sender: Arc<str>,
-    #[serde(default, deserialize_with = "or_default")]
-    pub cpu: f64,
+    /// CPU usage in percent; `null` when not measured.
+    #[serde(default)]
+    pub cpu: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize)]

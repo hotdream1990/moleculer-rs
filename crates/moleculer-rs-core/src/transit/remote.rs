@@ -1,9 +1,6 @@
 // Ported from moleculerjs/moleculer src/transit.js (requests, responses, ping)
 
-use std::{
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{sync::Arc, time::Duration};
 
 use serde_json::{Map, Value};
 use tokio::sync::oneshot;
@@ -157,15 +154,12 @@ impl ServiceBroker {
         let Some(transit) = self.transit() else {
             return Ok(());
         };
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
         let pong = PingPacket {
             ver: transit.ver.clone(),
             sender: self.node_id_arc(),
             id: ping.id,
             time: ping.time,
-            arrived: Some(now.as_millis() as i64),
+            arrived: Some(super::load::now_ms()),
         };
         transit
             .publish(PacketType::Pong, Some(&ping.sender), &pong)

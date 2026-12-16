@@ -34,6 +34,6 @@ pub use serializer::Serializer;
 pub use service::{
     Action, ActionHandler, BoxFuture, Event, EventHandler, FallbackHandler, Hook, Service, Version,
 };
-pub use strategy::Strategy;
+pub use strategy::{CpuUsageOptions, LatencyOptions, ShardOptions, Strategy};
 pub use transit::{Cluster, ClusterNode};
 pub use transporter::{Incoming, Subscription, Transporter};

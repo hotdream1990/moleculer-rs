@@ -10,6 +10,7 @@ use crate::{
     dispatch::deliver_local,
     packets::{EventPacket, PacketType},
     registry::EventEndpoint,
+    strategy::Hint,
 };
 
 impl ServiceBroker {
@@ -20,7 +21,10 @@ impl ServiceBroker {
             EventType::Emit
         };
         let groups = p.groups.unwrap_or_default();
-        let endpoints = self.registry().events(&p.event, &groups, p.broadcast, true);
+        let hint = Hint::none();
+        let endpoints = self
+            .registry()
+            .events(&p.event, &groups, p.broadcast, true, &hint);
         let ctx = Context {
             request_id: p.request_id.unwrap_or_else(|| p.id.clone()),
             id: p.id,

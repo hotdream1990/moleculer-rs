@@ -23,6 +23,7 @@ async-nats = "0.53"
 fastrand = "2.5"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 gethostname = "1.1"
+md5 = "0.8"
 proc-macro2 = "1.0"
 quote = "1.0"
 redis = { version = "1.2", default-features = false }

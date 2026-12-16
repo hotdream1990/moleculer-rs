@@ -25,7 +25,7 @@ pub(crate) struct Node {
     pub available: bool,
     pub last_heartbeat: Instant,
     pub offline_since: Option<Instant>,
-    pub cpu: f64,
+    pub cpu: Option<f64>,
     pub hostname: String,
     pub ip_list: Vec<String>,
     pub client: ClientInfo,
@@ -37,7 +37,7 @@ pub(crate) struct Node {
 }
 
 impl ServiceBroker {
-    pub(super) fn heartbeat_received(&self, sender: &Arc<str>, cpu: f64) {
+    pub(super) fn heartbeat_received(&self, sender: &Arc<str>, cpu: Option<f64>) {
         let Some(transit) = self.transit() else {
             return;
         };
@@ -46,7 +46,9 @@ impl ServiceBroker {
             .filter(|n| n.available)
             .map(|node| {
                 node.last_heartbeat = Instant::now();
-                node.cpu = cpu;
+                if cpu.is_some() {
+                    node.cpu = cpu;
+                }
             });
         if known.is_none() {
             let (broker, sender) = (self.clone(), sender.clone());
@@ -91,10 +93,11 @@ impl ServiceBroker {
         let Some(transit) = self.transit() else {
             return Ok(());
         };
+        self.update_cpu().await;
         let packet = HeartbeatPacket {
             ver: transit.ver.clone(),
             sender: self.node_id_arc(),
-            cpu: 0.0,
+            cpu: lock(&transit.load.cpu).0,
         };
         transit.publish(PacketType::Heartbeat, None, &packet).await
     }
@@ -130,7 +133,7 @@ impl ServiceBroker {
             "client": super::info::client(),
             "hostname": gethostname::gethostname().to_string_lossy(),
             "ipList": [],
-            "cpu": 0,
+            "cpu": transit.and_then(|t| lock(&t.load.cpu).0),
             "seq": transit.map_or(1, |t| t.seq.load(Ordering::Relaxed)),
             "offlineSince": null,
         })];
@@ -186,7 +189,7 @@ impl Node {
             available: false,
             last_heartbeat: Instant::now(),
             offline_since: None,
-            cpu: 0.0,
+            cpu: None,
             hostname: String::new(),
             ip_list: Vec::new(),
             client: ClientInfo::default(),

@@ -10,8 +10,25 @@ use serde_json::Value;
 
 use crate::{
     ActionDef, ActionHandler, Error, EventDef, EventHandler, FallbackHandler, Result, Strategy,
-    fault::Circuit, pattern::matches,
+    fault::Circuit, pattern::matches, strategy::Hint,
 };
+
+/// Anything a strategy can balance between.
+trait Endpoint {
+    fn node_id(&self) -> &str;
+}
+
+impl Endpoint for ActionEndpoint {
+    fn node_id(&self) -> &str {
+        &self.node_id
+    }
+}
+
+impl Endpoint for EventEndpoint {
+    fn node_id(&self) -> &str {
+        &self.node_id
+    }
+}
 
 pub(crate) struct ActionEndpoint {
     pub node_id: Arc<str>,
@@ -62,7 +79,7 @@ struct EndpointList<T> {
     counter: AtomicUsize,
 }
 
-impl<T> EndpointList<T> {
+impl<T: Endpoint> EndpointList<T> {
     fn new() -> Self {
         Self {
             all: Vec::new(),
@@ -78,31 +95,33 @@ impl<T> EndpointList<T> {
         self.all.push(ep);
     }
 
-    fn pick<'a>(&self, list: &'a [Arc<T>], strategy: Strategy) -> Option<&'a Arc<T>> {
+    fn pick<'a>(&self, list: &'a [Arc<T>], strategy: &Strategy, hint: &Hint) -> Option<&'a Arc<T>> {
         match list.len() {
             0 | 1 => list.first(),
-            n => list.get(strategy.select(n, &self.counter)),
+            n => list.get(strategy.select(n, |i| list[i].node_id(), &self.counter, hint)),
         }
     }
 
     /// Next usable endpoint, local first when preferred.
     fn next(
         &self,
-        strategy: Strategy,
+        strategy: &Strategy,
         prefer_local: bool,
+        hint: &Hint,
         usable: impl Fn(&T) -> bool,
     ) -> Option<Arc<T>> {
         if prefer_local && !self.local.is_empty() {
-            if let Some(ep) = self.pick(&self.local, strategy).filter(|ep| usable(ep)) {
+            let local = self.pick(&self.local, strategy, hint);
+            if let Some(ep) = local.filter(|ep| usable(ep)) {
                 return Some(ep.clone());
             }
         }
-        let ep = self.pick(&self.all, strategy)?;
+        let ep = self.pick(&self.all, strategy, hint)?;
         if usable(ep) {
             return Some(ep.clone());
         }
         let rest: Vec<_> = self.all.iter().filter(|ep| usable(ep)).cloned().collect();
-        self.pick(&rest, strategy).cloned()
+        self.pick(&rest, strategy, hint).cloned()
     }
 }
 
@@ -180,6 +199,7 @@ impl Registry {
         &self,
         name: &str,
         node_id: Option<&str>,
+        hint: &Hint,
         usable: impl Fn(&ActionEndpoint) -> bool,
     ) -> Result<Arc<ActionEndpoint>> {
         let catalog = self.catalog.load();
@@ -193,7 +213,7 @@ impl Registry {
                 .iter()
                 .find(|ep| &*ep.node_id == node && usable(ep))
                 .cloned(),
-            None => list.next(self.strategy, self.prefer_local, usable),
+            None => list.next(&self.strategy, self.prefer_local, hint, usable),
         };
         ep.ok_or_else(|| match node_id {
             Some(node) => Error::service_not_found(name, Some(node)),
@@ -205,7 +225,7 @@ impl Registry {
     pub fn local_action(&self, name: &str, node_id: &str) -> Result<Arc<ActionEndpoint>> {
         let catalog = self.catalog.load();
         let list = catalog.actions.get(name);
-        let ep = list.and_then(|l| l.pick(&l.local, self.strategy));
+        let ep = list.and_then(|l| l.pick(&l.local, &self.strategy, &Hint::none()));
         ep.cloned()
             .ok_or_else(|| Error::service_not_found(name, Some(node_id)))
     }
@@ -217,6 +237,7 @@ impl Registry {
         groups: &[String],
         broadcast: bool,
         local_only: bool,
+        hint: &Hint,
     ) -> Vec<Arc<EventEndpoint>> {
         let catalog = self.catalog.load();
         let mut out = Vec::new();
@@ -229,9 +250,9 @@ impl Registry {
             if broadcast {
                 out.extend(all.iter().cloned());
             } else if let Some(ep) = if local_only {
-                eps.pick(all, self.strategy).cloned()
+                eps.pick(all, &self.strategy, hint).cloned()
             } else {
-                eps.next(self.strategy, self.prefer_local, |_| true)
+                eps.next(&self.strategy, self.prefer_local, hint, |_| true)
             } {
                 out.push(ep);
             }

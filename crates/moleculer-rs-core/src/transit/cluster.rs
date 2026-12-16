@@ -83,11 +83,12 @@ impl Cluster {
             return Vec::new();
         };
         let port = transit.port.load(Ordering::Relaxed);
+        let (cpu, cpu_seq) = *lock(&transit.load.cpu);
         let mut list = vec![ClusterNode {
             id: broker.node_id_arc(),
             seq: transit.seq.load(Ordering::Relaxed),
-            cpu: 0.0,
-            cpu_seq: 0,
+            cpu: cpu.unwrap_or_default(),
+            cpu_seq,
             available: true,
             local: true,
             hostname: gethostname::gethostname().to_string_lossy().into_owned(),
@@ -99,7 +100,7 @@ impl Cluster {
         list.extend(remote.iter().map(|(id, n)| ClusterNode {
             id: id.clone(),
             seq: n.seq,
-            cpu: n.cpu,
+            cpu: n.cpu.unwrap_or_default(),
             cpu_seq: n.cpu_seq,
             available: n.available,
             local: false,
@@ -214,7 +215,7 @@ impl Cluster {
     pub fn heartbeat(&self, id: &str, cpu: f64, cpu_seq: u64) {
         self.with_node(id, |node| {
             if node.available {
-                node.cpu = cpu;
+                node.cpu = Some(cpu);
                 node.cpu_seq = cpu_seq.max(1);
                 node.last_heartbeat = Instant::now();
             }

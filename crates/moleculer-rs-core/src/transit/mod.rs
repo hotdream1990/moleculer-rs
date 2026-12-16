@@ -3,6 +3,7 @@
 mod cluster;
 mod events;
 mod info;
+mod load;
 mod nodes;
 mod remote;
 
@@ -49,6 +50,7 @@ pub(crate) struct Transit {
     port: AtomicU16,
     pending: Mutex<HashMap<Arc<str>, Pending>>,
     nodes: Mutex<HashMap<Arc<str>, nodes::Node>>,
+    load: load::Load,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -80,6 +82,7 @@ impl Transit {
             port: AtomicU16::new(0),
             pending: Mutex::default(),
             nodes: Mutex::default(),
+            load: load::Load::default(),
             tasks: Mutex::default(),
         }
     }
@@ -144,7 +147,9 @@ impl Transit {
         });
         self.tx.attach(Cluster::new(broker));
         self.tx.connect(subscriptions, incoming).await?;
-        if self.tx.discovery() {
+        let discovery = self.tx.discovery();
+        lock(&self.tasks).extend(load::spawn_timers(broker, discovery));
+        if discovery {
             return Ok(());
         }
         self.publish(Discover, None, &self.header(broker)).await?;
@@ -198,7 +203,7 @@ impl ServiceBroker {
             Packet::Disconnect(h) => self.node_disconnected(&h.sender, false),
             Packet::Heartbeat(p) => self.heartbeat_received(&p.sender, p.cpu),
             Packet::Ping(p) => spawn_logged(broker.send_pong(p)),
-            Packet::Pong(_) => {}
+            Packet::Pong(p) => self.pong_received(&p),
         }
     }
 }

@@ -90,13 +90,14 @@ impl ServiceBroker {
     ) -> Result<()> {
         let broadcast = kind != EventType::Emit;
         let local_only = kind == EventType::BroadcastLocal;
+        let mut base = Context::create(self, data, opts.meta, None, parent);
+        let hint = self.hint(&base);
         let endpoints = self
             .registry()
-            .events(event, &opts.groups, broadcast, local_only);
+            .events(event, &opts.groups, broadcast, local_only, &hint);
         if endpoints.is_empty() {
             return Ok(());
         }
-        let mut base = Context::create(self, data, opts.meta, None, parent);
         base.event = Some(EventInfo {
             name: Arc::from(event),
             kind,
