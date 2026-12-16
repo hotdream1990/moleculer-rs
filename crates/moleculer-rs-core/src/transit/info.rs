@@ -1,0 +1,177 @@
+// Ported from moleculerjs/moleculer src/registry/registry.js and node-catalog.js (INFO)
+
+use std::{
+    collections::hash_map::Entry,
+    sync::{Arc, atomic::Ordering},
+    time::Instant,
+};
+
+use serde_json::{Map, Value, json};
+
+use super::{lock, nodes::Node, remote_handler};
+use crate::{
+    ActionDef, EventDef, Result, ServiceBroker,
+    packets::{ClientInfo, InfoPacket, PacketType, ServiceInfo},
+    registry::{ActionEndpoint, EventEndpoint, ServiceEntry},
+};
+
+impl ServiceBroker {
+    pub(crate) async fn send_info(&self, target: Option<&str>) -> Result<()> {
+        let Some(transit) = self.transit() else {
+            return Ok(());
+        };
+        let services = if self.is_started() {
+            self.local_services_info()
+        } else {
+            Vec::new()
+        };
+        let packet = InfoPacket {
+            ver: transit.ver.clone(),
+            sender: self.node_id_arc(),
+            services,
+            ip_list: Vec::new(),
+            hostname: gethostname::gethostname().to_string_lossy().into_owned(),
+            client: client(),
+            config: Map::new(),
+            instance_id: transit.instance_id.to_string(),
+            metadata: Map::new(),
+            seq: transit.seq.load(Ordering::Relaxed),
+        };
+        transit.publish(PacketType::Info, target, &packet).await
+    }
+
+    fn local_services_info(&self) -> Vec<ServiceInfo> {
+        let services = self.registry().services().into_iter().filter(|s| s.local);
+        services.map(describe).collect()
+    }
+
+    pub(super) fn process_info(&self, info: InfoPacket) {
+        let Some(transit) = self.transit() else {
+            return;
+        };
+        let register = {
+            let mut nodes = lock(&transit.nodes);
+            let (node, fresh) = match nodes.entry(info.sender.clone()) {
+                Entry::Occupied(e) => (e.into_mut(), false),
+                Entry::Vacant(e) => (e.insert(Node::new()), true),
+            };
+            node.hostname.clone_from(&info.hostname);
+            node.ip_list.clone_from(&info.ip_list);
+            node.client = info.client.clone();
+            let reconnected = !fresh && !node.available;
+            let seq = info.seq.max(1);
+            let register =
+                fresh || reconnected || seq > node.seq || info.instance_id != node.instance_id;
+            node.available = true;
+            node.offline_since = None;
+            node.last_heartbeat = Instant::now();
+            if register {
+                node.seq = seq;
+                node.instance_id.clone_from(&info.instance_id);
+            }
+            if fresh || reconnected {
+                tracing::info!(node = %info.sender, "node connected");
+            }
+            register
+        };
+        if register {
+            let entries = self.remote_entries(&info.sender, &info.services);
+            self.registry().replace_node(&info.sender, entries);
+        }
+    }
+
+    fn remote_entries(&self, node_id: &Arc<str>, services: &[ServiceInfo]) -> Vec<ServiceEntry> {
+        let handler = remote_handler();
+        let entry = |svc: &ServiceInfo| {
+            let name = svc
+                .full_name
+                .clone()
+                .unwrap_or_else(|| versioned(&svc.name, &svc.version));
+            let actions = svc.actions.keys().map(|action| {
+                let def = ActionDef {
+                    name: action.as_str().into(),
+                    service: name.clone(),
+                    timeout: None,
+                };
+                let handler = self
+                    .middlewares()
+                    .iter()
+                    .fold(handler.clone(), |h, mw| mw.remote_action(h, &def));
+                Arc::new(ActionEndpoint {
+                    node_id: node_id.clone(),
+                    local: false,
+                    def,
+                    handler,
+                })
+            });
+            let events = svc.events.iter().map(|(event, def)| {
+                let group = def.get("group").and_then(Value::as_str);
+                let def = EventDef {
+                    name: event.as_str().into(),
+                    group: group.map_or_else(|| svc.name.clone(), Into::into),
+                    service: name.clone(),
+                };
+                Arc::new(EventEndpoint {
+                    node_id: node_id.clone(),
+                    def,
+                    handler: None,
+                })
+            });
+            ServiceEntry {
+                actions: actions.collect(),
+                events: events.collect(),
+                raw_name: svc.name.clone(),
+                version: svc.version.clone(),
+                node_id: node_id.clone(),
+                local: false,
+                name,
+            }
+        };
+        services.iter().map(entry).collect()
+    }
+}
+
+/// This implementation, as sent in `INFO.client`.
+pub(crate) fn client() -> ClientInfo {
+    ClientInfo {
+        kind: "rust".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        lang_version: env!("MOLECULER_RS_RUSTC_VERSION").into(),
+    }
+}
+
+/// A service as published in `INFO.services`.
+pub(crate) fn describe(s: ServiceEntry) -> ServiceInfo {
+    let prefix = format!("{}.", s.name);
+    let actions = s.actions.iter().map(|a| {
+        let raw = a.def.name.strip_prefix(&prefix).unwrap_or(&a.def.name);
+        (
+            a.def.name.to_string(),
+            json!({ "name": a.def.name, "rawName": raw }),
+        )
+    });
+    let events = s.events.iter().map(|e| {
+        (
+            e.def.name.to_string(),
+            json!({ "name": e.def.name, "group": e.def.group }),
+        )
+    });
+    ServiceInfo {
+        name: s.raw_name,
+        version: s.version,
+        full_name: Some(s.name),
+        settings: json!({}),
+        metadata: json!({}),
+        dependencies: json!([]),
+        actions: actions.collect(),
+        events: events.collect(),
+    }
+}
+
+fn versioned(name: &Arc<str>, version: &Value) -> Arc<str> {
+    match version {
+        Value::Number(v) => format!("v{v}.{name}").into(),
+        Value::String(v) => format!("{v}.{name}").into(),
+        _ => name.clone(),
+    }
+}

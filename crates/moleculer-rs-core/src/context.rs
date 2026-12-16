@@ -8,7 +8,7 @@ use std::{
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::{Error, Result, ServiceBroker};
+use crate::{Error, Meta, Result, ServiceBroker};
 
 /// How an event was sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,8 +69,8 @@ pub struct Context {
     pub service: Option<Arc<str>>,
     /// Action params or event payload.
     pub params: Value,
-    /// Meta, passed down to nested calls.
-    pub meta: Map<String, Value>,
+    /// Meta, copied into nested calls and merged back when they finish.
+    pub meta: Meta,
     /// Depth in the call chain, starting at 1.
     pub level: u32,
     /// ID shared by the whole call chain.
@@ -101,7 +101,7 @@ impl Context {
             event: None,
             service: None,
             params,
-            meta: Map::new(),
+            meta: Meta::default(),
             level: 1,
             request_id: id,
             parent_id: None,
@@ -111,14 +111,15 @@ impl Context {
         };
         match parent {
             Some(parent) => {
-                ctx.meta = parent.meta.clone();
-                ctx.meta.extend(meta.unwrap_or_default());
+                let mut map = parent.meta.to_map();
+                map.extend(meta.unwrap_or_default());
+                ctx.meta = Meta::from_map(map);
                 ctx.level = parent.level + 1;
                 ctx.request_id = parent.request_id.clone();
                 ctx.parent_id = Some(parent.id.clone());
                 ctx.caller = parent.service.clone();
             }
-            None => ctx.meta = meta.unwrap_or_default(),
+            None => ctx.meta = Meta::from_map(meta.unwrap_or_default()),
         }
         ctx
     }

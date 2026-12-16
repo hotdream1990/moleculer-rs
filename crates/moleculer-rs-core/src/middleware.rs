@@ -36,6 +36,11 @@ pub trait Middleware: Send + Sync + 'static {
         next
     }
 
+    /// Wraps the request sender of a remote action.
+    fn remote_action(&self, next: ActionHandler, _action: &ActionDef) -> ActionHandler {
+        next
+    }
+
     /// Wraps a local event handler.
     fn local_event(&self, next: EventHandler, _event: &EventDef) -> EventHandler {
         next
@@ -47,6 +52,16 @@ pub(crate) struct Timeout(pub Option<Duration>);
 
 impl Middleware for Timeout {
     fn local_action(&self, next: ActionHandler, action: &ActionDef) -> ActionHandler {
+        self.wrap(next, action)
+    }
+
+    fn remote_action(&self, next: ActionHandler, action: &ActionDef) -> ActionHandler {
+        self.wrap(next, action)
+    }
+}
+
+impl Timeout {
+    fn wrap(&self, next: ActionHandler, action: &ActionDef) -> ActionHandler {
         let fallback = action.timeout.or(self.0);
         let name = action.name.clone();
         Arc::new(move |mut ctx: Context| {

@@ -1,12 +1,19 @@
 // Ported from moleculerjs/moleculer src/service-broker.js (options and service creation)
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
+
+use serde_json::Value;
 
 use crate::{
-    ActionDef, BrokerOptions, EventDef, Middleware, Service, ServiceBroker, Strategy,
+    ActionDef, BrokerOptions, EventDef, Middleware, Serializer, Service, ServiceBroker, Strategy,
+    Transporter, Version,
     broker::{Inner, Prepared},
     middleware::Timeout,
     registry::{ActionEndpoint, EventEndpoint, Registry, ServiceEntry},
+    transit::Transit,
 };
 
 /// Builder of [`ServiceBroker`].
@@ -15,6 +22,8 @@ pub struct BrokerBuilder {
     options: BrokerOptions,
     services: Vec<Service>,
     middlewares: Vec<Arc<dyn Middleware>>,
+    transporter: Option<Arc<dyn Transporter>>,
+    serializer: Serializer,
 }
 
 impl BrokerBuilder {
@@ -54,6 +63,30 @@ impl BrokerBuilder {
         self
     }
 
+    /// Connects nodes through a transporter. Without one, the broker is local only.
+    pub fn transporter(mut self, transporter: impl Transporter) -> Self {
+        self.transporter = Some(Arc::new(transporter));
+        self
+    }
+
+    /// Sets the packet serializer. Default: JSON.
+    pub fn serializer(mut self, serializer: Serializer) -> Self {
+        self.serializer = serializer;
+        self
+    }
+
+    /// Sets the heartbeat interval. Default: 5 s.
+    pub fn heartbeat_interval(mut self, interval: Duration) -> Self {
+        self.options.heartbeat_interval = interval;
+        self
+    }
+
+    /// Sets the heartbeat timeout. Default: 15 s.
+    pub fn heartbeat_timeout(mut self, timeout: Duration) -> Self {
+        self.options.heartbeat_timeout = timeout;
+        self
+    }
+
     /// Adds a service, or a type made into one by `#[service]`.
     pub fn service(mut self, service: impl Into<Service>) -> Self {
         self.services.push(service.into());
@@ -71,17 +104,22 @@ impl BrokerBuilder {
         let mut middlewares = self.middlewares;
         middlewares.push(Arc::new(Timeout(self.options.request_timeout)));
         let node_id: Arc<str> = self.options.node_id.as_str().into();
-        let services = self
-            .services
-            .into_iter()
+        let services = std::iter::once(crate::internal::node_service())
+            .chain(self.services)
             .map(|svc| prepare(svc, &node_id, &middlewares))
             .collect();
         let registry = Registry::new(self.options.strategy, self.options.prefer_local);
+        let transit = self
+            .transporter
+            .map(|tx| Transit::new(tx, self.serializer, &self.options.namespace));
         ServiceBroker(Arc::new(Inner {
             options: self.options,
             node_id,
             registry,
             services,
+            middlewares,
+            transit,
+            started: AtomicBool::new(false),
         }))
     }
 }
@@ -122,16 +160,23 @@ fn prepare(svc: Service, node_id: &Arc<str>, middlewares: &[Arc<dyn Middleware>]
                 .iter()
                 .fold(event.handler, |h, mw| mw.local_event(h, &def));
             Arc::new(EventEndpoint {
-                local: true,
+                node_id: node_id.clone(),
                 def,
-                handler,
+                handler: Some(handler),
             })
         })
         .collect();
     Prepared {
         entry: ServiceEntry {
             name,
+            raw_name: group,
+            version: match svc.version {
+                Some(Version::Number(v)) => v.into(),
+                Some(Version::Name(v)) => v.into(),
+                None => Value::Null,
+            },
             node_id: node_id.clone(),
+            local: true,
             actions,
             events,
         },

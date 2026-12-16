@@ -5,7 +5,7 @@ Thanks for your interest in moleculer-rs.
 ## Setup
 
 - Rust stable (`rust-toolchain.toml` installs `clippy` and `rustfmt`).
-- Docker, for the NATS and Node.js interop tests (coming with 0.1).
+- For the interop check: Node.js 22+ and [`nats-server`](https://github.com/nats-io/nats-server).
 
 ## Before opening a pull request
 
@@ -13,6 +13,7 @@ Thanks for your interest in moleculer-rs.
 cargo fmt --all
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
+./interop/run.sh   # a Rust node and a Moleculer (Node.js) node on one NATS server
 ```
 
 ## Guidelines

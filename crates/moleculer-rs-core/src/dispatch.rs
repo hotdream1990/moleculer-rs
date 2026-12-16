@@ -3,10 +3,11 @@
 use std::sync::Arc;
 
 use futures_util::future::join_all;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{
     CallOptions, Context, EventInfo, EventOptions, EventType, Result, ServiceBroker, context::uid,
+    registry::EventEndpoint,
 };
 
 impl ServiceBroker {
@@ -90,11 +91,22 @@ impl ServiceBroker {
             .registry()
             .action(action, opts.node_id.as_deref())
             .inspect_err(|err| tracing::warn!("{}", err.message))?;
+        // Moleculer calls without params get `{}`.
+        let params = if params.is_null() {
+            Value::Object(Map::new())
+        } else {
+            params
+        };
         let mut ctx = Context::create(self, params, opts.meta, opts.timeout, parent);
         ctx.node_id = ep.node_id.clone();
         ctx.action = Some(ep.def.name.clone());
         ctx.service = Some(ep.def.service.clone());
-        (ep.handler)(ctx).await
+        let meta = ctx.meta.clone();
+        let result = (ep.handler)(ctx).await;
+        if let Some(parent) = parent {
+            parent.meta.extend(meta.to_map());
+        }
+        result
     }
 
     pub(crate) async fn event_inner(
@@ -105,9 +117,11 @@ impl ServiceBroker {
         kind: EventType,
         parent: Option<&Context>,
     ) -> Result<()> {
+        let broadcast = kind != EventType::Emit;
+        let local_only = kind == EventType::BroadcastLocal;
         let endpoints = self
             .registry()
-            .events(event, &opts.groups, kind != EventType::Emit);
+            .events(event, &opts.groups, broadcast, local_only);
         if endpoints.is_empty() {
             return Ok(());
         }
@@ -117,19 +131,28 @@ impl ServiceBroker {
             kind,
             groups: opts.groups,
         });
-        let deliveries = endpoints.iter().filter(|ep| ep.local).map(|ep| {
-            let mut ctx = base.clone();
-            ctx.id = uid();
-            ctx.service = Some(ep.def.service.clone());
-            (ep.handler)(ctx)
-        });
-        for err in join_all(deliveries)
-            .await
-            .into_iter()
-            .filter_map(Result::err)
-        {
-            tracing::error!(event, %err, "event handler failed");
-        }
+        self.send_remote_events(&base, &endpoints, broadcast)
+            .await?;
+        deliver_local(base, &endpoints).await;
         Ok(())
+    }
+}
+
+/// Calls the local handlers of `endpoints`, each with its own copy of `base`.
+pub(crate) async fn deliver_local(base: Context, endpoints: &[Arc<EventEndpoint>]) {
+    let deliveries = endpoints.iter().filter_map(|ep| {
+        let handler = ep.handler.as_ref()?;
+        let mut ctx = base.clone();
+        ctx.id = uid();
+        ctx.service = Some(ep.def.service.clone());
+        Some(handler(ctx))
+    });
+    for err in join_all(deliveries)
+        .await
+        .into_iter()
+        .filter_map(Result::err)
+    {
+        let event = base.event.as_ref().map_or("", |e| &e.name);
+        tracing::error!(event, %err, "event handler failed");
     }
 }

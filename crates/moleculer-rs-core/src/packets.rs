@@ -1,0 +1,237 @@
+// Ported from moleculer-framework/protocol 5.0 and moleculerjs/moleculer src/packets.js
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::{Error, Result, Serializer, error::or_default};
+
+pub(crate) const PROTOCOL_VERSION: &str = "5";
+
+/// Packet types, named by their topic command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PacketType {
+    /// `EVENT`
+    Event,
+    /// `REQ`
+    Request,
+    /// `RES`
+    Response,
+    /// `DISCOVER`
+    Discover,
+    /// `INFO`
+    Info,
+    /// `DISCONNECT`
+    Disconnect,
+    /// `HEARTBEAT`
+    Heartbeat,
+    /// `PING`
+    Ping,
+    /// `PONG`
+    Pong,
+}
+
+impl PacketType {
+    /// Command used in topic names, e.g. `REQ`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Event => "EVENT",
+            Self::Request => "REQ",
+            Self::Response => "RES",
+            Self::Discover => "DISCOVER",
+            Self::Info => "INFO",
+            Self::Disconnect => "DISCONNECT",
+            Self::Heartbeat => "HEARTBEAT",
+            Self::Ping => "PING",
+            Self::Pong => "PONG",
+        }
+    }
+}
+
+type Obj = Map<String, Value>;
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Header {
+    pub ver: Arc<str>,
+    pub sender: Arc<str>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct RequestPacket {
+    pub ver: Arc<str>,
+    pub sender: Arc<str>,
+    pub id: Arc<str>,
+    pub action: Arc<str>,
+    #[serde(default)]
+    pub params: Value,
+    #[serde(default, deserialize_with = "or_default")]
+    pub meta: Obj,
+    #[serde(default, deserialize_with = "or_default")]
+    pub headers: Obj,
+    pub timeout: Option<f64>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub level: u32,
+    pub tracing: Option<bool>,
+    #[serde(rename = "parentID")]
+    pub parent_id: Option<Arc<str>>,
+    #[serde(rename = "requestID")]
+    pub request_id: Option<Arc<str>>,
+    pub caller: Option<Arc<str>>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub stream: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ResponsePacket {
+    pub ver: Arc<str>,
+    pub sender: Arc<str>,
+    pub id: Arc<str>,
+    pub success: bool,
+    #[serde(default)]
+    pub data: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<Error>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub meta: Obj,
+    #[serde(default, deserialize_with = "or_default")]
+    pub headers: Obj,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct EventPacket {
+    pub ver: Arc<str>,
+    pub sender: Arc<str>,
+    pub id: Arc<str>,
+    pub event: Arc<str>,
+    #[serde(default)]
+    pub data: Value,
+    pub groups: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub broadcast: bool,
+    #[serde(default, deserialize_with = "or_default")]
+    pub meta: Obj,
+    #[serde(default, deserialize_with = "or_default")]
+    pub headers: Obj,
+    #[serde(default, deserialize_with = "or_default")]
+    pub level: u32,
+    pub tracing: Option<bool>,
+    #[serde(rename = "parentID")]
+    pub parent_id: Option<Arc<str>>,
+    #[serde(rename = "requestID")]
+    pub request_id: Option<Arc<str>>,
+    pub caller: Option<Arc<str>>,
+    #[serde(rename = "needAck")]
+    pub need_ack: Option<bool>,
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub(crate) struct ClientInfo {
+    #[serde(rename = "type", default, deserialize_with = "or_default")]
+    pub kind: String,
+    #[serde(default, deserialize_with = "or_default")]
+    pub version: String,
+    #[serde(rename = "langVersion", default, deserialize_with = "or_default")]
+    pub lang_version: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct ServiceInfo {
+    pub name: Arc<str>,
+    #[serde(default)]
+    pub version: Value,
+    #[serde(rename = "fullName")]
+    pub full_name: Option<Arc<str>>,
+    #[serde(default)]
+    pub settings: Value,
+    #[serde(default)]
+    pub metadata: Value,
+    #[serde(default)]
+    pub dependencies: Value,
+    #[serde(default, deserialize_with = "or_default")]
+    pub actions: Obj,
+    #[serde(default, deserialize_with = "or_default")]
+    pub events: Obj,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct InfoPacket {
+    pub ver: Arc<str>,
+    pub sender: Arc<str>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub services: Vec<ServiceInfo>,
+    #[serde(rename = "ipList", default, deserialize_with = "or_default")]
+    pub ip_list: Vec<String>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub hostname: String,
+    #[serde(default, deserialize_with = "or_default")]
+    pub client: ClientInfo,
+    #[serde(default, deserialize_with = "or_default")]
+    pub config: Obj,
+    #[serde(rename = "instanceID", default, deserialize_with = "or_default")]
+    pub instance_id: String,
+    #[serde(default, deserialize_with = "or_default")]
+    pub metadata: Obj,
+    #[serde(default, deserialize_with = "or_default")]
+    pub seq: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct HeartbeatPacket {
+    pub ver: Arc<str>,
+    pub sender: Arc<str>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub cpu: f64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct PingPacket {
+    pub ver: Arc<str>,
+    pub sender: Arc<str>,
+    pub id: Arc<str>,
+    pub time: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arrived: Option<i64>,
+}
+
+/// A decoded incoming packet.
+pub(crate) enum Packet {
+    Event(EventPacket),
+    Request(RequestPacket),
+    Response(ResponsePacket),
+    Discover(Header),
+    Info(Box<InfoPacket>),
+    Disconnect(Header),
+    Heartbeat(HeartbeatPacket),
+    Ping(PingPacket),
+    Pong(PingPacket),
+}
+
+impl Packet {
+    pub fn decode(kind: PacketType, data: &[u8], serializer: Serializer) -> Result<Self> {
+        Ok(match kind {
+            PacketType::Event => Self::Event(serializer.decode(data)?),
+            PacketType::Request => Self::Request(serializer.decode(data)?),
+            PacketType::Response => Self::Response(serializer.decode(data)?),
+            PacketType::Discover => Self::Discover(serializer.decode(data)?),
+            PacketType::Info => Self::Info(Box::new(serializer.decode(data)?)),
+            PacketType::Disconnect => Self::Disconnect(serializer.decode(data)?),
+            PacketType::Heartbeat => Self::Heartbeat(serializer.decode(data)?),
+            PacketType::Ping => Self::Ping(serializer.decode(data)?),
+            PacketType::Pong => Self::Pong(serializer.decode(data)?),
+        })
+    }
+
+    /// Protocol version and sender node.
+    pub fn header(&self) -> (&str, &Arc<str>) {
+        match self {
+            Self::Event(p) => (&p.ver, &p.sender),
+            Self::Request(p) => (&p.ver, &p.sender),
+            Self::Response(p) => (&p.ver, &p.sender),
+            Self::Discover(h) | Self::Disconnect(h) => (&h.ver, &h.sender),
+            Self::Info(p) => (&p.ver, &p.sender),
+            Self::Heartbeat(p) => (&p.ver, &p.sender),
+            Self::Ping(p) | Self::Pong(p) => (&p.ver, &p.sender),
+        }
+    }
+}

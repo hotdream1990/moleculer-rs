@@ -1,0 +1,100 @@
+// Ported from moleculerjs/moleculer src/transit.js (events)
+
+use std::sync::Arc;
+
+use serde_json::Map;
+
+use crate::{
+    Context, EventInfo, EventType, Meta, Result, ServiceBroker,
+    context::uid,
+    dispatch::deliver_local,
+    packets::{EventPacket, PacketType},
+    registry::EventEndpoint,
+};
+
+impl ServiceBroker {
+    pub(super) async fn handle_event(self, p: EventPacket) -> Result<()> {
+        let kind = if p.broadcast {
+            EventType::Broadcast
+        } else {
+            EventType::Emit
+        };
+        let groups = p.groups.unwrap_or_default();
+        let endpoints = self.registry().events(&p.event, &groups, p.broadcast, true);
+        let ctx = Context {
+            request_id: p.request_id.unwrap_or_else(|| p.id.clone()),
+            id: p.id,
+            broker: self.clone(),
+            node_id: p.sender,
+            action: None,
+            event: Some(EventInfo {
+                name: p.event,
+                kind,
+                groups,
+            }),
+            service: None,
+            params: p.data,
+            meta: Meta::from_map(p.meta),
+            level: p.level.max(1),
+            parent_id: p.parent_id,
+            caller: p.caller,
+            timeout: None,
+            deadline: None,
+        };
+        deliver_local(ctx, &endpoints).await;
+        Ok(())
+    }
+
+    /// Sends an event to the remote endpoints: one packet per node.
+    pub(crate) async fn send_remote_events(
+        &self,
+        base: &Context,
+        endpoints: &[Arc<EventEndpoint>],
+        broadcast: bool,
+    ) -> Result<()> {
+        let Some(transit) = self.transit() else {
+            return Ok(());
+        };
+        let Some(event) = &base.event else {
+            return Ok(());
+        };
+        let mut targets: Vec<(Arc<str>, Vec<String>)> = Vec::new();
+        for ep in endpoints.iter().filter(|ep| ep.handler.is_none()) {
+            let i = match targets.iter().position(|(node, _)| *node == ep.node_id) {
+                Some(i) => i,
+                None => {
+                    targets.push((ep.node_id.clone(), Vec::new()));
+                    targets.len() - 1
+                }
+            };
+            targets[i].1.push(ep.def.group.to_string());
+        }
+        for (node_id, groups) in targets {
+            let groups = match broadcast {
+                true => Some(event.groups.clone()).filter(|g| !g.is_empty()),
+                false => Some(groups),
+            };
+            let packet = EventPacket {
+                ver: transit.ver.clone(),
+                sender: self.node_id_arc(),
+                id: uid(),
+                event: event.name.clone(),
+                data: base.params.clone(),
+                groups,
+                broadcast,
+                meta: base.meta.to_map(),
+                headers: Map::new(),
+                level: base.level,
+                tracing: None,
+                parent_id: base.parent_id.clone(),
+                request_id: Some(base.request_id.clone()),
+                caller: base.caller.clone(),
+                need_ack: None,
+            };
+            transit
+                .publish(PacketType::Event, Some(&node_id), &packet)
+                .await?;
+        }
+        Ok(())
+    }
+}

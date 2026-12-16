@@ -1,0 +1,90 @@
+// Moleculer (Node.js) side of the interop check. Driven by run.sh.
+
+const { ServiceBroker, Errors } = require("moleculer");
+
+const url = process.argv[2] || "nats://127.0.0.1:4222";
+const broker = new ServiceBroker({
+	nodeID: "js-node",
+	transporter: url,
+	logLevel: "warn",
+	requestTimeout: 5000
+});
+
+let failures = 0;
+function check(name, ok, detail) {
+	console.log(`${ok ? "PASS" : "FAIL"} [js] ${name}${ok ? "" : ": " + JSON.stringify(detail)}`);
+	if (!ok) failures++;
+}
+
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function expectError(name, call, test) {
+	try {
+		check(name, false, await call());
+	} catch (err) {
+		check(name, test(err), err);
+	}
+}
+
+broker.createService({
+	name: "js-math",
+	actions: {
+		add: ctx => ctx.params.a + ctx.params.b,
+		meta(ctx) {
+			ctx.meta.fromJs = true;
+			return ctx.meta.user;
+		},
+		fail() {
+			throw new Errors.MoleculerClientError("JS says no", 418, "JS_NO", { why: "test" });
+		}
+	},
+	events: {
+		"rust.ping"(ctx) {
+			check("event rust.ping received", ctx.params.from === "rust" && ctx.nodeID === "rust-node", ctx.params);
+		},
+		"rust.broadcast"(ctx) {
+			check("broadcast rust.broadcast received", ctx.eventType === "broadcast", ctx.eventType);
+		}
+	}
+});
+
+(async () => {
+	await broker.start();
+	await broker.waitForServices(["rust-greeter"], 10000);
+
+	const hello = await broker.call("rust-greeter.hello");
+	check("call rust-greeter.hello", hello === "Hello from Rust, called by js-node", hello);
+	check("call rust-greeter.add", (await broker.call("rust-greeter.add", { a: 2, b: 3 })) === 5);
+
+	const p = broker.call("rust-greeter.status", {}, { meta: { user: "js" } });
+	const status = await p;
+	check("meta round trip", status.user === "js" && p.ctx.meta.$statusCode === 201, { status, meta: p.ctx.meta });
+
+	await expectError("error from rust", () => broker.call("rust-greeter.fail"), err =>
+		err.name === "MoleculerClientError" && err.code === 400 && err.type === "RUST_NO" && err.nodeID === "rust-node"
+	);
+	await expectError("validation error from rust", () => broker.call("rust-greeter.add", { a: "x" }), err =>
+		err.name === "ValidationError" && err.code === 422
+	);
+
+	const chain = await broker.call("rust-greeter.chain");
+	check("nested calls rust -> js", chain.sum === 42 && chain.user === "chain" && chain.fromJs === true, chain);
+
+	const nodes = await broker.call("$node.list", {}, { nodeID: "rust-node" });
+	check("$node.list on rust", nodes.some(n => n.id === "rust-node" && n.local) && nodes.some(n => n.id === "js-node"), nodes);
+	const services = await broker.call("$node.services", { skipInternal: true, withActions: true }, { nodeID: "rust-node" });
+	check("$node.services on rust", services.some(s => s.name === "rust-greeter" && s.actions["rust-greeter.add"]), services);
+
+	const rustNode = broker.registry.nodes.get("rust-node");
+	check("rust node info", rustNode && rustNode.client.type === "rust", rustNode && rustNode.client);
+
+	await broker.emit("js.hello", { from: "js" });
+	await delay(1000);
+	await broker.emit("js.done", {});
+	await delay(500);
+	await broker.stop();
+	process.exit(failures ? 1 : 0);
+})().catch(err => {
+	console.log("FAIL [js]", err);
+	process.exit(1);
+});

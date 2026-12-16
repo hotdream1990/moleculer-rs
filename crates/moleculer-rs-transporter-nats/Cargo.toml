@@ -12,5 +12,11 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
+[dependencies]
+async-nats.workspace = true
+futures-util.workspace = true
+moleculer-rs-core.workspace = true
+tokio.workspace = true
+
 [lints]
 workspace = true

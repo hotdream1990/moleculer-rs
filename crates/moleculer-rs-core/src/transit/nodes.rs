@@ -1,0 +1,220 @@
+// Ported from moleculerjs/moleculer src/registry/node-catalog.js, node.js and discoverers/base.js
+
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use serde_json::{Value, json};
+use tokio::task::JoinHandle;
+
+use super::{info::describe, lock, spawn_logged};
+use crate::{
+    Result, ServiceBroker,
+    packets::{ClientInfo, HeartbeatPacket, PacketType},
+};
+
+/// Offline nodes are forgotten after this long.
+const OFFLINE_TIMEOUT: Duration = Duration::from_secs(600);
+const OFFLINE_CHECK: Duration = Duration::from_secs(60);
+
+/// A remote node.
+pub(crate) struct Node {
+    pub instance_id: String,
+    pub seq: u64,
+    pub available: bool,
+    pub last_heartbeat: Instant,
+    pub offline_since: Option<Instant>,
+    pub cpu: f64,
+    pub hostname: String,
+    pub ip_list: Vec<String>,
+    pub client: ClientInfo,
+}
+
+impl ServiceBroker {
+    pub(super) fn heartbeat_received(&self, sender: &Arc<str>, cpu: f64) {
+        let Some(transit) = self.transit() else {
+            return;
+        };
+        let known = lock(&transit.nodes)
+            .get_mut(sender)
+            .filter(|n| n.available)
+            .map(|node| {
+                node.last_heartbeat = Instant::now();
+                node.cpu = cpu;
+            });
+        if known.is_none() {
+            let (broker, sender) = (self.clone(), sender.clone());
+            spawn_logged(async move { broker.discover_node(&sender).await });
+        }
+    }
+
+    async fn discover_node(&self, node_id: &str) -> Result<()> {
+        let Some(transit) = self.transit() else {
+            return Ok(());
+        };
+        transit
+            .publish(PacketType::Discover, Some(node_id), &transit.header(self))
+            .await
+    }
+
+    pub(super) fn node_disconnected(&self, node_id: &str, unexpected: bool) {
+        let Some(transit) = self.transit() else {
+            return;
+        };
+        let was_available = lock(&transit.nodes)
+            .get_mut(node_id)
+            .filter(|n| n.available)
+            .map(|node| {
+                node.available = false;
+                node.offline_since = Some(Instant::now());
+            });
+        if was_available.is_none() {
+            return;
+        }
+        self.registry().remove_node(node_id);
+        transit.reject_pending(node_id);
+        if unexpected {
+            tracing::warn!(node = node_id, "node disconnected unexpectedly");
+        } else {
+            tracing::info!(node = node_id, "node disconnected");
+        }
+    }
+
+    async fn send_heartbeat(&self) -> Result<()> {
+        let Some(transit) = self.transit() else {
+            return Ok(());
+        };
+        let packet = HeartbeatPacket {
+            ver: transit.ver.clone(),
+            sender: self.node_id_arc(),
+            cpu: 0.0,
+        };
+        transit.publish(PacketType::Heartbeat, None, &packet).await
+    }
+
+    fn check_nodes(&self) {
+        let Some(transit) = self.transit() else {
+            return;
+        };
+        let timeout = self.options().heartbeat_timeout;
+        let expired: Vec<Arc<str>> = lock(&transit.nodes)
+            .iter()
+            .filter(|(_, n)| n.available && n.last_heartbeat.elapsed() > timeout)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for node_id in expired {
+            self.node_disconnected(&node_id, true);
+        }
+    }
+
+    /// Nodes as `$node.list` reports them.
+    pub(crate) fn node_list(&self, only_available: bool, with_services: bool) -> Vec<Value> {
+        let services = with_services.then(|| self.registry().services());
+        let services_of = |id: &str| {
+            let list = services.iter().flatten().filter(|s| &*s.node_id == id);
+            list.cloned().map(describe).collect::<Vec<_>>()
+        };
+        let transit = self.transit();
+        let mut list = vec![json!({
+            "id": self.node_id(),
+            "instanceID": transit.map_or("", |t| &t.instance_id),
+            "available": true,
+            "local": true,
+            "client": super::info::client(),
+            "hostname": gethostname::gethostname().to_string_lossy(),
+            "ipList": [],
+            "cpu": 0,
+            "seq": transit.map_or(1, |t| t.seq.load(Ordering::Relaxed)),
+            "offlineSince": null,
+        })];
+        let Some(transit) = transit else { return list };
+        for (id, node) in lock(&transit.nodes).iter() {
+            if only_available && !node.available {
+                continue;
+            }
+            let offline = node.offline_since.map(|since| {
+                let at = SystemTime::now() - since.elapsed();
+                at.duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64
+            });
+            list.push(json!({
+                "id": id,
+                "instanceID": node.instance_id,
+                "available": node.available,
+                "local": false,
+                "client": node.client,
+                "hostname": node.hostname,
+                "ipList": node.ip_list,
+                "cpu": node.cpu,
+                "seq": node.seq,
+                "offlineSince": offline,
+            }));
+        }
+        if with_services {
+            for item in &mut list {
+                let id = item["id"].as_str().unwrap_or_default().to_owned();
+                item["services"] = json!(services_of(&id));
+            }
+        }
+        list
+    }
+
+    fn remove_offline_nodes(&self) {
+        let Some(transit) = self.transit() else {
+            return;
+        };
+        lock(&transit.nodes).retain(|_, n| {
+            n.offline_since
+                .is_none_or(|since| since.elapsed() < OFFLINE_TIMEOUT)
+        });
+    }
+}
+
+impl Node {
+    pub fn new() -> Self {
+        Self {
+            instance_id: String::new(),
+            seq: 0,
+            available: false,
+            last_heartbeat: Instant::now(),
+            offline_since: None,
+            cpu: 0.0,
+            hostname: String::new(),
+            ip_list: Vec::new(),
+            client: ClientInfo::default(),
+        }
+    }
+}
+
+/// Heartbeat sender and node expiry checks; ends when the broker is dropped.
+pub(super) fn spawn_timers(broker: &ServiceBroker) -> JoinHandle<()> {
+    let weak = Arc::downgrade(&broker.0);
+    let jitter = fastrand::u64(0..1000);
+    let beat_ms =
+        (broker.options().heartbeat_interval.as_millis() as u64 + jitter).saturating_sub(500);
+    let mut beat = tokio::time::interval(Duration::from_millis(beat_ms.max(1)));
+    let mut check = tokio::time::interval(broker.options().heartbeat_timeout);
+    let mut clean = tokio::time::interval(OFFLINE_CHECK);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = beat.tick() => {
+                    let Some(inner) = weak.upgrade() else { break };
+                    if let Err(err) = ServiceBroker(inner).send_heartbeat().await {
+                        tracing::warn!(%err, "heartbeat failed");
+                    }
+                }
+                _ = check.tick() => {
+                    let Some(inner) = weak.upgrade() else { break };
+                    ServiceBroker(inner).check_nodes();
+                }
+                _ = clean.tick() => {
+                    let Some(inner) = weak.upgrade() else { break };
+                    ServiceBroker(inner).remove_offline_nodes();
+                }
+            }
+        }
+    })
+}

@@ -42,3 +42,6 @@ docs/.astro/
 !/bench/results/.gitkeep
 /bench/sut/*/target/
 /bench/sut/*/node_modules/
+
+# Interop Node.js dependencies
+/interop/node_modules/

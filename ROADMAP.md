@@ -6,16 +6,17 @@ Every release stays wire-compatible with Moleculer protocol v5.
 
 - [x] `ServiceBroker`, services, actions, events, context
 - [x] Middleware
-- [ ] Transit: discovery, heartbeat, request/response, events, ping
-- [ ] NATS transporter, JSON and MessagePack serializers
+- [x] Transit: discovery, heartbeat, request/response, events, ping
+- [x] NATS transporter, JSON serializer
+- [ ] MessagePack serializer
 - [x] Round-robin and random balancing, timeout
-- [ ] Retry, `$node` internal service
-- [ ] Interop tests against Moleculer 0.15 (Node.js)
+- [x] `$node` internal service
+- [x] Interop tests against Moleculer 0.15 (Node.js)
 
 ## 0.2: fault tolerance and more transporters
 
 - [ ] TCP transporter (no external broker) and Redis transporter
-- [ ] Circuit breaker, bulkhead, fallback
+- [ ] Retry, circuit breaker, bulkhead, fallback
 - [ ] Memory, LRU and Redis cachers
 - [ ] CPU usage, latency and shard strategies
 

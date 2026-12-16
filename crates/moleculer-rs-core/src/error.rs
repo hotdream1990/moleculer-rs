@@ -5,7 +5,7 @@ use std::{
     ops::{Deref, DerefMut},
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 /// Result with the Moleculer [`Error`] by default.
@@ -17,22 +17,31 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub struct Error(Box<ErrorDetails>);
 
 /// Fields of an [`Error`], reachable through `Deref`.
+/// Deserialization is lenient: JS errors may carry `null` or string codes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ErrorDetails {
     /// Error class name, e.g. `ServiceNotFoundError`.
+    #[serde(default, deserialize_with = "or_default")]
     pub name: String,
     /// Human readable message.
+    #[serde(default, deserialize_with = "or_default")]
     pub message: String,
     /// HTTP-like status code.
+    #[serde(default = "server_code", deserialize_with = "code")]
     pub code: u16,
     /// Machine readable type, e.g. `SERVICE_NOT_FOUND`.
-    #[serde(rename = "type", default, skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "type",
+        default,
+        deserialize_with = "or_default",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub kind: String,
     /// Extra data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
     /// Whether the call can be retried.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub retryable: bool,
     /// Node where the error happened.
     #[serde(rename = "nodeID", default, skip_serializing_if = "Option::is_none")]
@@ -132,6 +141,21 @@ impl Error {
         .retryable()
     }
 
+    /// The target node left before answering.
+    pub fn request_rejected(action: &str, node_id: &str) -> Self {
+        let message =
+            format!("Request is rejected when call '{action}' action on '{node_id}' node.");
+        let data = json!({ "action": action, "nodeID": node_id });
+        Self::of(
+            "RequestRejectedError",
+            message,
+            503,
+            "REQUEST_REJECTED",
+            Some(data),
+        )
+        .retryable()
+    }
+
     /// The parent context ran out of time before this call started.
     pub fn request_skipped(action: &str, node_id: &str) -> Self {
         let message =
@@ -198,4 +222,19 @@ impl From<serde_json::Error> for Error {
     fn from(err: serde_json::Error) -> Self {
         Self::server(err.to_string())
     }
+}
+
+pub(crate) fn or_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(
+    d: D,
+) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+fn server_code() -> u16 {
+    500
+}
+
+fn code<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+    let code = Option::<Value>::deserialize(d)?.and_then(|v| v.as_u64());
+    Ok(code.and_then(|c| u16::try_from(c).ok()).unwrap_or(500))
 }

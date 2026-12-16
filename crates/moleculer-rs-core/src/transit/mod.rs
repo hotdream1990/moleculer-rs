@@ -1,0 +1,192 @@
+// Ported from moleculerjs/moleculer src/transit.js
+
+mod events;
+mod info;
+mod nodes;
+mod remote;
+
+use std::{
+    collections::HashMap,
+    future::Future,
+    sync::{Arc, Mutex, MutexGuard, atomic::AtomicU64},
+    time::Duration,
+};
+
+use serde::Serialize;
+use tokio::{sync::oneshot, task::JoinHandle};
+
+use crate::{
+    Result, Serializer, ServiceBroker, Transporter,
+    packets::{Header, PROTOCOL_VERSION, Packet, PacketType, ResponsePacket},
+    transporter::{Incoming, Subscription},
+};
+
+pub(crate) use info::describe;
+pub(crate) use remote::remote_handler;
+
+/// Time given to other nodes to answer the first `DISCOVER`.
+const DISCOVER_WAIT: Duration = Duration::from_millis(500);
+
+struct Pending {
+    node_id: Arc<str>,
+    tx: oneshot::Sender<ResponsePacket>,
+}
+
+/// Packet layer over a transporter: topics, pending requests and remote nodes.
+pub(crate) struct Transit {
+    tx: Arc<dyn Transporter>,
+    serializer: Serializer,
+    prefix: String,
+    ver: Arc<str>,
+    instance_id: Arc<str>,
+    seq: AtomicU64,
+    pending: Mutex<HashMap<Arc<str>, Pending>>,
+    nodes: Mutex<HashMap<Arc<str>, nodes::Node>>,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn spawn_logged(fut: impl Future<Output = Result<()>> + Send + 'static) {
+    tokio::spawn(async move {
+        if let Err(err) = fut.await {
+            tracing::warn!(%err, "transit error");
+        }
+    });
+}
+
+impl Transit {
+    pub fn new(tx: Arc<dyn Transporter>, serializer: Serializer, namespace: &str) -> Self {
+        let prefix = match namespace {
+            "" => "MOL".to_owned(),
+            ns => format!("MOL-{ns}"),
+        };
+        Self {
+            tx,
+            serializer,
+            prefix,
+            ver: PROTOCOL_VERSION.into(),
+            instance_id: crate::context::uid(),
+            seq: AtomicU64::new(1),
+            pending: Mutex::default(),
+            nodes: Mutex::default(),
+            tasks: Mutex::default(),
+        }
+    }
+
+    fn topic(&self, kind: PacketType, node_id: Option<&str>) -> String {
+        match node_id {
+            Some(node) => format!("{}.{}.{node}", self.prefix, kind.as_str()),
+            None => format!("{}.{}", self.prefix, kind.as_str()),
+        }
+    }
+
+    fn header(&self, broker: &ServiceBroker) -> Header {
+        Header {
+            ver: self.ver.clone(),
+            sender: broker.node_id_arc(),
+        }
+    }
+
+    async fn publish<T: Serialize>(
+        &self,
+        kind: PacketType,
+        target: Option<&str>,
+        packet: &T,
+    ) -> Result<()> {
+        let data = self.serializer.encode(packet)?;
+        self.tx.publish(self.topic(kind, target), data).await
+    }
+
+    /// Bumps the INFO sequence so other nodes re-read our services.
+    pub fn services_changed(&self) {
+        self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub async fn connect(&self, broker: &ServiceBroker) -> Result<()> {
+        use PacketType::*;
+        let node = broker.node_id();
+        let subscriptions = [
+            (Event, true),
+            (Request, true),
+            (Response, true),
+            (Discover, false),
+            (Discover, true),
+            (Info, false),
+            (Info, true),
+            (Disconnect, false),
+            (Heartbeat, false),
+            (Ping, false),
+            (Ping, true),
+            (Pong, true),
+        ]
+        .into_iter()
+        .map(|(kind, own)| Subscription {
+            topic: self.topic(kind, own.then_some(node)),
+            kind,
+        })
+        .collect();
+        let weak = Arc::downgrade(&broker.0);
+        let incoming: Incoming = Arc::new(move |kind, data| {
+            if let Some(inner) = weak.upgrade() {
+                ServiceBroker(inner).receive(kind, data);
+            }
+        });
+        self.tx.connect(subscriptions, incoming).await?;
+        self.publish(Discover, None, &self.header(broker)).await?;
+        tokio::time::sleep(DISCOVER_WAIT).await;
+        lock(&self.tasks).push(nodes::spawn_timers(broker));
+        Ok(())
+    }
+
+    pub async fn disconnect(&self, broker: &ServiceBroker) -> Result<()> {
+        for task in lock(&self.tasks).drain(..) {
+            task.abort();
+        }
+        self.publish(PacketType::Disconnect, None, &self.header(broker))
+            .await?;
+        self.tx.disconnect().await
+    }
+}
+
+impl ServiceBroker {
+    /// Entry point of every received packet.
+    fn receive(&self, kind: PacketType, data: &[u8]) {
+        let Some(transit) = self.transit() else {
+            return;
+        };
+        let packet = match Packet::decode(kind, data, transit.serializer) {
+            Ok(packet) => packet,
+            Err(err) => return tracing::warn!(?kind, %err, "invalid packet"),
+        };
+        let (ver, sender) = packet.header();
+        if ver != PROTOCOL_VERSION {
+            return tracing::warn!(%sender, ver, "protocol version mismatch");
+        }
+        if **sender == *self.node_id() {
+            match &packet {
+                Packet::Info(p) if *p.instance_id != *transit.instance_id => {
+                    return tracing::error!(%sender, "another node uses this node ID");
+                }
+                Packet::Event(_) | Packet::Request(_) | Packet::Response(_) => {}
+                _ => return,
+            }
+        }
+        let broker = self.clone();
+        match packet {
+            Packet::Request(p) => spawn_logged(broker.handle_request(p)),
+            Packet::Response(p) => transit.resolve(p),
+            Packet::Event(p) => spawn_logged(broker.handle_event(p)),
+            Packet::Discover(h) => {
+                spawn_logged(async move { broker.send_info(Some(&h.sender)).await })
+            }
+            Packet::Info(p) => self.process_info(*p),
+            Packet::Disconnect(h) => self.node_disconnected(&h.sender, false),
+            Packet::Heartbeat(p) => self.heartbeat_received(&p.sender, p.cpu),
+            Packet::Ping(p) => spawn_logged(broker.send_pong(p)),
+            Packet::Pong(_) => {}
+        }
+    }
+}

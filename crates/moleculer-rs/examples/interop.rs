@@ -1,0 +1,141 @@
+//! Joins a NATS cluster next to a Moleculer (Node.js) node and checks both talk.
+//! Driven by `interop/run.sh`.
+//!
+//! Run with `cargo run --example interop -- nats://127.0.0.1:4222`.
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use moleculer_rs::{nats::Nats, prelude::*};
+use serde::Deserialize;
+use tokio::sync::Notify;
+
+static FAILURES: AtomicUsize = AtomicUsize::new(0);
+
+fn check(name: &str, ok: bool, detail: impl std::fmt::Debug) {
+    if ok {
+        println!("PASS [rust] {name}");
+    } else {
+        println!("FAIL [rust] {name}: {detail:?}");
+        FAILURES.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[derive(Deserialize)]
+struct AddParams {
+    a: i64,
+    b: i64,
+}
+
+struct Greeter {
+    done: Arc<Notify>,
+}
+
+#[service(name = "rust-greeter")]
+impl Greeter {
+    #[action]
+    async fn hello(&self, ctx: Context) -> Result<String> {
+        Ok(format!("Hello from Rust, called by {}", ctx.node_id))
+    }
+
+    #[action]
+    async fn add(&self, _ctx: Context, p: AddParams) -> Result<i64> {
+        Ok(p.a + p.b)
+    }
+
+    #[action]
+    async fn status(&self, ctx: Context) -> Result<Value> {
+        ctx.meta.insert("$statusCode", 201);
+        Ok(json!({ "user": ctx.meta.get("user") }))
+    }
+
+    #[action]
+    async fn fail(&self, _ctx: Context) -> Result<()> {
+        Err(Error::client("Rust says no", "RUST_NO"))
+    }
+
+    /// Nested calls into Node.js; meta set there must come back here.
+    #[action]
+    async fn chain(&self, ctx: Context) -> Result<Value> {
+        let sum = ctx.call("js-math.add", json!({ "a": 20, "b": 22 })).await?;
+        let meta = Map::from_iter([("user".to_owned(), json!("chain"))]);
+        let opts = CallOptions {
+            meta: Some(meta),
+            ..Default::default()
+        };
+        let user = ctx.call_with("js-math.meta", json!({}), opts).await?;
+        Ok(json!({ "sum": sum, "user": user, "fromJs": ctx.meta.get("fromJs") }))
+    }
+
+    #[event("js.hello")]
+    async fn js_hello(&self, ctx: Context) -> Result<()> {
+        let ok = ctx.params["from"] == "js" && &*ctx.node_id == "js-node";
+        check("event js.hello received", ok, &ctx.params);
+        Ok(())
+    }
+
+    #[event("js.done")]
+    async fn js_done(&self, _ctx: Context) -> Result<()> {
+        self.done.notify_one();
+        Ok(())
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_max_level(tracing_subscriber::filter::LevelFilter::INFO)
+        .init();
+    let url = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "nats://127.0.0.1:4222".into());
+    let done = Arc::new(Notify::new());
+    let broker = ServiceBroker::builder()
+        .node_id("rust-node")
+        .transporter(Nats::new(url))
+        .request_timeout(Duration::from_secs(5))
+        .service(Greeter { done: done.clone() })
+        .build();
+    broker.start().await?;
+    broker
+        .wait_for_services(&["js-math"], Duration::from_secs(10))
+        .await?;
+
+    let sum = broker.call("js-math.add", json!({ "a": 1, "b": 2 })).await;
+    check(
+        "call js-math.add",
+        sum.as_ref().ok() == Some(&json!(3)),
+        &sum,
+    );
+
+    match broker.call("js-math.fail", ()).await {
+        Ok(res) => check("error from js", false, res),
+        Err(err) => {
+            let ok = err.name == "MoleculerClientError"
+                && err.code == 418
+                && err.kind == "JS_NO"
+                && err.node_id.as_deref() == Some("js-node")
+                && err.data == Some(json!({ "why": "test" }));
+            check("error from js", ok, &err);
+        }
+    }
+
+    let missing = broker.call("js-math.nothing", ()).await;
+    let ok = matches!(&missing, Err(err) if err.name == "ServiceNotFoundError");
+    check("unknown action", ok, &missing);
+
+    broker.emit("rust.ping", json!({ "from": "rust" })).await?;
+    broker
+        .broadcast("rust.broadcast", json!({ "from": "rust" }))
+        .await?;
+
+    let finished = tokio::time::timeout(Duration::from_secs(20), done.notified()).await;
+    check("node.js finished its checks", finished.is_ok(), "timed out");
+    broker.stop().await?;
+    std::process::exit(i32::from(FAILURES.load(Ordering::Relaxed) > 0));
+}

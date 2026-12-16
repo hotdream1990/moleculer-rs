@@ -1,13 +1,22 @@
 // Ported from moleculerjs/moleculer src/service-broker.js
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use futures_util::future::{join_all, try_join_all};
 
 use crate::{
-    BrokerBuilder, Hook, Result, Strategy,
+    BrokerBuilder, Error, Hook, Middleware, Result, Strategy,
     registry::{Registry, ServiceEntry},
+    transit::Transit,
 };
+
+const SERVICE_POLL: Duration = Duration::from_millis(100);
 
 /// Broker settings.
 #[derive(Debug, Clone)]
@@ -24,6 +33,10 @@ pub struct BrokerOptions {
     pub prefer_local: bool,
     /// Load balancing strategy.
     pub strategy: Strategy,
+    /// How often to send heartbeats.
+    pub heartbeat_interval: Duration,
+    /// A node without heartbeat for this long is considered gone.
+    pub heartbeat_timeout: Duration,
 }
 
 impl Default for BrokerOptions {
@@ -36,6 +49,8 @@ impl Default for BrokerOptions {
             max_call_level: 0,
             prefer_local: true,
             strategy: Strategy::default(),
+            heartbeat_interval: Duration::from_secs(5),
+            heartbeat_timeout: Duration::from_secs(15),
         }
     }
 }
@@ -52,6 +67,9 @@ pub(crate) struct Inner {
     pub node_id: Arc<str>,
     pub registry: Registry,
     pub services: Vec<Prepared>,
+    pub middlewares: Vec<Arc<dyn Middleware>>,
+    pub transit: Option<Transit>,
+    pub started: AtomicBool,
 }
 
 /// Hosts services and routes calls and events. Cheap to clone.
@@ -82,29 +100,70 @@ impl ServiceBroker {
         &self.0.registry
     }
 
-    /// Runs the `started` hooks, then publishes the services.
+    pub(crate) fn middlewares(&self) -> &[Arc<dyn Middleware>] {
+        &self.0.middlewares
+    }
+
+    pub(crate) fn transit(&self) -> Option<&Transit> {
+        self.0.transit.as_ref()
+    }
+
+    pub(crate) fn is_started(&self) -> bool {
+        self.0.started.load(Ordering::Acquire)
+    }
+
+    /// Connects the transporter, runs the `started` hooks, then publishes the services.
     pub async fn start(&self) -> Result<()> {
         tracing::info!(node_id = self.node_id(), "starting broker");
+        if let Some(transit) = self.transit() {
+            transit.connect(self).await?;
+        }
         let hooks = self.0.services.iter().filter_map(|s| s.started.as_ref());
         try_join_all(hooks.map(|hook| hook(self.clone()))).await?;
         for svc in &self.0.services {
             self.0.registry.register(svc.entry.clone());
         }
+        self.0.started.store(true, Ordering::Release);
+        if let Some(transit) = self.transit() {
+            transit.services_changed();
+            self.send_info(None).await?;
+        }
         tracing::info!(services = self.0.services.len(), "broker started");
         Ok(())
     }
 
-    /// Unpublishes the services, then runs the `stopped` hooks.
+    /// Unpublishes the services, runs the `stopped` hooks, then disconnects.
     pub async fn stop(&self) -> Result<()> {
+        self.0.started.store(false, Ordering::Release);
         for svc in &self.0.services {
             self.0
                 .registry
                 .unregister(&svc.entry.node_id, &svc.entry.name);
         }
+        if let Some(transit) = self.transit() {
+            transit.services_changed();
+            self.send_info(None).await?;
+        }
         let hooks = self.0.services.iter().filter_map(|s| s.stopped.as_ref());
         let results = join_all(hooks.map(|hook| hook(self.clone()))).await;
+        if let Some(transit) = self.transit() {
+            transit.disconnect(self).await?;
+        }
         tracing::info!("broker stopped");
         results.into_iter().collect()
+    }
+
+    /// Waits until every service (full name) is published by some node.
+    pub async fn wait_for_services(&self, services: &[&str], timeout: Duration) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        while !services.iter().all(|s| self.0.registry.has_service(s)) {
+            if tokio::time::Instant::now() >= deadline {
+                let message = format!("Services waiting is timed out: {}", services.join(", "));
+                return Err(Error::server(message).with_kind("WAITFOR_SERVICES"));
+            }
+            tokio::time::sleep(SERVICE_POLL).await;
+        }
+        Ok(())
     }
 
     /// Starts, waits for Ctrl+C or SIGTERM, then stops.
