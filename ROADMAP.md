@@ -16,10 +16,10 @@ Every release stays wire-compatible with Moleculer protocol v5.
 ## 0.2: fault tolerance and more transporters
 
 - [x] TCP transporter (no external broker)
-- [ ] Redis transporter
+- [x] Redis transporter
 - [x] Retry, circuit breaker, bulkhead, fallback
-- [ ] Memory, LRU and Redis cachers
-- [ ] CPU usage, latency and shard strategies
+- [x] Memory, LRU and Redis cachers
+- [x] CPU usage, latency and shard strategies
 
 ## 0.3: observability and streaming
 
