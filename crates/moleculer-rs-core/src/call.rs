@@ -6,19 +6,41 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    CallOptions, Context, Result, ServiceBroker, fault::Change, registry::ActionEndpoint,
-    strategy::Hint,
+    CallOptions, Context, Error, Result, ServiceBroker, Stream, fault::Change,
+    registry::ActionEndpoint, strategy::Hint,
 };
 
 impl ServiceBroker {
-    /// Picks an endpoint and calls it; retries and fallbacks wrap the whole request.
+    /// Calls an action that answers with a stream ([`Context::reply_stream`]).
+    pub async fn call_stream(
+        &self,
+        action: &str,
+        params: impl Into<Value>,
+        opts: CallOptions,
+    ) -> Result<Stream> {
+        let (_, stream) = self.call_full(action, params.into(), opts, None).await?;
+        stream.ok_or_else(|| Error::server(format!("'{action}' did not answer with a stream")))
+    }
+
     pub(crate) async fn call_inner(
+        &self,
+        action: &str,
+        params: Value,
+        opts: CallOptions,
+        parent: Option<&Context>,
+    ) -> Result<Value> {
+        let (value, _) = self.call_full(action, params, opts, parent).await?;
+        Ok(value)
+    }
+
+    /// Picks an endpoint and calls it; retries and fallbacks wrap the whole request.
+    async fn call_full(
         &self,
         action: &str,
         params: Value,
         mut opts: CallOptions,
         parent: Option<&Context>,
-    ) -> Result<Value> {
+    ) -> Result<(Value, Option<Stream>)> {
         // Moleculer calls without params get `{}`.
         let mut params = if params.is_null() {
             Value::Object(Map::new())
@@ -38,6 +60,7 @@ impl ServiceBroker {
                 (params.clone(), opts.meta.clone())
             };
             let mut ctx = Context::create(self, p, meta, opts.timeout, parent);
+            ctx.stream = opts.stream.clone();
             let ep = match self.endpoint(action, opts.node_id.as_deref(), &ctx) {
                 Ok(ep) => ep,
                 Err(err) => break err,
@@ -46,8 +69,9 @@ impl ServiceBroker {
             ctx.action = Some(ep.def.name.clone());
             ctx.service = Some(ep.def.service.clone());
             let copy = ep.fallback.as_ref().map(|_| ctx.clone());
+            let reply = ctx.reply.clone();
             let err = match self.invoke(&ep, ctx, parent).await {
-                Ok(res) => return Ok(res),
+                Ok(res) => return Ok((res, reply.take())),
                 Err(err) => err,
             };
             failed = Some((ep, copy));
@@ -67,12 +91,12 @@ impl ServiceBroker {
         };
         if let Some(value) = opts.fallback {
             tracing::warn!(action, %err, "call failed, returning fallback response");
-            return Ok(value);
+            return Ok((value, None));
         }
         match (&ep.fallback, copy) {
             (Some(fallback), Some(ctx)) => {
                 tracing::warn!(action, %err, "call failed, running action fallback");
-                fallback(ctx, err).await
+                Ok((fallback(ctx, err).await?, None))
             }
             _ => Err(err),
         }

@@ -12,7 +12,7 @@ use std::{
 };
 
 use moleculer_rs::{
-    Serializer,
+    Chunk, Serializer, Stream,
     nats::Nats,
     prelude::*,
     redis::Redis,
@@ -78,6 +78,26 @@ impl Greeter {
         Ok(json!({ "sum": sum, "user": user, "fromJs": ctx.meta.get("fromJs") }))
     }
 
+    /// Reads the request stream sent by Node.js.
+    #[action]
+    async fn upload(&self, ctx: Context) -> Result<Value> {
+        let stream = ctx.stream.clone();
+        let bytes = match stream {
+            Some(stream) => stream.bytes().await?,
+            None => return Err(Error::client("No stream", "NO_STREAM")),
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        Ok(json!({ "name": ctx.params["name"], "size": bytes.len(), "text": text }))
+    }
+
+    /// Answers with a stream.
+    #[action]
+    async fn download(&self, ctx: Context) -> Result<()> {
+        let chunks = ["x", "y", "z"].map(Chunk::from);
+        ctx.reply_stream(Stream::from_chunks(chunks, false));
+        Ok(())
+    }
+
     #[event("js.hello")]
     async fn js_hello(&self, ctx: Context) -> Result<()> {
         let ok = ctx.params["from"] == "js" && &*ctx.node_id == "js-node";
@@ -125,6 +145,27 @@ async fn main() -> Result<()> {
     broker
         .wait_for_services(&["js-math"], Duration::from_secs(10))
         .await?;
+
+    let (tx, upload) = Stream::channel(4, false);
+    tokio::spawn(async move {
+        for part in ["hello ", "rust"] {
+            let _ = tx.send(part).await;
+        }
+    });
+    let opts = CallOptions {
+        stream: Some(upload),
+        ..Default::default()
+    };
+    let echo = match broker.call_stream("js-math.echo", json!({}), opts).await {
+        Ok(stream) => stream.bytes().await,
+        Err(err) => Err(err),
+    };
+    let echo = echo.map(|b| String::from_utf8_lossy(&b).into_owned());
+    check(
+        "stream to js and back",
+        echo.as_deref().ok() == Some("HELLO RUST"),
+        &echo,
+    );
 
     let sum = broker.call("js-math.add", json!({ "a": 1, "b": 2 })).await;
     check(

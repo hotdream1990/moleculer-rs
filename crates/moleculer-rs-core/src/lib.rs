@@ -19,8 +19,10 @@ mod registry;
 mod serializer;
 mod service;
 mod strategy;
+mod stream;
 mod transit;
 mod transporter;
+mod wire;
 
 pub use broker::{BrokerOptions, ServiceBroker};
 pub use builder::BrokerBuilder;
@@ -37,5 +39,6 @@ pub use service::{
     Action, ActionHandler, BoxFuture, Event, EventHandler, FallbackHandler, Hook, Service, Version,
 };
 pub use strategy::{CpuUsageOptions, LatencyOptions, ShardOptions, Strategy};
+pub use stream::{Chunk, Stream, StreamSender};
 pub use transit::{Cluster, ClusterNode};
 pub use transporter::{Incoming, Subscription, Transporter};

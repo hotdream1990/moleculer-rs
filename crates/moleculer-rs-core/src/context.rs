@@ -8,7 +8,10 @@ use std::{
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::{Error, Meta, Result, ServiceBroker};
+use crate::{
+    Error, Meta, Result, ServiceBroker,
+    stream::{Reply, Stream},
+};
 
 /// How an event was sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +44,8 @@ pub struct CallOptions {
     pub node_id: Option<String>,
     /// Meta merged over the parent meta.
     pub meta: Option<Map<String, Value>>,
+    /// Stream sent with the request, read by the handler from [`Context::stream`].
+    pub stream: Option<Stream>,
     /// Retries for this call. Needs a broker [`RetryPolicy`](crate::RetryPolicy).
     pub retries: Option<u32>,
     /// Response returned when the request fails.
@@ -85,7 +90,10 @@ pub struct Context {
     pub caller: Option<Arc<str>>,
     /// Effective request timeout.
     pub timeout: Option<Duration>,
+    /// Stream sent with the request.
+    pub stream: Option<Stream>,
     pub(crate) deadline: Option<Instant>,
+    pub(crate) reply: Reply,
 }
 
 impl Context {
@@ -111,7 +119,9 @@ impl Context {
             parent_id: None,
             caller: None,
             timeout,
+            stream: None,
             deadline: None,
+            reply: Reply::default(),
         };
         match parent {
             Some(parent) => {
@@ -126,6 +136,11 @@ impl Context {
             None => ctx.meta = Meta::from_map(meta.unwrap_or_default()),
         }
         ctx
+    }
+
+    /// Answers the request with a stream instead of the handler's return value.
+    pub fn reply_stream(&self, stream: Stream) {
+        self.reply.set(stream);
     }
 
     /// Deserializes the params into `T`. Fails with a `ValidationError`.

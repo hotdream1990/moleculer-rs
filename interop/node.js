@@ -1,6 +1,7 @@
 // Moleculer (Node.js) side of the interop check. Driven by run.sh.
 
 const { ServiceBroker, Errors } = require("moleculer");
+const { PassThrough, Readable } = require("stream");
 
 const url = process.argv[2] || "nats://127.0.0.1:4222";
 const tcp = process.env.TRANSPORTER === "TCP";
@@ -40,6 +41,12 @@ broker.createService({
 		},
 		fail() {
 			throw new Errors.MoleculerClientError("JS says no", 418, "JS_NO", { why: "test" });
+		},
+		echo(ctx) {
+			const out = new PassThrough();
+			ctx.stream.on("data", chunk => out.write(Buffer.from(chunk.toString().toUpperCase())));
+			ctx.stream.on("end", () => out.end());
+			return out;
 		}
 	},
 	events: {
@@ -70,6 +77,15 @@ broker.createService({
 	await expectError("validation error from rust", () => broker.call("rust-greeter.add", { a: "x" }), err =>
 		err.name === "ValidationError" && err.code === 422
 	);
+
+	const upload = Readable.from([Buffer.from("ab"), Buffer.from("cd")], { objectMode: false });
+	const uploaded = await broker.call("rust-greeter.upload", { name: "f" }, { stream: upload });
+	check("stream to rust", uploaded.name === "f" && uploaded.size === 4 && uploaded.text === "abcd", uploaded);
+
+	const download = await broker.call("rust-greeter.download");
+	const parts = [];
+	for await (const chunk of download) parts.push(chunk);
+	check("stream from rust", Buffer.concat(parts).toString() === "xyz", parts.map(String));
 
 	// The Rust node may not know js-math yet (over TCP it learns it on its first gossip round).
 	for (let i = 0; i < 50; i++) {

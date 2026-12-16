@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::{Error, Result, Serializer, error::or_default};
+use crate::{Error, Result, Serializer, error::or_default, wire::any_value};
 
 pub(crate) const PROTOCOL_VERSION: &str = "5";
 
@@ -57,13 +57,13 @@ pub(crate) struct Header {
     pub sender: Arc<str>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct RequestPacket {
     pub ver: Arc<str>,
     pub sender: Arc<str>,
     pub id: Arc<str>,
     pub action: Arc<str>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "any_value")]
     pub params: Value,
     #[serde(default, deserialize_with = "or_default")]
     pub meta: Obj,
@@ -78,17 +78,21 @@ pub(crate) struct RequestPacket {
     #[serde(rename = "requestID")]
     pub request_id: Option<Arc<str>>,
     pub caller: Option<Arc<str>>,
-    #[serde(default, deserialize_with = "or_default")]
-    pub stream: bool,
+    /// `true` on stream chunks, `false` on the last packet of a stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<bool>,
+    /// Position of a packet in its stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct ResponsePacket {
     pub ver: Arc<str>,
     pub sender: Arc<str>,
     pub id: Arc<str>,
     pub success: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "any_value")]
     pub data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<Error>,
@@ -96,6 +100,10 @@ pub(crate) struct ResponsePacket {
     pub meta: Obj,
     #[serde(default, deserialize_with = "or_default")]
     pub headers: Obj,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -104,7 +112,7 @@ pub(crate) struct EventPacket {
     pub sender: Arc<str>,
     pub id: Arc<str>,
     pub event: Arc<str>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "any_value")]
     pub data: Value,
     pub groups: Option<Vec<String>>,
     #[serde(default, deserialize_with = "or_default")]

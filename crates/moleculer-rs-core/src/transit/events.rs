@@ -43,7 +43,9 @@ impl ServiceBroker {
             parent_id: p.parent_id,
             caller: p.caller,
             timeout: None,
+            stream: None,
             deadline: None,
+            reply: Default::default(),
         };
         deliver_local(ctx, &endpoints).await;
         Ok(())

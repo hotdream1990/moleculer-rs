@@ -82,6 +82,7 @@ impl ServiceBroker {
         }
         self.registry().remove_node(node_id);
         transit.reject_pending(node_id);
+        transit.close_streams(node_id);
         if unexpected {
             tracing::warn!(node = node_id, "node disconnected unexpectedly");
         } else {

@@ -5,10 +5,11 @@ use std::{sync::Arc, time::Duration};
 use serde_json::{Map, Value};
 use tokio::sync::oneshot;
 
-use super::{Pending, Transit, lock};
+use super::{Pending, Transit, lock, streams};
 use crate::{
     ActionHandler, Context, Error, Meta, Result, ServiceBroker,
     packets::{PacketType, PingPacket, RequestPacket, ResponsePacket},
+    stream::{Reply, Stream},
 };
 
 /// Handler of every remote action endpoint: sends `REQ` and waits for `RES`.
@@ -33,8 +34,11 @@ impl Drop for PendingGuard<'_> {
 
 impl Transit {
     pub(super) fn resolve(&self, packet: ResponsePacket) {
-        if let Some(pending) = lock(&self.pending).remove(&packet.id) {
-            let _ = pending.tx.send(packet);
+        let Some(answer) = self.response_stream(packet) else {
+            return;
+        };
+        if let Some(pending) = lock(&self.pending).remove(&answer.0.id) {
+            let _ = pending.tx.send(answer);
         }
     }
 
@@ -63,7 +67,12 @@ impl ServiceBroker {
             transit,
             id: ctx.id.clone(),
         };
-        let meta = ctx.meta.clone();
+        let (meta, reply) = (ctx.meta.clone(), ctx.reply.clone());
+        let mut headers = Map::new();
+        let (stream, seq) = match &ctx.stream {
+            Some(s) => streams::open(&mut headers, s),
+            None => (None, None),
+        };
         let packet = RequestPacket {
             ver: transit.ver.clone(),
             sender: self.node_id_arc(),
@@ -71,21 +80,36 @@ impl ServiceBroker {
             action: action.clone(),
             params: ctx.params,
             meta: meta.to_map(),
-            headers: Map::new(),
+            headers,
             timeout: ctx.timeout.map(|t| t.as_secs_f64() * 1000.0),
             level: ctx.level,
             tracing: None,
             parent_id: ctx.parent_id,
             request_id: Some(ctx.request_id),
             caller: ctx.caller,
-            stream: false,
+            stream,
+            seq,
         };
         transit
             .publish(PacketType::Request, Some(&node_id), &packet)
             .await?;
-        let res = rx
+        if let Some(out) = ctx.stream {
+            let chunk = streams::request_chunk(&packet);
+            let pump = streams::pump(
+                self.clone(),
+                PacketType::Request,
+                node_id.clone(),
+                out,
+                chunk,
+            );
+            tokio::spawn(pump);
+        }
+        let (res, stream) = rx
             .await
             .map_err(|_| Error::request_rejected(&action, &node_id))?;
+        if let Some(stream) = stream {
+            reply.set(stream);
+        }
         meta.extend(res.meta);
         if res.success {
             return Ok(res.data);
@@ -97,12 +121,16 @@ impl ServiceBroker {
         Err(err)
     }
 
-    pub(super) async fn handle_request(self, p: RequestPacket) -> Result<()> {
+    pub(super) async fn handle_request(
+        self,
+        p: RequestPacket,
+        stream: Option<Stream>,
+    ) -> Result<()> {
         let Some(transit) = self.transit() else {
             return Ok(());
         };
         let (id, sender) = (p.id.clone(), p.sender.clone());
-        let meta = Meta::from_map(p.meta);
+        let (meta, reply) = (Meta::from_map(p.meta), Reply::default());
         let result = match self.registry().local_action(&p.action, self.node_id()) {
             Ok(ep) => {
                 let ctx = Context {
@@ -122,7 +150,9 @@ impl ServiceBroker {
                         .timeout
                         .filter(|ms| *ms > 0.0)
                         .map(|ms| Duration::from_secs_f64(ms / 1000.0)),
+                    stream,
                     deadline: None,
+                    reply: reply.clone(),
                 };
                 (ep.handler)(ctx).await
             }
@@ -144,10 +174,23 @@ impl ServiceBroker {
             error,
             meta: meta.to_map(),
             headers: Map::new(),
+            stream: None,
+            seq: None,
         };
+        let Some(out) = reply.take().filter(|_| packet.success) else {
+            return transit
+                .publish(PacketType::Response, Some(&sender), &packet)
+                .await;
+        };
+        // Streamed answer: an opening packet, then the chunks.
+        let mut packet = packet;
+        (packet.stream, packet.seq) = streams::open(&mut packet.headers, &out);
         transit
             .publish(PacketType::Response, Some(&sender), &packet)
-            .await
+            .await?;
+        let chunk = streams::response_chunk(&packet);
+        streams::pump(self.clone(), PacketType::Response, sender, out, chunk).await;
+        Ok(())
     }
 
     pub(super) async fn send_pong(self, ping: PingPacket) -> Result<()> {

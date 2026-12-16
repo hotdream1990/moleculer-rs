@@ -6,6 +6,7 @@ mod info;
 mod load;
 mod nodes;
 mod remote;
+mod streams;
 
 use std::{
     collections::HashMap,
@@ -35,7 +36,7 @@ const DISCOVER_WAIT: Duration = Duration::from_millis(500);
 
 struct Pending {
     node_id: Arc<str>,
-    tx: oneshot::Sender<ResponsePacket>,
+    tx: oneshot::Sender<(ResponsePacket, Option<crate::Stream>)>,
 }
 
 /// Packet layer over a transporter: topics, pending requests and remote nodes.
@@ -49,6 +50,8 @@ pub(crate) struct Transit {
     /// TCP transporter port, 0 when unset.
     port: AtomicU16,
     pending: Mutex<HashMap<Arc<str>, Pending>>,
+    req_streams: Mutex<HashMap<Arc<str>, streams::Inbound<crate::packets::RequestPacket>>>,
+    res_streams: Mutex<HashMap<Arc<str>, streams::Inbound<ResponsePacket>>>,
     nodes: Mutex<HashMap<Arc<str>, nodes::Node>>,
     load: load::Load,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -81,6 +84,8 @@ impl Transit {
             seq: AtomicU64::new(1),
             port: AtomicU16::new(0),
             pending: Mutex::default(),
+            req_streams: Mutex::default(),
+            res_streams: Mutex::default(),
             nodes: Mutex::default(),
             load: load::Load::default(),
             tasks: Mutex::default(),
@@ -193,7 +198,11 @@ impl ServiceBroker {
         }
         let broker = self.clone();
         match packet {
-            Packet::Request(p) => spawn_logged(broker.handle_request(p)),
+            Packet::Request(p) => {
+                if let Some((p, stream)) = transit.request_stream(p) {
+                    spawn_logged(broker.handle_request(p, stream));
+                }
+            }
             Packet::Response(p) => transit.resolve(p),
             Packet::Event(p) => spawn_logged(broker.handle_event(p)),
             Packet::Discover(h) => {
