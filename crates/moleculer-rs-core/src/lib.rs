@@ -4,6 +4,7 @@
 
 mod broker;
 mod builder;
+mod cacher;
 mod call;
 mod context;
 mod dispatch;
@@ -23,6 +24,7 @@ mod transporter;
 
 pub use broker::{BrokerOptions, ServiceBroker};
 pub use builder::BrokerBuilder;
+pub use cacher::{CacheOptions, Cacher, MemoryCacher, MemoryLruCacher};
 pub use context::{CallOptions, Context, EventInfo, EventOptions, EventType};
 pub use error::{Error, ErrorDetails, Result};
 pub use fault::{Bulkhead, CircuitBreaker, RetryPolicy};

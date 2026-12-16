@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Transit, lock, nodes::Node, remote_handler};
 use crate::{
-    ActionDef, EventDef, Result, ServiceBroker,
+    ActionDef, CacheOptions, EventDef, Result, ServiceBroker,
     packets::{ClientInfo, InfoPacket, PacketType, ServiceInfo},
     registry::{ActionEndpoint, EventEndpoint, ServiceEntry},
 };
@@ -95,11 +95,12 @@ impl ServiceBroker {
                 .full_name
                 .clone()
                 .unwrap_or_else(|| versioned(&svc.name, &svc.version));
-            let actions = svc.actions.keys().map(|action| {
+            let actions = svc.actions.iter().map(|(action, info)| {
                 let def = ActionDef {
                     name: action.as_str().into(),
                     service: name.clone(),
                     timeout: None,
+                    cache: CacheOptions::from_info(info.get("cache")),
                 };
                 let handler = self
                     .middlewares()
@@ -148,10 +149,11 @@ pub(crate) fn describe(s: ServiceEntry) -> ServiceInfo {
     let prefix = format!("{}.", s.name);
     let actions = s.actions.iter().map(|a| {
         let raw = a.def.name.strip_prefix(&prefix).unwrap_or(&a.def.name);
-        (
-            a.def.name.to_string(),
-            json!({ "name": a.def.name, "rawName": raw }),
-        )
+        let mut info = json!({ "name": a.def.name, "rawName": raw });
+        if let Some(cache) = &a.def.cache {
+            info["cache"] = cache.to_info();
+        }
+        (a.def.name.to_string(), info)
     });
     let events = s.events.iter().map(|e| {
         (

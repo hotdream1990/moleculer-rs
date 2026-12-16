@@ -8,9 +8,10 @@ use std::{
 use serde_json::Value;
 
 use crate::{
-    ActionDef, BrokerOptions, Bulkhead, CircuitBreaker, EventDef, Middleware, RetryPolicy,
+    ActionDef, BrokerOptions, Bulkhead, Cacher, CircuitBreaker, EventDef, Middleware, RetryPolicy,
     Serializer, Service, ServiceBroker, Strategy, Transporter, Version,
     broker::{Inner, Prepared},
+    cacher::CacherMiddleware,
     middleware::Timeout,
     registry::{ActionEndpoint, EventEndpoint, Registry, ServiceEntry},
     transit::Transit,
@@ -23,6 +24,7 @@ pub struct BrokerBuilder {
     services: Vec<Service>,
     middlewares: Vec<Arc<dyn Middleware>>,
     transporter: Option<Arc<dyn Transporter>>,
+    cacher: Option<Arc<dyn Cacher>>,
     serializer: Serializer,
 }
 
@@ -105,6 +107,12 @@ impl BrokerBuilder {
         self
     }
 
+    /// Caches results of actions that have [`Action::cache`](crate::Action::cache) set.
+    pub fn cacher(mut self, cacher: impl Cacher) -> Self {
+        self.cacher = Some(Arc::new(cacher));
+        self
+    }
+
     /// Adds a service, or a type made into one by `#[service]`.
     pub fn service(mut self, service: impl Into<Service>) -> Self {
         self.services.push(service.into());
@@ -123,6 +131,10 @@ impl BrokerBuilder {
         if let Some(bulkhead) = self.options.bulkhead {
             middlewares.push(Arc::new(bulkhead));
         }
+        if let Some(cacher) = &self.cacher {
+            cacher.init(&self.options.namespace);
+            middlewares.push(Arc::new(CacherMiddleware(cacher.clone())));
+        }
         middlewares.push(Arc::new(Timeout(self.options.request_timeout)));
         let node_id: Arc<str> = self.options.node_id.as_str().into();
         let services = std::iter::once(crate::internal::node_service())
@@ -139,6 +151,7 @@ impl BrokerBuilder {
             registry,
             services,
             middlewares,
+            cacher: self.cacher,
             transit,
             started: AtomicBool::new(false),
         }))
@@ -156,6 +169,7 @@ fn prepare(svc: Service, node_id: &Arc<str>, middlewares: &[Arc<dyn Middleware>]
                 name: format!("{name}.{}", action.name).into(),
                 service: name.clone(),
                 timeout: action.timeout,
+                cache: action.cache,
             };
             let handler = middlewares
                 .iter()

@@ -1,6 +1,7 @@
 use syn::{
-    Attribute, FnArg, ImplItemFn, Lit, LitInt, LitStr, Token, Type,
+    Attribute, FnArg, ImplItemFn, Lit, LitBool, LitInt, LitStr, Token, Type, bracketed,
     parse::{ParseStream, Parser},
+    punctuated::Punctuated,
 };
 
 pub struct ServiceArgs {
@@ -27,11 +28,19 @@ pub fn service_args(attr: proc_macro2::TokenStream) -> syn::Result<ServiceArgs> 
     Ok(args)
 }
 
+/// `cache = true` or `cache(keys = [...], ttl = secs)`.
+#[derive(Default)]
+pub struct CacheSpec {
+    pub keys: Option<Vec<LitStr>>,
+    pub ttl: Option<LitInt>,
+}
+
 pub enum Kind {
     Action {
         name: Option<LitStr>,
         timeout: Option<LitInt>,
         fallback: Option<LitStr>,
+        cache: Option<CacheSpec>,
     },
     Event {
         name: LitStr,
@@ -61,7 +70,7 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
     if path.is_ident("event") {
         return attr.parse_args_with(event_args).map(Some);
     }
-    let (mut name, mut timeout, mut fallback) = (None, None, None);
+    let (mut name, mut timeout, mut fallback, mut cache) = (None, None, None, None);
     if !matches!(attr.meta, syn::Meta::Path(_)) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("name") {
@@ -70,8 +79,10 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
                 timeout = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("fallback") {
                 fallback = Some(meta.value()?.parse()?);
+            } else if meta.path.is_ident("cache") {
+                cache = cache_spec(&meta)?;
             } else {
-                return Err(meta.error("expected `name`, `timeout` (ms) or `fallback`"));
+                return Err(meta.error("expected `name`, `timeout` (ms), `fallback` or `cache`"));
             }
             Ok(())
         })?;
@@ -80,7 +91,32 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
         name,
         timeout,
         fallback,
+        cache,
     }))
+}
+
+/// `None` for `cache = false`.
+fn cache_spec(meta: &syn::meta::ParseNestedMeta) -> syn::Result<Option<CacheSpec>> {
+    if meta.input.peek(Token![=]) {
+        let on: LitBool = meta.value()?.parse()?;
+        return Ok(on.value.then(CacheSpec::default));
+    }
+    let mut spec = CacheSpec::default();
+    meta.parse_nested_meta(|inner| {
+        if inner.path.is_ident("keys") {
+            let content;
+            let input = inner.value()?;
+            bracketed!(content in input);
+            let keys = Punctuated::<LitStr, Token![,]>::parse_terminated(&content)?;
+            spec.keys = Some(keys.into_iter().collect());
+        } else if inner.path.is_ident("ttl") {
+            spec.ttl = Some(inner.value()?.parse()?);
+        } else {
+            return Err(inner.error("expected `keys` or `ttl` (seconds)"));
+        }
+        Ok(())
+    })?;
+    Ok(Some(spec))
 }
 
 fn event_args(input: ParseStream) -> syn::Result<Kind> {

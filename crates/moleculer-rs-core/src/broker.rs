@@ -11,7 +11,7 @@ use std::{
 use futures_util::future::{join_all, try_join_all};
 
 use crate::{
-    BrokerBuilder, Bulkhead, CircuitBreaker, Error, Hook, Middleware, Result, RetryPolicy,
+    BrokerBuilder, Bulkhead, Cacher, CircuitBreaker, Error, Hook, Middleware, Result, RetryPolicy,
     Strategy,
     registry::{Registry, ServiceEntry},
     transit::Transit,
@@ -78,6 +78,7 @@ pub(crate) struct Inner {
     pub registry: Registry,
     pub services: Vec<Prepared>,
     pub middlewares: Vec<Arc<dyn Middleware>>,
+    pub cacher: Option<Arc<dyn Cacher>>,
     pub transit: Option<Transit>,
     pub started: AtomicBool,
 }
@@ -100,6 +101,11 @@ impl ServiceBroker {
     /// Broker settings.
     pub fn options(&self) -> &BrokerOptions {
         &self.0.options
+    }
+
+    /// The cacher set with [`BrokerBuilder::cacher`], e.g. to `clean` it.
+    pub fn cacher(&self) -> Option<&Arc<dyn Cacher>> {
+        self.0.cacher.as_ref()
     }
 
     pub(crate) fn node_id_arc(&self) -> Arc<str> {

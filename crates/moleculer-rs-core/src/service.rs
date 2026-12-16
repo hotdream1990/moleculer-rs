@@ -4,7 +4,7 @@ use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use serde_json::Value;
 
-use crate::{Context, Error, Result, ServiceBroker};
+use crate::{CacheOptions, Context, Error, Result, ServiceBroker};
 
 /// Boxed `Send` future.
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -50,6 +50,7 @@ pub struct Action {
     pub(crate) handler: ActionHandler,
     pub(crate) timeout: Option<Duration>,
     pub(crate) fallback: Option<FallbackHandler>,
+    pub(crate) cache: Option<CacheOptions>,
 }
 
 impl Action {
@@ -69,12 +70,19 @@ impl Action {
             handler,
             timeout: None,
             fallback: None,
+            cache: None,
         }
     }
 
     /// Overrides the broker request timeout for this action.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
+        self
+    }
+
+    /// Caches results. Needs a broker cacher, see [`BrokerBuilder::cacher`](crate::BrokerBuilder::cacher).
+    pub fn cache(mut self, cache: CacheOptions) -> Self {
+        self.cache = Some(cache);
         self
     }
 

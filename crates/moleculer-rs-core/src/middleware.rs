@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{ActionHandler, Context, Error, EventHandler};
+use crate::{ActionHandler, CacheOptions, Context, Error, EventHandler};
 
 /// Action as seen by middlewares.
 #[derive(Debug, Clone)]
@@ -16,6 +16,8 @@ pub struct ActionDef {
     pub service: Arc<str>,
     /// Action timeout, if set.
     pub timeout: Option<Duration>,
+    /// Cache settings, if the action is cached.
+    pub cache: Option<CacheOptions>,
 }
 
 /// Event subscription as seen by middlewares.

@@ -9,13 +9,15 @@ use proc_macro2::TokenStream as Tokens;
 use quote::quote;
 use syn::{ImplItem, ItemImpl, Lit, parse_macro_input};
 
-use parse::{Kind, handler_shape, service_args, take_kind};
+use parse::{CacheSpec, Kind, handler_shape, service_args, take_kind};
 
 /// Turns an `impl` block into a Moleculer service (`impl From<T> for Service`).
 ///
 /// Methods marked `#[action]`, `#[event("name")]`, `#[started]` or `#[stopped]` become
 /// handlers. Handlers take `&self`, a `Context` and optionally typed params.
 /// `#[action(fallback = "method")]` answers with `async fn method(&self, ctx, err)` when a call fails.
+/// `#[action(cache = true)]` caches results by all params, `#[action(cache(keys = ["id", "#user"], ttl = 30))]`
+/// by those params (and `#meta` paths) with a TTL in seconds. Both need a broker cacher.
 ///
 /// ```ignore
 /// #[service(name = "math", version = 1)]
@@ -74,11 +76,13 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                 name,
                 timeout,
                 fallback,
+                cache,
             } => {
                 let call = invoke(ident, handler_shape(method)?);
                 let name = name.map_or_else(|| ident.to_string(), |n| n.value());
                 let timeout = timeout
                     .map(|ms| quote!(.timeout(::std::time::Duration::from_millis(#ms))));
+                let cache = cache.map(cache_call);
                 let fallback = fallback
                     .map(|f| f.parse::<syn::Ident>().map(|f| fallback_call(&f)))
                     .transpose()?;
@@ -91,7 +95,7 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                             ::moleculer_rs::serde_json::to_value(res).map_err(::moleculer_rs::Error::from)
                         }
                     }
-                }) #timeout #fallback))
+                }) #timeout #fallback #cache))
             }
             Kind::Event { name, group } => {
                 let call = invoke(ident, handler_shape(method)?);
@@ -130,6 +134,15 @@ fn hook(method: Tokens, ident: &syn::Ident) -> Tokens {
             async move { this.#ident(broker).await }
         }
     }))
+}
+
+/// `.cache(CacheOptions ...)` from the attribute.
+fn cache_call(spec: CacheSpec) -> Tokens {
+    let keys = spec.keys.map(|keys| quote!(.keys([#(#keys),*])));
+    let ttl = spec
+        .ttl
+        .map(|s| quote!(.ttl(::std::time::Duration::from_secs(#s))));
+    quote!(.cache(::moleculer_rs::CacheOptions::new() #keys #ttl))
 }
 
 /// `.fallback(...)` calling `async fn(&self, ctx, err)`.

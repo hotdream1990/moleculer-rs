@@ -17,6 +17,10 @@ pub use moleculer_rs_transporter_redis as redis;
 #[cfg(feature = "tcp")]
 pub use moleculer_rs_transporter_tcp as tcp;
 
+/// Redis cacher.
+#[cfg(feature = "redis-cacher")]
+pub use moleculer_rs_cacher_redis as redis_cacher;
+
 /// Common imports.
 pub mod prelude {
     pub use moleculer_rs_core::{
