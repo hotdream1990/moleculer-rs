@@ -17,7 +17,7 @@ moleculer-rs-macros = { path = "crates/moleculer-rs-macros", version = "0.1.0" }
 moleculer-rs-cacher-redis = { path = "crates/moleculer-rs-cacher-redis", version = "0.1.0" }
 moleculer-rs-metrics-prometheus = { path = "crates/moleculer-rs-metrics-prometheus", version = "0.1.0" }
 moleculer-rs-otel = { path = "crates/moleculer-rs-otel", version = "0.1.0" }
-moleculer-rs-transmit = { path = "crates/moleculer-rs-transmit", version = "0.1.0" }
+moleculer-rs-transmit = { path = "crates/moleculer-rs-transmit", version = "0.1.0", default-features = false }
 moleculer-rs-transporter-amqp = { path = "crates/moleculer-rs-transporter-amqp", version = "0.1.0" }
 moleculer-rs-transporter-kafka = { path = "crates/moleculer-rs-transporter-kafka", version = "0.1.0" }
 moleculer-rs-transporter-mqtt = { path = "crates/moleculer-rs-transporter-mqtt", version = "0.1.0" }
