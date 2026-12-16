@@ -58,6 +58,11 @@ impl Greeter {
         Ok(p.a + p.b)
     }
 
+    #[action(params = r#"{ "name": "string|min:3" }"#)]
+    async fn checked(&self, ctx: Context) -> Result<Value> {
+        Ok(ctx.params["name"].clone())
+    }
+
     #[action]
     async fn status(&self, ctx: Context) -> Result<Value> {
         ctx.meta.insert("$statusCode", 201);
@@ -133,7 +138,11 @@ async fn main() -> Result<()> {
         .node_id("rust-node")
         .serializer(serializer)
         .request_timeout(Duration::from_secs(5))
-        .service(Greeter { done: done.clone() });
+        .service(
+            Service::from(Greeter { done: done.clone() })
+                .settings(json!({ "greeting": "hi", "secret": "x", "$secureSettings": ["secret"] }))
+                .metadata(json!({ "lang": "rust" })),
+        );
     let broker = match std::env::var("TRANSPORTER").as_deref() {
         Ok("TCP") => builder.transporter(Tcp::new(TcpOptions {
             port: 6100,
@@ -148,8 +157,12 @@ async fn main() -> Result<()> {
         _ if std::env::var_os("TRANSMIT").is_some() => {
             let packed = Compression::new(Nats::new(url), CompressionMethod::Deflate, Some(0));
             builder.transporter(
-                Encryption::new(packed, "0123456789abcdef0123456789abcdef", "fedcba9876543210")
-                    .expect("valid key and iv"),
+                Encryption::new(
+                    packed,
+                    "0123456789abcdef0123456789abcdef",
+                    "fedcba9876543210",
+                )
+                .expect("valid key and iv"),
             )
         }
         _ => builder.transporter(Nats::new(url)),
@@ -199,6 +212,31 @@ async fn main() -> Result<()> {
             check("error from js", ok, &err);
         }
     }
+
+    let pong = broker.ping("js-node", Duration::from_secs(2)).await;
+    let ok = pong.as_ref().is_some_and(|p| p["nodeID"] == "js-node");
+    check("ping js node", ok, &pong);
+
+    let opts = CallOptions {
+        node_id: Some("js-node".into()),
+        ..Default::default()
+    };
+    let health = broker.call_with("$node.health", json!({}), opts).await;
+    let ok = health
+        .as_ref()
+        .is_ok_and(|h| h["client"]["type"] == "nodejs" && h["cpu"]["cores"].as_u64() > Some(0));
+    check("$node.health on js", ok, &health);
+
+    let calls = [
+        ("js-math.add", json!({ "a": 1, "b": 1 })),
+        ("js-math.add", json!({ "a": 2, "b": 2 })),
+    ];
+    let both = broker.mcall(calls).await;
+    check(
+        "mcall to js",
+        both.as_ref().ok() == Some(&vec![json!(2), json!(4)]),
+        &both,
+    );
 
     let missing = broker.call("js-math.nothing", ()).await;
     let ok = matches!(&missing, Err(err) if err.name == "ServiceNotFoundError");

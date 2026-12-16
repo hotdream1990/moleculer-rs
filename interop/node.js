@@ -84,6 +84,24 @@ broker.createService({
 		err.name === "ValidationError" && err.code === 422
 	);
 
+	await expectError("params validation on rust", () => broker.call("rust-greeter.checked", { name: "ab" }), err =>
+		err.name === "ValidationError" && err.data[0].type === "stringMin" && err.data[0].field === "name"
+	);
+	check("valid params on rust", (await broker.call("rust-greeter.checked", { name: "abc" })) === "abc");
+
+	const pong = await broker.ping("rust-node", 2000);
+	check("ping rust node", pong && pong.nodeID === "rust-node" && pong.elapsedTime >= 0, pong);
+	const health = await broker.call("$node.health", {}, { nodeID: "rust-node" });
+	check("$node.health on rust", health.client.type === "rust" && health.cpu.cores > 0 && health.process.pid > 0, health);
+	const options = await broker.call("$node.options", {}, { nodeID: "rust-node" });
+	check("$node.options on rust", options.nodeID === "rust-node", options);
+	const greeter = broker.registry.getServiceList({}).find(s => s.name === "rust-greeter");
+	check(
+		"rust settings and metadata",
+		greeter && greeter.settings.greeting === "hi" && !("secret" in greeter.settings) && greeter.metadata.lang === "rust",
+		greeter
+	);
+
 	const upload = Readable.from([Buffer.from("ab"), Buffer.from("cd")], { objectMode: false });
 	const uploaded = await broker.call("rust-greeter.upload", { name: "f" }, { stream: upload });
 	check("stream to rust", uploaded.name === "f" && uploaded.size === 4 && uploaded.text === "abcd", uploaded);
