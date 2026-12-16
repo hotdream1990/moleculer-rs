@@ -2,7 +2,7 @@
 
 use std::{future::Future, sync::Arc};
 
-use futures_util::future::join_all;
+use futures_util::future::{join_all, try_join_all};
 use serde_json::Value;
 
 use crate::{
@@ -28,6 +28,28 @@ impl ServiceBroker {
         opts: CallOptions,
     ) -> impl Future<Output = Result<Value>> + Send + 'a {
         self.call_inner(action, params.into(), opts, None)
+    }
+
+    /// Calls several actions at once; fails with the first error, like Moleculer's `mcall`.
+    pub async fn mcall<I, S>(&self, calls: I) -> Result<Vec<Value>>
+    where
+        I: IntoIterator<Item = (S, Value)>,
+        S: AsRef<str>,
+    {
+        let (names, params): (Vec<S>, Vec<Value>) = calls.into_iter().unzip();
+        let calls = names.iter().zip(params);
+        try_join_all(calls.map(|(a, p)| self.call(a.as_ref(), p))).await
+    }
+
+    /// Calls several actions at once and returns every outcome (`mcall` with `settled`).
+    pub async fn mcall_settled<I, S>(&self, calls: I) -> Vec<Result<Value>>
+    where
+        I: IntoIterator<Item = (S, Value)>,
+        S: AsRef<str>,
+    {
+        let (names, params): (Vec<S>, Vec<Value>) = calls.into_iter().unzip();
+        let calls = names.iter().zip(params);
+        join_all(calls.map(|(a, p)| self.call(a.as_ref(), p))).await
     }
 
     /// Emits a balanced event: one handler per group receives it.
@@ -81,6 +103,19 @@ impl ServiceBroker {
         let opts = EventOptions::default();
         self.event_inner(event, data.into(), opts, EventType::BroadcastLocal, None)
             .await
+    }
+
+    /// Broadcasts a `$` event to local handlers, as Moleculer's `broadcastLocal` does.
+    pub(crate) async fn emit_internal(&self, event: &str, payload: Value) {
+        if let Err(err) = self.broadcast_local(event, payload).await {
+            tracing::warn!(event, %err, "internal event failed");
+        }
+    }
+
+    /// [`emit_internal`](Self::emit_internal) from sync code.
+    pub(crate) fn spawn_internal(&self, event: &'static str, payload: Value) {
+        let broker = self.clone();
+        tokio::spawn(async move { broker.emit_internal(event, payload).await });
     }
 
     pub(crate) async fn event_inner(

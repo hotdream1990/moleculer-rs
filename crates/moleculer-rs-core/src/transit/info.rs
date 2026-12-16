@@ -80,11 +80,21 @@ impl ServiceBroker {
             if fresh || reconnected {
                 tracing::info!(node = %info.sender, "node connected");
             }
-            register
+            let event = match fresh || reconnected {
+                true => ("$node.connected", json!({ "reconnected": reconnected })),
+                false => ("$node.updated", json!({})),
+            };
+            (register, event, node.to_value(&info.sender))
         };
+        let (register, (name, mut event), node) = register;
         if register {
             let entries = self.remote_entries(&info.sender, &info.services);
             self.registry().replace_node(&info.sender, entries);
+        }
+        event["node"] = node;
+        self.spawn_internal(name, event);
+        if register {
+            self.spawn_internal("$services.changed", json!({ "localService": false }));
         }
     }
 
@@ -101,6 +111,7 @@ impl ServiceBroker {
                     service: name.clone(),
                     timeout: None,
                     cache: CacheOptions::from_info(info.get("cache")),
+                    params: info.get("params").filter(|p| p.is_object()).cloned(),
                 };
                 let handler = self
                     .middlewares()
@@ -128,6 +139,9 @@ impl ServiceBroker {
                 version: svc.version.clone(),
                 node_id: node_id.clone(),
                 local: false,
+                settings: svc.settings.clone(),
+                metadata: svc.metadata.clone(),
+                dependencies: svc.dependencies.clone(),
                 name,
             }
         };
@@ -153,6 +167,9 @@ pub(crate) fn describe(s: ServiceEntry) -> ServiceInfo {
         if let Some(cache) = &a.def.cache {
             info["cache"] = cache.to_info();
         }
+        if let Some(params) = &a.def.params {
+            info["params"] = params.clone();
+        }
         (a.def.name.to_string(), info)
     });
     let events = s.events.iter().map(|e| {
@@ -165,12 +182,16 @@ pub(crate) fn describe(s: ServiceEntry) -> ServiceInfo {
         name: s.raw_name,
         version: s.version,
         full_name: Some(s.name),
-        settings: json!({}),
-        metadata: json!({}),
-        dependencies: json!([]),
+        settings: or_empty(s.settings, json!({})),
+        metadata: or_empty(s.metadata, json!({})),
+        dependencies: or_empty(s.dependencies, json!([])),
         actions: actions.collect(),
         events: events.collect(),
     }
+}
+
+fn or_empty(value: Value, empty: Value) -> Value {
+    if value.is_null() { empty } else { value }
 }
 
 fn versioned(name: &Arc<str>, version: &Value) -> Arc<str> {

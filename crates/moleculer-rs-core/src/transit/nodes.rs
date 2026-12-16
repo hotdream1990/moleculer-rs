@@ -76,13 +76,17 @@ impl ServiceBroker {
                 node.available = false;
                 node.seq += 1;
                 node.offline_since = Some(Instant::now());
+                node.to_value(node_id)
             });
-        if was_available.is_none() {
+        let Some(node) = was_available else {
             return;
-        }
+        };
         self.registry().remove_node(node_id);
         transit.reject_pending(node_id);
         transit.close_streams(node_id);
+        let event = json!({ "node": node, "unexpected": unexpected });
+        self.spawn_internal("$node.disconnected", event);
+        self.spawn_internal("$services.changed", json!({ "localService": false }));
         if unexpected {
             tracing::warn!(node = node_id, "node disconnected unexpectedly");
         } else {
@@ -143,24 +147,7 @@ impl ServiceBroker {
             if only_available && !node.available {
                 continue;
             }
-            let offline = node.offline_since.map(|since| {
-                let at = SystemTime::now() - since.elapsed();
-                at.duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64
-            });
-            list.push(json!({
-                "id": id,
-                "instanceID": node.instance_id,
-                "available": node.available,
-                "local": false,
-                "client": node.client,
-                "hostname": node.hostname,
-                "ipList": node.ip_list,
-                "cpu": node.cpu,
-                "seq": node.seq,
-                "offlineSince": offline,
-            }));
+            list.push(node.to_value(id));
         }
         if with_services {
             for item in &mut list {
@@ -183,6 +170,28 @@ impl ServiceBroker {
 }
 
 impl Node {
+    /// The node as `$node.list` and the `$node.*` events show it.
+    pub fn to_value(&self, id: &str) -> Value {
+        let offline = self.offline_since.map(|since| {
+            let at = SystemTime::now() - since.elapsed();
+            at.duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64
+        });
+        json!({
+            "id": id,
+            "instanceID": self.instance_id,
+            "available": self.available,
+            "local": false,
+            "client": self.client,
+            "hostname": self.hostname,
+            "ipList": self.ip_list,
+            "cpu": self.cpu,
+            "seq": self.seq,
+            "offlineSince": offline,
+        })
+    }
+
     pub fn new() -> Self {
         Self {
             instance_id: String::new(),

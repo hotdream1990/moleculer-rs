@@ -2,6 +2,7 @@
 //!
 //! Use it through the `moleculer-rs` crate.
 
+mod action;
 mod broker;
 mod builder;
 mod cacher;
@@ -11,36 +12,42 @@ mod dispatch;
 mod error;
 mod fault;
 mod fxhash;
+mod health;
+mod hooks;
 mod internal;
+mod lifecycle;
 mod meta;
 pub mod metrics;
 mod middleware;
 mod packets;
 mod pattern;
+mod prepare;
 mod registry;
 mod serializer;
 mod service;
 mod strategy;
 mod stream;
 mod tracer;
+mod tracker;
 mod transit;
 mod transporter;
+mod validator;
 mod wire;
 
+pub use action::{Action, ActionHandler, BoxFuture, Event, EventHandler, FallbackHandler};
 pub use broker::{BrokerOptions, ServiceBroker};
 pub use builder::BrokerBuilder;
 pub use cacher::{CacheOptions, Cacher, MemoryCacher, MemoryLruCacher};
 pub use context::{CallOptions, Context, EventInfo, EventOptions, EventType};
 pub use error::{Error, ErrorDetails, Result};
 pub use fault::{Bulkhead, CircuitBreaker, RetryPolicy};
+pub use hooks::{AfterHook, BeforeHook, ErrorHook};
 pub use meta::Meta;
 pub use middleware::{ActionDef, EventDef, Middleware};
 pub use packets::PacketType;
 pub use serde_json::{self, Map, Value, json};
 pub use serializer::Serializer;
-pub use service::{
-    Action, ActionHandler, BoxFuture, Event, EventHandler, FallbackHandler, Hook, Service, Version,
-};
+pub use service::{Hook, Service, Version};
 pub use strategy::{CpuUsageOptions, LatencyOptions, ShardOptions, Strategy};
 pub use stream::{Chunk, Stream, StreamSender};
 pub use tracer::{

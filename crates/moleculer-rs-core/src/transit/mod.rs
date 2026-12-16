@@ -5,6 +5,7 @@ mod events;
 mod info;
 mod load;
 mod nodes;
+mod ping;
 mod remote;
 mod streams;
 
@@ -29,7 +30,7 @@ use crate::{
 };
 
 pub use cluster::{Cluster, ClusterNode};
-pub(crate) use info::describe;
+pub(crate) use info::{client as client_info, describe};
 pub(crate) use remote::remote_handler;
 
 /// Time given to other nodes to answer the first `DISCOVER`.
@@ -54,6 +55,7 @@ pub(crate) struct Transit {
     req_streams: Mutex<HashMap<Arc<str>, streams::Inbound<crate::packets::RequestPacket>>>,
     res_streams: Mutex<HashMap<Arc<str>, streams::Inbound<ResponsePacket>>>,
     nodes: Mutex<HashMap<Arc<str>, nodes::Node>>,
+    pings: Mutex<HashMap<Arc<str>, oneshot::Sender<serde_json::Value>>>,
     load: load::Load,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -88,6 +90,7 @@ impl Transit {
             req_streams: Mutex::default(),
             res_streams: Mutex::default(),
             nodes: Mutex::default(),
+            pings: Mutex::default(),
             load: load::Load::default(),
             tasks: Mutex::default(),
         }
@@ -165,12 +168,13 @@ impl Transit {
         self.tx.connect(subscriptions, incoming).await?;
         let discovery = self.tx.discovery();
         lock(&self.tasks).extend(load::spawn_timers(broker, discovery));
-        if discovery {
-            return Ok(());
+        if !discovery {
+            self.publish(Discover, None, &self.header(broker)).await?;
+            tokio::time::sleep(DISCOVER_WAIT).await;
+            lock(&self.tasks).push(nodes::spawn_timers(broker));
         }
-        self.publish(Discover, None, &self.header(broker)).await?;
-        tokio::time::sleep(DISCOVER_WAIT).await;
-        lock(&self.tasks).push(nodes::spawn_timers(broker));
+        let event = serde_json::json!({ "wasReconnect": false });
+        broker.emit_internal("$transporter.connected", event).await;
         Ok(())
     }
 
@@ -180,7 +184,12 @@ impl Transit {
         }
         self.publish(PacketType::Disconnect, None, &self.header(broker))
             .await?;
-        self.tx.disconnect().await
+        self.tx.disconnect().await?;
+        let event = serde_json::json!({ "graceFul": true });
+        broker
+            .emit_internal("$transporter.disconnected", event)
+            .await;
+        Ok(())
     }
 }
 
@@ -223,7 +232,7 @@ impl ServiceBroker {
             Packet::Disconnect(h) => self.node_disconnected(&h.sender, false),
             Packet::Heartbeat(p) => self.heartbeat_received(&p.sender, p.cpu),
             Packet::Ping(p) => spawn_logged(broker.send_pong(p)),
-            Packet::Pong(p) => self.pong_received(&p),
+            Packet::Pong(p) => self.pong(&p),
         }
     }
 }

@@ -5,17 +5,17 @@ use std::{
     time::Duration,
 };
 
-use serde_json::Value;
-
 use crate::{
-    ActionDef, BrokerOptions, Bulkhead, Cacher, CircuitBreaker, EventDef, Middleware, RetryPolicy,
-    Serializer, Service, ServiceBroker, Strategy, Tracer, Tracing, Transporter, Version,
-    broker::{Inner, Prepared},
+    BrokerOptions, Bulkhead, Cacher, CircuitBreaker, Middleware, RetryPolicy, Serializer, Service,
+    ServiceBroker, Strategy, Tracer, Tracing, Transporter,
+    broker::Inner,
     cacher::CacherMiddleware,
     metrics::{MetricRegistry, MetricsMiddleware, MetricsReporter},
     middleware::Timeout,
-    registry::{ActionEndpoint, EventEndpoint, Registry, ServiceEntry},
+    prepare::prepare,
+    registry::Registry,
     tracer::TracingMiddleware,
+    tracker::{Tracker, Tracking},
     transit::Transit,
 };
 
@@ -106,6 +106,20 @@ impl BrokerBuilder {
         self
     }
 
+    /// How long a service waits for its dependencies before failing the start. Default:
+    /// forever.
+    pub fn dependency_timeout(mut self, timeout: Duration) -> Self {
+        self.options.dependency_timeout = timeout;
+        self
+    }
+
+    /// Makes `stop` wait for running requests and events, up to `shutdown_timeout`.
+    pub fn tracking(mut self, shutdown_timeout: Duration) -> Self {
+        self.options.tracking = true;
+        self.options.shutdown_timeout = shutdown_timeout;
+        self
+    }
+
     /// Limits concurrent local handler runs. See [`Bulkhead`].
     pub fn bulkhead(mut self, bulkhead: Bulkhead) -> Self {
         self.options.bulkhead = Some(bulkhead);
@@ -152,13 +166,19 @@ impl BrokerBuilder {
 
     /// Builds the broker. Middlewares wrap the handlers here, once.
     pub fn build(self) -> ServiceBroker {
+        crate::health::mark_start();
         let mut middlewares = self.middlewares;
+        let user = middlewares.len();
         if let Some(bulkhead) = self.options.bulkhead {
             middlewares.push(Arc::new(bulkhead));
         }
         if let Some(cacher) = &self.cacher {
             cacher.init(&self.options.namespace);
             middlewares.push(Arc::new(CacherMiddleware(cacher.clone())));
+        }
+        let tracker = self.options.tracking.then(Arc::<Tracker>::default);
+        if let Some(tracker) = &tracker {
+            middlewares.push(Arc::new(Tracking(tracker.clone())));
         }
         middlewares.push(Arc::new(Timeout(self.options.request_timeout)));
         let tracer = self.tracing.map(Tracer::new);
@@ -174,7 +194,7 @@ impl BrokerBuilder {
         let node_id: Arc<str> = self.options.node_id.as_str().into();
         let services = std::iter::once(crate::internal::node_service())
             .chain(self.services)
-            .map(|svc| prepare(svc, &node_id, &middlewares))
+            .map(|svc| prepare(svc, &node_id, &middlewares, user))
             .collect();
         let registry = Registry::new(self.options.strategy.clone(), self.options.prefer_local);
         let transit = self
@@ -190,68 +210,9 @@ impl BrokerBuilder {
             metrics,
             reporters: self.reporters,
             tracer,
+            tracker,
             transit,
             started: AtomicBool::new(false),
         }))
-    }
-}
-
-fn prepare(svc: Service, node_id: &Arc<str>, middlewares: &[Arc<dyn Middleware>]) -> Prepared {
-    let name: Arc<str> = svc.full_name().into();
-    let group: Arc<str> = svc.name.as_str().into();
-    let actions = svc
-        .actions
-        .into_iter()
-        .map(|action| {
-            let def = ActionDef {
-                name: format!("{name}.{}", action.name).into(),
-                service: name.clone(),
-                timeout: action.timeout,
-                cache: action.cache,
-            };
-            let handler = middlewares
-                .iter()
-                .fold(action.handler, |h, mw| mw.local_action(h, &def));
-            Arc::new(ActionEndpoint {
-                fallback: action.fallback,
-                ..ActionEndpoint::new(node_id.clone(), true, def, handler)
-            })
-        })
-        .collect();
-    let events = svc
-        .events
-        .into_iter()
-        .map(|event| {
-            let def = EventDef {
-                name: event.name.into(),
-                group: event.group.map_or_else(|| group.clone(), Into::into),
-                service: name.clone(),
-            };
-            let handler = middlewares
-                .iter()
-                .fold(event.handler, |h, mw| mw.local_event(h, &def));
-            Arc::new(EventEndpoint {
-                node_id: node_id.clone(),
-                def,
-                handler: Some(handler),
-            })
-        })
-        .collect();
-    Prepared {
-        entry: ServiceEntry {
-            name,
-            raw_name: group,
-            version: match svc.version {
-                Some(Version::Number(v)) => v.into(),
-                Some(Version::Name(v)) => v.into(),
-                None => Value::Null,
-            },
-            node_id: node_id.clone(),
-            local: true,
-            actions,
-            events,
-        },
-        started: svc.started,
-        stopped: svc.stopped,
     }
 }

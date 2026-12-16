@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::{Action, Context, Service, transit::describe};
+use crate::{Action, Context, Service, ServiceBroker, Strategy, transit::describe};
 
 /// The `$node` service: what this node knows about the cluster.
 pub(crate) fn node_service() -> Service {
@@ -23,6 +23,51 @@ pub(crate) fn node_service() -> Service {
         .action(Action::new("events", |ctx: Context| async move {
             Ok(endpoint_list(&ctx, true))
         }))
+        .action(Action::new("health", |_ctx: Context| async move {
+            Ok(crate::health::status())
+        }))
+        .action(Action::new("options", |ctx: Context| async move {
+            Ok(options(&ctx.broker))
+        }))
+}
+
+/// `$node.options`: the broker settings in Moleculer's option names.
+fn options(broker: &ServiceBroker) -> Value {
+    let o = broker.options();
+    let ms = |d: std::time::Duration| d.as_millis() as u64;
+    let strategy = match &o.strategy {
+        Strategy::RoundRobin => "RoundRobin",
+        Strategy::Random => "Random",
+        Strategy::CpuUsage(_) => "CpuUsage",
+        Strategy::Latency(_) => "Latency",
+        Strategy::Shard(_) => "Shard",
+    };
+    let retry = o.retry_policy.as_ref().map(|r| {
+        json!({ "enabled": true, "retries": r.retries, "delay": ms(r.delay), "maxDelay": ms(r.max_delay), "factor": r.factor })
+    });
+    let breaker = o.circuit_breaker.as_ref().map(|c| {
+        json!({ "enabled": true, "threshold": c.threshold, "windowTime": c.window_time.as_secs(), "minRequestCount": c.min_request_count, "halfOpenTime": ms(c.half_open_time) })
+    });
+    let bulkhead = o.bulkhead.as_ref().map(|b| {
+        json!({ "enabled": true, "concurrency": b.concurrency, "maxQueueSize": b.max_queue_size })
+    });
+    let off = || json!({ "enabled": false });
+    json!({
+        "namespace": o.namespace,
+        "nodeID": o.node_id,
+        "requestTimeout": o.request_timeout.map_or(0, ms),
+        "maxCallLevel": o.max_call_level,
+        "heartbeatInterval": o.heartbeat_interval.as_secs_f64(),
+        "heartbeatTimeout": o.heartbeat_timeout.as_secs_f64(),
+        "dependencyTimeout": ms(o.dependency_timeout),
+        "tracking": { "enabled": o.tracking, "shutdownTimeout": ms(o.shutdown_timeout) },
+        "registry": { "strategy": strategy, "preferLocal": o.prefer_local, "stopDelay": ms(o.stop_delay) },
+        "retryPolicy": retry.unwrap_or_else(off),
+        "circuitBreaker": breaker.unwrap_or_else(off),
+        "bulkhead": bulkhead.unwrap_or_else(off),
+        "metrics": broker.metrics().is_some(),
+        "tracing": broker.tracer().is_some(),
+    })
 }
 
 /// Boolean param, also accepting `"true"` like Moleculer's `convert: true`.

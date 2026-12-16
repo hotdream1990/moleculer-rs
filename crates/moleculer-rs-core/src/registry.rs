@@ -66,6 +66,9 @@ pub(crate) struct ServiceEntry {
     pub version: Value,
     pub node_id: Arc<str>,
     pub local: bool,
+    pub settings: Value,
+    pub metadata: Value,
+    pub dependencies: Value,
     pub actions: Vec<Arc<ActionEndpoint>>,
     pub events: Vec<Arc<EventEndpoint>>,
 }

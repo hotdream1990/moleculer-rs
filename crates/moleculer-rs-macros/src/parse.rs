@@ -7,25 +7,38 @@ use syn::{
 pub struct ServiceArgs {
     pub name: Option<LitStr>,
     pub version: Option<Lit>,
+    pub dependencies: Vec<LitStr>,
 }
 
 pub fn service_args(attr: proc_macro2::TokenStream) -> syn::Result<ServiceArgs> {
     let mut args = ServiceArgs {
         name: None,
         version: None,
+        dependencies: Vec::new(),
     };
     let parser = syn::meta::parser(|meta| {
         if meta.path.is_ident("name") {
             args.name = Some(meta.value()?.parse()?);
         } else if meta.path.is_ident("version") {
             args.version = Some(meta.value()?.parse()?);
+        } else if meta.path.is_ident("dependencies") {
+            args.dependencies = str_list(&meta)?;
         } else {
-            return Err(meta.error("expected `name` or `version`"));
+            return Err(meta.error("expected `name`, `version` or `dependencies`"));
         }
         Ok(())
     });
     parser.parse2(attr)?;
     Ok(args)
+}
+
+/// `key = ["a", "b"]`.
+fn str_list(meta: &syn::meta::ParseNestedMeta) -> syn::Result<Vec<LitStr>> {
+    let content;
+    let input = meta.value()?;
+    bracketed!(content in input);
+    let list = Punctuated::<LitStr, Token![,]>::parse_terminated(&content)?;
+    Ok(list.into_iter().collect())
 }
 
 /// `cache = true` or `cache(keys = [...], ttl = secs)`.
@@ -41,10 +54,18 @@ pub enum Kind {
         timeout: Option<LitInt>,
         fallback: Option<LitStr>,
         cache: Option<CacheSpec>,
+        params: Option<LitStr>,
     },
     Event {
         name: LitStr,
         group: Option<LitStr>,
+        debounce: Option<LitInt>,
+        throttle: Option<LitInt>,
+    },
+    /// `#[before("pattern")]`, `#[after(..)]` or `#[error(..)]`.
+    Hook {
+        which: syn::Ident,
+        pattern: LitStr,
     },
     Started,
     Stopped,
@@ -53,9 +74,11 @@ pub enum Kind {
 /// Removes the first `#[action]`, `#[event]`, `#[started]` or `#[stopped]` and parses it.
 pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
     let Some(pos) = attrs.iter().position(|a| {
-        ["action", "event", "started", "stopped"]
-            .iter()
-            .any(|n| a.path().is_ident(n))
+        [
+            "action", "event", "started", "stopped", "before", "after", "error",
+        ]
+        .iter()
+        .any(|n| a.path().is_ident(n))
     }) else {
         return Ok(None);
     };
@@ -70,7 +93,12 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
     if path.is_ident("event") {
         return attr.parse_args_with(event_args).map(Some);
     }
+    if let Some(which) = path.get_ident().filter(|i| *i != "action").cloned() {
+        let pattern = attr.parse_args()?;
+        return Ok(Some(Kind::Hook { which, pattern }));
+    }
     let (mut name, mut timeout, mut fallback, mut cache) = (None, None, None, None);
+    let mut params = None;
     if !matches!(attr.meta, syn::Meta::Path(_)) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("name") {
@@ -81,8 +109,12 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
                 fallback = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("cache") {
                 cache = cache_spec(&meta)?;
+            } else if meta.path.is_ident("params") {
+                params = Some(meta.value()?.parse()?);
             } else {
-                return Err(meta.error("expected `name`, `timeout` (ms), `fallback` or `cache`"));
+                return Err(meta.error(
+                    "expected `name`, `timeout` (ms), `fallback`, `cache` or `params` (JSON)",
+                ));
             }
             Ok(())
         })?;
@@ -92,6 +124,7 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
         timeout,
         fallback,
         cache,
+        params,
     }))
 }
 
@@ -121,17 +154,28 @@ fn cache_spec(meta: &syn::meta::ParseNestedMeta) -> syn::Result<Option<CacheSpec
 
 fn event_args(input: ParseStream) -> syn::Result<Kind> {
     let name: LitStr = input.parse()?;
-    let mut group = None;
+    let (mut group, mut debounce, mut throttle) = (None, None, None);
     while !input.is_empty() {
         input.parse::<Token![,]>()?;
         let key: syn::Ident = input.parse()?;
         input.parse::<Token![=]>()?;
-        if key != "group" {
-            return Err(syn::Error::new(key.span(), "expected `group`"));
+        if key == "group" {
+            group = Some(input.parse()?);
+        } else if key == "debounce" {
+            debounce = Some(input.parse()?);
+        } else if key == "throttle" {
+            throttle = Some(input.parse()?);
+        } else {
+            let message = "expected `group`, `debounce` (ms) or `throttle` (ms)";
+            return Err(syn::Error::new(key.span(), message));
         }
-        group = Some(input.parse()?);
     }
-    Ok(Kind::Event { name, group })
+    Ok(Kind::Event {
+        name,
+        group,
+        debounce,
+        throttle,
+    })
 }
 
 /// Checks `async fn(&self, first[, typed])` and returns the type of the optional typed arg.

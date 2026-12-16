@@ -61,6 +61,10 @@ name = "cache"
 required-features = ["macros"]
 
 [[example]]
+name = "services"
+required-features = ["macros"]
+
+[[example]]
 name = "metrics"
 required-features = ["macros", "prometheus"]
 

@@ -1,19 +1,13 @@
 // Ported from moleculerjs/moleculer src/service.js
 
-use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-use crate::{CacheOptions, Context, Error, Result, ServiceBroker};
+use crate::{
+    Action, BoxFuture, Context, Error, Event, EventHandler, Result, ServiceBroker, hooks::Hooks,
+};
 
-/// Boxed `Send` future.
-pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
-/// Type-erased action handler.
-pub type ActionHandler = Arc<dyn Fn(Context) -> BoxFuture<Result<Value>> + Send + Sync>;
-/// Type-erased event handler.
-pub type EventHandler = Arc<dyn Fn(Context) -> BoxFuture<Result<()>> + Send + Sync>;
-/// Type-erased action fallback, called with the context and the error.
-pub type FallbackHandler = Arc<dyn Fn(Context, Error) -> BoxFuture<Result<Value>> + Send + Sync>;
 /// Lifecycle hook, called with the broker.
 pub type Hook = Arc<dyn Fn(ServiceBroker) -> BoxFuture<Result<()>> + Send + Sync>;
 
@@ -44,100 +38,18 @@ impl From<String> for Version {
     }
 }
 
-/// An action: a named request handler.
-pub struct Action {
-    pub(crate) name: String,
-    pub(crate) handler: ActionHandler,
-    pub(crate) timeout: Option<Duration>,
-    pub(crate) fallback: Option<FallbackHandler>,
-    pub(crate) cache: Option<CacheOptions>,
-}
-
-impl Action {
-    /// Creates an action. The handler may return anything convertible into a JSON [`Value`].
-    pub fn new<F, Fut, R>(name: impl Into<String>, handler: F) -> Self
-    where
-        F: Fn(Context) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<R>> + Send + 'static,
-        R: Into<Value>,
-    {
-        let handler: ActionHandler = Arc::new(move |ctx| {
-            let fut = handler(ctx);
-            Box::pin(async move { fut.await.map(Into::into) })
-        });
-        Self {
-            name: name.into(),
-            handler,
-            timeout: None,
-            fallback: None,
-            cache: None,
-        }
-    }
-
-    /// Overrides the broker request timeout for this action.
-    pub fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = Some(timeout);
-        self
-    }
-
-    /// Caches results. Needs a broker cacher, see [`BrokerBuilder::cacher`](crate::BrokerBuilder::cacher).
-    pub fn cache(mut self, cache: CacheOptions) -> Self {
-        self.cache = Some(cache);
-        self
-    }
-
-    /// Answers in place of the action when a call to it fails, after any retries.
-    pub fn fallback<F, Fut, R>(mut self, fallback: F) -> Self
-    where
-        F: Fn(Context, Error) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<R>> + Send + 'static,
-        R: Into<Value>,
-    {
-        self.fallback = Some(Arc::new(move |ctx, err| {
-            let fut = fallback(ctx, err);
-            Box::pin(async move { fut.await.map(Into::into) })
-        }));
-        self
-    }
-}
-
-/// An event subscription.
-pub struct Event {
-    pub(crate) name: String,
-    pub(crate) group: Option<String>,
-    pub(crate) handler: EventHandler,
-}
-
-impl Event {
-    /// Subscribes to an event name. Supports `*` (one segment), `**` (any) and `?` wildcards.
-    pub fn new<F, Fut>(name: impl Into<String>, handler: F) -> Self
-    where
-        F: Fn(Context) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
-    {
-        let handler: EventHandler = Arc::new(move |ctx| Box::pin(handler(ctx)));
-        Self {
-            name: name.into(),
-            group: None,
-            handler,
-        }
-    }
-
-    /// Sets the balancing group. Defaults to the service name.
-    pub fn group(mut self, group: impl Into<String>) -> Self {
-        self.group = Some(group.into());
-        self
-    }
-}
-
 /// A service definition.
 pub struct Service {
     pub(crate) name: String,
     pub(crate) version: Option<Version>,
+    pub(crate) settings: Map<String, Value>,
+    pub(crate) metadata: Map<String, Value>,
+    pub(crate) dependencies: Vec<String>,
     pub(crate) actions: Vec<Action>,
     pub(crate) events: Vec<Event>,
-    pub(crate) started: Option<Hook>,
-    pub(crate) stopped: Option<Hook>,
+    pub(crate) hooks: Hooks,
+    pub(crate) started: Vec<Hook>,
+    pub(crate) stopped: Vec<Hook>,
 }
 
 impl Service {
@@ -146,16 +58,47 @@ impl Service {
         Self {
             name: name.into(),
             version: None,
+            settings: Map::new(),
+            metadata: Map::new(),
+            dependencies: Vec::new(),
             actions: Vec::new(),
             events: Vec::new(),
-            started: None,
-            stopped: None,
+            hooks: Hooks::default(),
+            started: Vec::new(),
+            stopped: Vec::new(),
         }
     }
 
     /// Sets the version.
     pub fn version(mut self, version: impl Into<Version>) -> Self {
         self.version = Some(version.into());
+        self
+    }
+
+    /// Settings published to other nodes, except the keys listed in `$secureSettings`.
+    pub fn settings(mut self, settings: Value) -> Self {
+        if let Value::Object(map) = settings {
+            self.settings = map;
+        }
+        self
+    }
+
+    /// Metadata published to other nodes.
+    pub fn metadata(mut self, metadata: Value) -> Self {
+        if let Value::Object(map) = metadata {
+            self.metadata = map;
+        }
+        self
+    }
+
+    /// Services (full names) to wait for before `started` runs and this service is published.
+    pub fn dependencies<I, S>(mut self, services: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.dependencies
+            .extend(services.into_iter().map(Into::into));
         self
     }
 
@@ -171,13 +114,46 @@ impl Service {
         self
     }
 
-    /// Runs when the broker starts, before the service is published.
+    /// Runs before the actions matching `pattern`: `*`, a name, or names joined by `|`.
+    pub fn before<F, Fut>(mut self, pattern: &str, hook: F) -> Self
+    where
+        F: Fn(Context) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Context>> + Send + 'static,
+    {
+        self.hooks.add_before(pattern, hook);
+        self
+    }
+
+    /// Runs after the actions matching `pattern` succeed.
+    pub fn after<F, Fut, R>(mut self, pattern: &str, hook: F) -> Self
+    where
+        F: Fn(Context, Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<R>> + Send + 'static,
+        R: Into<Value>,
+    {
+        self.hooks.add_after(pattern, hook);
+        self
+    }
+
+    /// Runs when the actions matching `pattern` fail.
+    pub fn error<F, Fut, R>(mut self, pattern: &str, hook: F) -> Self
+    where
+        F: Fn(Context, Error) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<R>> + Send + 'static,
+        R: Into<Value>,
+    {
+        self.hooks.add_error(pattern, hook);
+        self
+    }
+
+    /// Runs when the broker starts, after dependencies, before the service is published.
     pub fn on_started<F, Fut>(mut self, hook: F) -> Self
     where
         F: Fn(ServiceBroker) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
-        self.started = Some(Arc::new(move |broker| Box::pin(hook(broker))));
+        self.started
+            .push(Arc::new(move |broker| Box::pin(hook(broker))));
         self
     }
 
@@ -187,7 +163,42 @@ impl Service {
         F: Fn(ServiceBroker) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
-        self.stopped = Some(Arc::new(move |broker| Box::pin(hook(broker))));
+        self.stopped
+            .push(Arc::new(move |broker| Box::pin(hook(broker))));
+        self
+    }
+
+    /// Merges a reusable service into this one, as Moleculer mixins do: this service's
+    /// actions and settings win, events and lifecycle hooks of both run (mixin first).
+    pub fn mixin(mut self, mixin: Service) -> Self {
+        let mut settings = mixin.settings;
+        let secure = merge_secure(&self.settings, &settings);
+        defaults_deep(&mut self.settings, &mut settings);
+        if let Some(secure) = secure {
+            self.settings.insert("$secureSettings".into(), secure);
+        }
+        let mut metadata = mixin.metadata;
+        defaults_deep(&mut self.metadata, &mut metadata);
+        for dep in mixin.dependencies {
+            if !self.dependencies.contains(&dep) {
+                self.dependencies.push(dep);
+            }
+        }
+        let own: Vec<_> = self.actions.iter().map(|a| a.name.clone()).collect();
+        let inherited = mixin.actions.into_iter().filter(|a| !own.contains(&a.name));
+        self.actions.splice(0..0, inherited);
+        for event in mixin.events {
+            match self.events.iter_mut().find(|e| e.name == event.name) {
+                Some(own) => own.handler = both(event.handler, own.handler.clone()),
+                None => self.events.push(event),
+            }
+        }
+        self.hooks.merge(mixin.hooks);
+        self.started.splice(0..0, mixin.started);
+        self.stopped.splice(0..0, mixin.stopped);
+        if self.version.is_none() {
+            self.version = mixin.version;
+        }
         self
     }
 
@@ -199,4 +210,44 @@ impl Service {
             None => self.name.clone(),
         }
     }
+}
+
+/// One event handler running both, as Moleculer runs an array of handlers.
+fn both(first: EventHandler, second: EventHandler) -> EventHandler {
+    Arc::new(move |ctx: Context| {
+        let (a, b) = (first(ctx.clone()), second(ctx));
+        Box::pin(async move {
+            let (a, b) = futures_util::future::join(a, b).await;
+            a.and(b)
+        })
+    })
+}
+
+/// `_.defaultsDeep`: fills keys missing in `target` from `src`, recursing into objects.
+fn defaults_deep(target: &mut Map<String, Value>, src: &mut Map<String, Value>) {
+    for (key, value) in std::mem::take(src) {
+        match (target.get_mut(&key), value) {
+            (Some(Value::Object(t)), Value::Object(mut s)) => defaults_deep(t, &mut s),
+            (Some(_), _) => {}
+            (None, value) => {
+                target.insert(key, value);
+            }
+        }
+    }
+}
+
+/// Union of both `$secureSettings` lists, if either has one.
+fn merge_secure(a: &Map<String, Value>, b: &Map<String, Value>) -> Option<Value> {
+    let list = |m: &Map<String, Value>| m.get("$secureSettings").and_then(Value::as_array).cloned();
+    let (a, b) = (list(a), list(b));
+    if a.is_none() && b.is_none() {
+        return None;
+    }
+    let mut all = b.unwrap_or_default();
+    for item in a.unwrap_or_default() {
+        if !all.contains(&item) {
+            all.push(item);
+        }
+    }
+    Some(Value::Array(all))
 }

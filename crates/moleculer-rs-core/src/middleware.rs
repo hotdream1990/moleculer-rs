@@ -18,6 +18,8 @@ pub struct ActionDef {
     pub timeout: Option<Duration>,
     /// Cache settings, if the action is cached.
     pub cache: Option<CacheOptions>,
+    /// Params schema, if set.
+    pub params: Option<serde_json::Value>,
 }
 
 /// Event subscription as seen by middlewares.

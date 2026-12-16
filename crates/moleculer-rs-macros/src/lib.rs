@@ -13,7 +13,8 @@ use parse::{CacheSpec, Kind, handler_shape, service_args, take_kind};
 
 /// Turns an `impl` block into a Moleculer service (`impl From<T> for Service`).
 ///
-/// Methods marked `#[action]`, `#[event("name")]`, `#[started]` or `#[stopped]` become
+/// Methods marked `#[action]`, `#[event("name")]`, `#[started]`, `#[stopped]`, or the hooks
+/// `#[before("*")]`, `#[after("add|sub")]` and `#[error("*")]` become
 /// handlers. Handlers take `&self`, a `Context` and optionally typed params.
 /// `#[action(fallback = "method")]` answers with `async fn method(&self, ctx, err)` when a call fails.
 /// `#[action(cache = true)]` caches results by all params, `#[action(cache(keys = ["id", "#user"], ttl = 30))]`
@@ -59,6 +60,8 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
         }
         None => quote!(),
     };
+    let deps = &args.dependencies;
+    let deps = (!deps.is_empty()).then(|| quote!(.dependencies([#(#deps),*])));
 
     let mut parts = Vec::new();
     for entry in &mut item.items {
@@ -72,17 +75,22 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
         parts.push(match kind {
             Kind::Started => hook(quote!(on_started), ident),
             Kind::Stopped => hook(quote!(on_stopped), ident),
+            Kind::Hook { which, pattern } => action_hook(&which, &pattern, ident),
             Kind::Action {
                 name,
                 timeout,
                 fallback,
                 cache,
+                params,
             } => {
                 let call = invoke(ident, handler_shape(method)?);
                 let name = name.map_or_else(|| ident.to_string(), |n| n.value());
                 let timeout = timeout
                     .map(|ms| quote!(.timeout(::std::time::Duration::from_millis(#ms))));
                 let cache = cache.map(cache_call);
+                let params = params.map(|p| {
+                    quote!(.params(::moleculer_rs::serde_json::from_str(#p).expect("params must be JSON")))
+                });
                 let fallback = fallback
                     .map(|f| f.parse::<syn::Ident>().map(|f| fallback_call(&f)))
                     .transpose()?;
@@ -95,18 +103,27 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                             ::moleculer_rs::serde_json::to_value(res).map_err(::moleculer_rs::Error::from)
                         }
                     }
-                }) #timeout #fallback #cache))
+                }) #timeout #fallback #cache #params))
             }
-            Kind::Event { name, group } => {
+            Kind::Event {
+                name,
+                group,
+                debounce,
+                throttle,
+            } => {
                 let call = invoke(ident, handler_shape(method)?);
                 let group = group.map(|g| quote!(.group(#g)));
+                let debounce = debounce
+                    .map(|ms| quote!(.debounce(::std::time::Duration::from_millis(#ms))));
+                let throttle = throttle
+                    .map(|ms| quote!(.throttle(::std::time::Duration::from_millis(#ms))));
                 quote!(.event(::moleculer_rs::Event::new(#name, {
                     let this = this.clone();
                     move |ctx: ::moleculer_rs::Context| {
                         let this = this.clone();
                         async move { #call }
                     }
-                }) #group))
+                }) #group #debounce #throttle))
             }
         });
     }
@@ -120,7 +137,7 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
             #[allow(unused_variables)]
             fn from(service: #self_ty) -> Self {
                 let this = ::std::sync::Arc::new(service);
-                ::moleculer_rs::Service::new(#name) #version #(#parts)*
+                ::moleculer_rs::Service::new(#name) #version #deps #(#parts)*
             }
         }
     })
@@ -132,6 +149,27 @@ fn hook(method: Tokens, ident: &syn::Ident) -> Tokens {
         move |broker| {
             let this = this.clone();
             async move { this.#ident(broker).await }
+        }
+    }))
+}
+
+/// `.before(pattern, ..)`, `.after(..)` or `.error(..)` calling the method.
+fn action_hook(which: &syn::Ident, pattern: &syn::LitStr, ident: &syn::Ident) -> Tokens {
+    let args = match which.to_string().as_str() {
+        "before" => quote!(ctx: ::moleculer_rs::Context),
+        "after" => quote!(ctx: ::moleculer_rs::Context, res: ::moleculer_rs::Value),
+        _ => quote!(ctx: ::moleculer_rs::Context, err: ::moleculer_rs::Error),
+    };
+    let call = match which.to_string().as_str() {
+        "before" => quote!(this.#ident(ctx).await),
+        "after" => quote!(this.#ident(ctx, res).await),
+        _ => quote!(this.#ident(ctx, err).await),
+    };
+    quote!(.#which(#pattern, {
+        let this = this.clone();
+        move |#args| {
+            let this = this.clone();
+            async move { #call }
         }
     }))
 }

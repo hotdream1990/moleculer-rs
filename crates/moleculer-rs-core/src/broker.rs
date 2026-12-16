@@ -8,17 +8,14 @@ use std::{
     time::Duration,
 };
 
-use futures_util::future::{join_all, try_join_all};
-
 use crate::{
-    BrokerBuilder, Bulkhead, Cacher, CircuitBreaker, Error, Hook, Middleware, Result, RetryPolicy,
-    Strategy, Tracer,
+    BrokerBuilder, Bulkhead, Cacher, CircuitBreaker, Middleware, RetryPolicy, Strategy, Tracer,
     metrics::{MetricRegistry, MetricsReporter},
-    registry::{Registry, ServiceEntry},
+    prepare::Prepared,
+    registry::Registry,
+    tracker::Tracker,
     transit::Transit,
 };
-
-const SERVICE_POLL: Duration = Duration::from_millis(100);
 
 /// Broker settings.
 #[derive(Debug, Clone)]
@@ -45,6 +42,14 @@ pub struct BrokerOptions {
     pub circuit_breaker: Option<CircuitBreaker>,
     /// Limits concurrent local handler runs. Off by default.
     pub bulkhead: Option<Bulkhead>,
+    /// How long a service waits for its dependencies; zero waits forever.
+    pub dependency_timeout: Duration,
+    /// Track running requests, so `stop` waits for them up to `shutdown_timeout`.
+    pub tracking: bool,
+    /// Longest wait for running requests on `stop`.
+    pub shutdown_timeout: Duration,
+    /// Pause after unpublishing services on `stop`, so other nodes stop sending requests.
+    pub stop_delay: Duration,
 }
 
 impl Default for BrokerOptions {
@@ -62,15 +67,12 @@ impl Default for BrokerOptions {
             retry_policy: None,
             circuit_breaker: None,
             bulkhead: None,
+            dependency_timeout: Duration::ZERO,
+            tracking: false,
+            shutdown_timeout: Duration::from_secs(5),
+            stop_delay: Duration::from_millis(100),
         }
     }
-}
-
-/// A service ready to publish, with its lifecycle hooks.
-pub(crate) struct Prepared {
-    pub entry: ServiceEntry,
-    pub started: Option<Hook>,
-    pub stopped: Option<Hook>,
 }
 
 pub(crate) struct Inner {
@@ -83,6 +85,7 @@ pub(crate) struct Inner {
     pub metrics: Option<MetricRegistry>,
     pub reporters: Vec<Arc<dyn MetricsReporter>>,
     pub tracer: Option<Tracer>,
+    pub tracker: Option<Arc<Tracker>>,
     pub transit: Option<Transit>,
     pub started: AtomicBool,
 }
@@ -141,90 +144,4 @@ impl ServiceBroker {
     pub(crate) fn is_started(&self) -> bool {
         self.0.started.load(Ordering::Acquire)
     }
-
-    /// Connects the transporter, runs the `started` hooks, then publishes the services.
-    pub async fn start(&self) -> Result<()> {
-        tracing::info!(node_id = self.node_id(), "starting broker");
-        if let Some(registry) = self.metrics() {
-            try_join_all(self.0.reporters.iter().map(|r| r.start(registry.clone()))).await?;
-        }
-        if let Some(tracer) = self.tracer() {
-            tracer.init(self);
-        }
-        if let Some(transit) = self.transit() {
-            transit.connect(self).await?;
-        }
-        let hooks = self.0.services.iter().filter_map(|s| s.started.as_ref());
-        try_join_all(hooks.map(|hook| hook(self.clone()))).await?;
-        for svc in &self.0.services {
-            self.0.registry.register(svc.entry.clone());
-        }
-        self.0.started.store(true, Ordering::Release);
-        if let Some(transit) = self.transit() {
-            transit.services_changed();
-            self.send_info(None).await?;
-        }
-        tracing::info!(services = self.0.services.len(), "broker started");
-        Ok(())
-    }
-
-    /// Unpublishes the services, runs the `stopped` hooks, then disconnects.
-    pub async fn stop(&self) -> Result<()> {
-        self.0.started.store(false, Ordering::Release);
-        for svc in &self.0.services {
-            self.0
-                .registry
-                .unregister(&svc.entry.node_id, &svc.entry.name);
-        }
-        if let Some(transit) = self.transit() {
-            transit.services_changed();
-            self.send_info(None).await?;
-        }
-        let hooks = self.0.services.iter().filter_map(|s| s.stopped.as_ref());
-        let results = join_all(hooks.map(|hook| hook(self.clone()))).await;
-        if let Some(transit) = self.transit() {
-            transit.disconnect(self).await?;
-        }
-        let reporters = join_all(self.0.reporters.iter().map(|r| r.stop())).await;
-        if let Some(tracer) = self.tracer() {
-            tracer.stop();
-        }
-        tracing::info!("broker stopped");
-        results.into_iter().chain(reporters).collect()
-    }
-
-    /// Waits until every service (full name) is published by some node.
-    pub async fn wait_for_services(&self, services: &[&str], timeout: Duration) -> Result<()> {
-        let deadline = tokio::time::Instant::now() + timeout;
-        while !services.iter().all(|s| self.0.registry.has_service(s)) {
-            if tokio::time::Instant::now() >= deadline {
-                let message = format!("Services waiting is timed out: {}", services.join(", "));
-                return Err(Error::server(message).with_kind("WAITFOR_SERVICES"));
-            }
-            tokio::time::sleep(SERVICE_POLL).await;
-        }
-        Ok(())
-    }
-
-    /// Starts, waits for Ctrl+C or SIGTERM, then stops.
-    pub async fn run(&self) -> Result<()> {
-        self.start().await?;
-        shutdown_signal().await;
-        self.stop().await
-    }
-}
-
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        if let Ok(mut term) = signal(SignalKind::terminate()) {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = term.recv() => {}
-            }
-            return;
-        }
-    }
-    let _ = tokio::signal::ctrl_c().await;
 }
