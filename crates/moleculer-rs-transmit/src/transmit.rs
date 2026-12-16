@@ -2,9 +2,7 @@
 
 use std::sync::Arc;
 
-use moleculer_rs_core::{
-    BoxFuture, Cluster, Error, Incoming, Result, Subscription, Transporter,
-};
+use moleculer_rs_core::{BoxFuture, Cluster, Error, Incoming, Result, Subscription, Transporter};
 
 /// Reversible byte transform applied to every packet.
 pub trait Codec: Send + Sync + 'static {

@@ -60,7 +60,10 @@ impl Kafka {
         let brokers = brokers_src
             .split(',')
             .map(|b| b.trim().trim_start_matches("kafka://"))
-            .map(|b| b.trim_start_matches("ssl://").trim_start_matches("kafkas://"))
+            .map(|b| {
+                b.trim_start_matches("ssl://")
+                    .trim_start_matches("kafkas://")
+            })
             .filter(|b| !b.is_empty())
             .map(str::to_owned)
             .collect();
@@ -122,12 +125,7 @@ impl Transporter for Kafka {
         let (builder, factor) = (self.client_builder(), self.replication_factor);
         let slot = self.state.clone();
         Box::pin(async move {
-            let client = Arc::new(
-                builder?
-                    .build()
-                    .await
-                    .map_err(kafka_error)?,
-            );
+            let client = Arc::new(builder?.build().await.map_err(kafka_error)?);
             create_topics(&client, &subscriptions, factor).await?;
             let mut readers = Vec::with_capacity(subscriptions.len());
             // Start offsets are read now, so nothing sent after connect is missed.

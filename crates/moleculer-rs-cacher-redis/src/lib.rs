@@ -158,9 +158,9 @@ impl Cacher for RedisCacher {
 
     fn try_lock(&self, key: &str, ttl: Option<Duration>) -> BoxFuture<Result<Unlock>> {
         let (this, key) = (self.clone(), key.to_string());
-        Box::pin(async move {
-            (this.acquire(&key, ttl).await?).ok_or_else(|| Error::server("Locked."))
-        })
+        Box::pin(
+            async move { (this.acquire(&key, ttl).await?).ok_or_else(|| Error::server("Locked.")) },
+        )
     }
 
     fn get(&self, key: &str) -> BoxFuture<Result<Option<Value>>> {
