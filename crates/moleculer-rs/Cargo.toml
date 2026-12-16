@@ -78,7 +78,7 @@ required-features = ["macros"]
 
 [[example]]
 name = "interop"
-required-features = ["nats", "redis", "tcp", "mqtt", "amqp", "kafka", "macros", "msgpack", "compression", "encryption"]
+required-features = ["nats", "redis-tls", "tcp", "mqtt-tls", "amqp-tls", "kafka-tls", "macros", "msgpack", "compression", "encryption"]
 
 [package.metadata.docs.rs]
 all-features = true

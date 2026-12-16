@@ -6,13 +6,25 @@ const { PassThrough, Readable } = require("stream");
 const url = process.argv[2] || "nats://127.0.0.1:4222";
 const tcp = process.env.TRANSPORTER === "TCP";
 const udp = process.env.TRANSPORTER === "TCP-UDP";
+// With TLS_CA (also given to Node.js as NODE_EXTRA_CA_CERTS) Kafka needs TLS turned on per client.
+const kafkaTls = process.env.TRANSPORTER === "Kafka" && process.env.TLS_CA;
 const broker = new ServiceBroker({
 	nodeID: "js-node",
 	transporter: tcp
 		? { type: "TCP", options: { udpDiscovery: false, port: 6101, urls: ["127.0.0.1:6100/rust-node"] } }
 		: udp
 			? { type: "TCP", options: { udpDiscovery: true, udpPort: 4455, port: 6101 } }
-			: url,
+			: kafkaTls
+				? {
+						type: "Kafka",
+						options: {
+							bootstrapBrokers: [url.replace(/^(kafkas?|ssl):\/\//, "")],
+							producer: { tls: {} },
+							admin: { tls: {} },
+							consumer: { tls: {} }
+						}
+					}
+				: url,
 	serializer: process.env.SERIALIZER || "JSON",
 	middlewares: process.env.TRANSMIT
 		? [

@@ -2,12 +2,13 @@
 # Runs a Rust node and a Moleculer (Node.js) node over NATS (once per serializer), TCP and Redis;
 # fails if they disagree. Needs Node.js 22+, npm, and nats-server / redis-server unless
 # NATS_URL / REDIS_URL point to running servers. MQTT, AMQP and Kafka passes run only when
-# MQTT_URL (mqtt://host:1883), AMQP_URL (amqp://host:5672) and KAFKA_URL (kafka://host:9092) are set.
+# MQTT_URL (mqtt://host:1883), AMQP_URL (amqp://host:5672) and KAFKA_URL (kafka://host:9092) are set,
+# and TLS passes when TLS_CA and REDIS_TLS_URL / MQTT_TLS_URL / AMQP_TLS_URL / KAFKA_TLS_URL are set.
 set -uo pipefail
 cd "$(dirname "$0")"
 
 [ -d node_modules ] || npm install --no-audit --no-fund
-features=(--example interop --features msgpack,tcp,redis,mqtt,amqp,kafka,compression,encryption)
+features=(--example interop --features msgpack,tcp,redis-tls,mqtt-tls,amqp-tls,kafka-tls,compression,encryption)
 cargo build -q "${features[@]}" || exit 1
 
 servers=()
@@ -57,4 +58,13 @@ optional() { # transporter url-variable-name url
 optional MQTT MQTT_URL "${MQTT_URL:-}"
 optional AMQP AMQP_URL "${AMQP_URL:-}"
 optional Kafka KAFKA_URL "${KAFKA_URL:-}"
+# TLS passes: TLS_CA is a PEM CA trusted by both sides; *_TLS_URL point to TLS-only servers.
+if [ -n "${TLS_CA:-}" ]; then
+	export TLS_CA NODE_EXTRA_CA_CERTS="$TLS_CA"
+	optional Redis REDIS_TLS_URL "${REDIS_TLS_URL:-}"
+	optional MQTT MQTT_TLS_URL "${MQTT_TLS_URL:-}"
+	optional AMQP AMQP_TLS_URL "${AMQP_TLS_URL:-}"
+	optional Kafka KAFKA_TLS_URL "${KAFKA_TLS_URL:-}"
+	unset TLS_CA NODE_EXTRA_CA_CERTS
+fi
 exit $failed

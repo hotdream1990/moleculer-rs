@@ -121,6 +121,10 @@ impl Greeter {
     }
 }
 
+fn tls_ca() -> Option<String> {
+    std::env::var("TLS_CA").ok().filter(|ca| !ca.is_empty())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -156,10 +160,23 @@ async fn main() -> Result<()> {
             udp_port: 4455,
             ..Default::default()
         })),
-        Ok("Redis") => builder.transporter(Redis::new(url)),
-        Ok("MQTT") => builder.transporter(Mqtt::new(url)),
-        Ok("AMQP") => builder.transporter(Amqp::new(url)),
-        Ok("Kafka") => builder.transporter(Kafka::new(url)),
+        // TLS_CA: a test CA for servers that only speak TLS (rediss://, mqtts://, amqps://, kafkas://).
+        Ok("Redis") => match tls_ca() {
+            Some(ca) => builder.transporter(Redis::new(url).tls_ca_file(ca)),
+            None => builder.transporter(Redis::new(url)),
+        },
+        Ok("MQTT") => match tls_ca() {
+            Some(ca) => builder.transporter(Mqtt::new(url).tls_ca_file(ca)),
+            None => builder.transporter(Mqtt::new(url)),
+        },
+        Ok("AMQP") => match tls_ca() {
+            Some(ca) => builder.transporter(Amqp::new(url).tls_ca_file(ca)),
+            None => builder.transporter(Amqp::new(url)),
+        },
+        Ok("Kafka") => match tls_ca() {
+            Some(ca) => builder.transporter(Kafka::new(url).tls_ca_file(ca)),
+            None => builder.transporter(Kafka::new(url)),
+        },
         _ if std::env::var_os("TRANSMIT").is_some() => {
             let packed = Compression::new(Nats::new(url), CompressionMethod::Deflate, Some(0));
             builder.transporter(
