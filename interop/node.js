@@ -71,6 +71,12 @@ broker.createService({
 		err.name === "ValidationError" && err.code === 422
 	);
 
+	// The Rust node may not know js-math yet (over TCP it learns it on its first gossip round).
+	for (let i = 0; i < 50; i++) {
+		const seen = await broker.call("$node.services", { skipInternal: true }, { nodeID: "rust-node" });
+		if (seen.some(s => s.name === "js-math")) break;
+		await delay(200);
+	}
 	const chain = await broker.call("rust-greeter.chain");
 	check("nested calls rust -> js", chain.sum === 42 && chain.user === "chain" && chain.fromJs === true, chain);
 
