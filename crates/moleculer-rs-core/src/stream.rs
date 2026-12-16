@@ -1,10 +1,6 @@
 // Ported from moleculerjs/moleculer src/transit.js (streams), as ctx.stream in Moleculer 0.15
 
-use std::{
-    fmt,
-    pin::Pin,
-    sync::{Arc, Mutex},
-};
+use std::{fmt, pin::Pin, sync::Arc};
 
 use futures_util::{StreamExt, stream::BoxStream};
 use serde_json::{Value, json};
@@ -169,19 +165,5 @@ impl StreamSender {
     /// Ends the stream with an error.
     pub async fn fail(self, err: Error) {
         let _ = self.0.send(Err(err)).await;
-    }
-}
-
-/// Slot where a handler leaves its response stream.
-#[derive(Clone, Default)]
-pub(crate) struct Reply(Arc<Mutex<Option<Stream>>>);
-
-impl Reply {
-    pub fn set(&self, stream: Stream) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(stream);
-    }
-
-    pub fn take(&self) -> Option<Stream> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 }

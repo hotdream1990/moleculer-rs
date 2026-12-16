@@ -47,7 +47,6 @@ impl ServiceBroker {
             timeout: None,
             stream: None,
             deadline: None,
-            reply: Default::default(),
         };
         deliver_local(ctx, &endpoints).await;
         Ok(())

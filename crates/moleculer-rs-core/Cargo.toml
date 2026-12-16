@@ -14,6 +14,9 @@ homepage.workspace = true
 
 [features]
 msgpack = ["dep:rmp-serde"]
+# Keep JSON object keys in arrival order, as JS does. Slower; needed only for cache keys
+# shared with Moleculer JS nodes when params keys are not sorted.
+preserve-order = ["serde_json/preserve_order"]
 
 [dependencies]
 arc-swap.workspace = true

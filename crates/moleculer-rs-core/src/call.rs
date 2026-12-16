@@ -1,7 +1,9 @@
 // Ported from moleculerjs/moleculer src/service-broker.js (call) and
 // src/middlewares/{retry,circuit-breaker,fallback}.js
 
-use std::sync::Arc;
+use std::{future::Future, pin::Pin, sync::Arc};
+
+use futures_util::{FutureExt, future::Either};
 
 use serde_json::{Map, Value, json};
 
@@ -22,31 +24,65 @@ impl ServiceBroker {
         stream.ok_or_else(|| Error::server(format!("'{action}' did not answer with a stream")))
     }
 
-    pub(crate) async fn call_inner(
-        &self,
-        action: &str,
+    pub(crate) fn call_inner<'a>(
+        &'a self,
+        action: &'a str,
         params: Value,
         opts: CallOptions,
-        parent: Option<&Context>,
-    ) -> Result<Value> {
-        let (value, _) = self.call_full(action, params, opts, parent).await?;
-        Ok(value)
+        parent: Option<&'a Context>,
+    ) -> impl Future<Output = Result<Value>> + Send + 'a {
+        let call = self.call_full(action, params, opts, parent);
+        call.map(|res| res.map(|(value, _)| value))
     }
 
-    /// Picks an endpoint and calls it; retries and fallbacks wrap the whole request.
-    async fn call_full(
-        &self,
-        action: &str,
+    /// Picks the endpoint right away, as Moleculer does, and returns the request. The common
+    /// case is the bare `invoke` future; retries, fallbacks and errors are boxed.
+    pub(crate) fn call_full<'a>(
+        &'a self,
+        action: &'a str,
         params: Value,
-        mut opts: CallOptions,
-        parent: Option<&Context>,
-    ) -> Result<(Value, Option<Stream>)> {
+        opts: CallOptions,
+        parent: Option<&'a Context>,
+    ) -> impl Future<Output = Result<(Value, Option<Stream>)>> + Send + 'a {
         // Moleculer calls without params get `{}`.
-        let mut params = if params.is_null() {
+        let params = if params.is_null() {
             Value::Object(Map::new())
         } else {
             params
         };
+        if self.0.options.retry_policy.is_some() || opts.fallback.is_some() {
+            return Either::Left(boxed(self.call_resilient(action, params, opts, parent)));
+        }
+        let mut ctx = Context::create(self, params, opts.meta, opts.timeout, parent);
+        ctx.stream = opts.stream;
+        let ep = match self.endpoint(action, opts.node_id.as_deref(), &ctx) {
+            Ok(ep) => ep,
+            Err(err) => return Either::Left(boxed(async { Err(err) })),
+        };
+        bind(&mut ctx, &ep);
+        let Some(fallback) = ep.fallback.clone() else {
+            return Either::Right(self.invoke(ep, ctx, parent));
+        };
+        Either::Left(boxed(async move {
+            let copy = ctx.clone();
+            match self.invoke(ep, ctx, parent).await {
+                Err(err) => {
+                    tracing::warn!(action, %err, "call failed, running action fallback");
+                    Ok((fallback(copy, err).await?, None))
+                }
+                res => res,
+            }
+        }))
+    }
+
+    /// Calls with retries, and the per-call or action fallback.
+    async fn call_resilient(
+        &self,
+        action: &str,
+        mut params: Value,
+        mut opts: CallOptions,
+        parent: Option<&Context>,
+    ) -> Result<(Value, Option<Stream>)> {
         let policy = self.0.options.retry_policy;
         let retries = policy.map_or(0, |p| opts.retries.unwrap_or(p.retries));
         let mut attempt = 0;
@@ -65,13 +101,10 @@ impl ServiceBroker {
                 Ok(ep) => ep,
                 Err(err) => break err,
             };
-            ctx.node_id = ep.node_id.clone();
-            ctx.action = Some(ep.def.name.clone());
-            ctx.service = Some(ep.def.service.clone());
+            bind(&mut ctx, &ep);
             let copy = ep.fallback.as_ref().map(|_| ctx.clone());
-            let reply = ctx.reply.clone();
-            let err = match self.invoke(&ep, ctx, parent).await {
-                Ok(res) => return Ok((res, reply.take())),
+            let err = match self.invoke(ep.clone(), ctx, parent).await {
+                Ok(res) => return Ok(res),
                 Err(err) => err,
             };
             failed = Some((ep, copy));
@@ -125,15 +158,15 @@ impl ServiceBroker {
 
     async fn invoke(
         &self,
-        ep: &Arc<ActionEndpoint>,
+        ep: Arc<ActionEndpoint>,
         ctx: Context,
         parent: Option<&Context>,
-    ) -> Result<Value> {
+    ) -> Result<(Value, Option<Stream>)> {
         let meta = ctx.meta.clone();
         let res = match &self.0.options.circuit_breaker {
             None => (ep.handler)(ctx).await,
             Some(cb) => {
-                self.circuit_changed(ep, ep.circuit.enter());
+                self.circuit_changed(&ep, ep.circuit.enter());
                 let node = ctx.node_id.clone();
                 let res = (ep.handler)(ctx).await;
                 let change = match &res {
@@ -147,14 +180,14 @@ impl ServiceBroker {
                     }
                     Err(_) => None,
                 };
-                self.circuit_changed(ep, change);
+                self.circuit_changed(&ep, change);
                 res
             }
         };
         if let Some(parent) = parent {
             parent.meta.extend(meta.to_map());
         }
-        res
+        res.map(|value| (value, meta.take_reply()))
     }
 
     fn circuit_changed(&self, ep: &ActionEndpoint, change: Option<Change>) {
@@ -179,4 +212,17 @@ impl ServiceBroker {
             }
         });
     }
+}
+
+/// Points a context at the endpoint that will serve it.
+fn bind(ctx: &mut Context, ep: &ActionEndpoint) {
+    ctx.node_id = ep.node_id.clone();
+    ctx.action = Some(ep.def.name.clone());
+    ctx.service = Some(ep.def.service.clone());
+}
+
+type Boxed<'a> = Pin<Box<dyn Future<Output = Result<(Value, Option<Stream>)>> + Send + 'a>>;
+
+fn boxed<'a>(fut: impl Future<Output = Result<(Value, Option<Stream>)>> + Send + 'a) -> Boxed<'a> {
+    Box::pin(fut)
 }

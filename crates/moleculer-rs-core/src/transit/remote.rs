@@ -9,7 +9,7 @@ use super::{Pending, Transit, lock, streams};
 use crate::{
     ActionHandler, Context, Error, Meta, Result, ServiceBroker,
     packets::{PacketType, PingPacket, RequestPacket, ResponsePacket},
-    stream::{Reply, Stream},
+    stream::Stream,
 };
 
 /// Handler of every remote action endpoint: sends `REQ` and waits for `RES`.
@@ -67,7 +67,7 @@ impl ServiceBroker {
             transit,
             id: ctx.id.clone(),
         };
-        let (meta, reply) = (ctx.meta.clone(), ctx.reply.clone());
+        let meta = ctx.meta.clone();
         let mut headers = Map::new();
         let (stream, seq) = match &ctx.stream {
             Some(s) => streams::open(&mut headers, s),
@@ -108,7 +108,7 @@ impl ServiceBroker {
             .await
             .map_err(|_| Error::request_rejected(&action, &node_id))?;
         if let Some(stream) = stream {
-            reply.set(stream);
+            meta.set_reply(stream);
         }
         meta.extend(res.meta);
         if res.success {
@@ -130,7 +130,7 @@ impl ServiceBroker {
             return Ok(());
         };
         let (id, sender) = (p.id.clone(), p.sender.clone());
-        let (meta, reply) = (Meta::from_map(p.meta), Reply::default());
+        let meta = Meta::from_map(p.meta);
         let result = match self.registry().local_action(&p.action, self.node_id()) {
             Ok(ep) => {
                 let ctx = Context {
@@ -154,7 +154,6 @@ impl ServiceBroker {
                         .map(|ms| Duration::from_secs_f64(ms / 1000.0)),
                     stream,
                     deadline: None,
-                    reply: reply.clone(),
                 };
                 (ep.handler)(ctx).await
             }
@@ -179,7 +178,7 @@ impl ServiceBroker {
             stream: None,
             seq: None,
         };
-        let Some(out) = reply.take().filter(|_| packet.success) else {
+        let Some(out) = meta.take_reply().filter(|_| packet.success) else {
             return transit
                 .publish(PacketType::Response, Some(&sender), &packet)
                 .await;
@@ -191,7 +190,15 @@ impl ServiceBroker {
             .publish(PacketType::Response, Some(&sender), &packet)
             .await?;
         let chunk = streams::response_chunk(&packet);
-        streams::pump(self.clone(), PacketType::Response, sender, out, chunk).await;
+        // Boxed: keeps the common request future small.
+        Box::pin(streams::pump(
+            self.clone(),
+            PacketType::Response,
+            sender,
+            out,
+            chunk,
+        ))
+        .await;
         Ok(())
     }
 

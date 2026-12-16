@@ -1,6 +1,6 @@
 // Ported from moleculerjs/moleculer src/service-broker.js (call, emit, broadcast)
 
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 
 use futures_util::future::join_all;
 use serde_json::Value;
@@ -11,20 +11,23 @@ use crate::{
 };
 
 impl ServiceBroker {
-    /// Calls an action.
-    pub async fn call(&self, action: &str, params: impl Into<Value>) -> Result<Value> {
+    /// Calls an action. The endpoint is picked right away; await the result.
+    pub fn call<'a>(
+        &'a self,
+        action: &'a str,
+        params: impl Into<Value>,
+    ) -> impl Future<Output = Result<Value>> + Send + 'a {
         self.call_inner(action, params.into(), CallOptions::default(), None)
-            .await
     }
 
     /// Calls an action with options.
-    pub async fn call_with(
-        &self,
-        action: &str,
+    pub fn call_with<'a>(
+        &'a self,
+        action: &'a str,
         params: impl Into<Value>,
         opts: CallOptions,
-    ) -> Result<Value> {
-        self.call_inner(action, params.into(), opts, None).await
+    ) -> impl Future<Output = Result<Value>> + Send + 'a {
+        self.call_inner(action, params.into(), opts, None)
     }
 
     /// Emits a balanced event: one handler per group receives it.

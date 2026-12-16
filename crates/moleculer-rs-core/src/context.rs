@@ -8,10 +8,7 @@ use std::{
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::{
-    Error, Meta, Result, ServiceBroker, Span, SpanOptions, SpanService,
-    stream::{Reply, Stream},
-};
+use crate::{Error, Meta, Result, ServiceBroker, Span, SpanOptions, SpanService, stream::Stream};
 
 /// How an event was sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,7 +94,6 @@ pub struct Context {
     /// Stream sent with the request.
     pub stream: Option<Stream>,
     pub(crate) deadline: Option<Instant>,
-    pub(crate) reply: Reply,
 }
 
 impl Context {
@@ -127,7 +123,6 @@ impl Context {
             timeout,
             stream: None,
             deadline: None,
-            reply: Reply::default(),
         };
         match parent {
             Some(parent) => {
@@ -147,7 +142,7 @@ impl Context {
 
     /// Answers the request with a stream instead of the handler's return value.
     pub fn reply_stream(&self, stream: Stream) {
-        self.reply.set(stream);
+        self.meta.set_reply(stream);
     }
 
     /// Deserializes the params into `T`. Fails with a `ValidationError`.
@@ -232,6 +227,8 @@ impl Context {
 }
 
 pub(crate) fn uid() -> Arc<str> {
+    let bytes = fastrand::u128(..).to_le_bytes();
+    let id = uuid::Builder::from_random_bytes(bytes).into_uuid();
     let mut buf = uuid::Uuid::encode_buffer();
-    Arc::from(&*uuid::Uuid::new_v4().hyphenated().encode_lower(&mut buf))
+    Arc::from(&*id.hyphenated().encode_lower(&mut buf))
 }

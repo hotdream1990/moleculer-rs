@@ -9,7 +9,9 @@ use crate::Context;
 
 const HASH_LEN: usize = 44;
 
-/// Builds the cache key of a call, exactly as Moleculer does.
+/// Builds the cache key of a call, exactly as Moleculer does. Without `keys`, the key holds
+/// the whole params: it matches JS only if their object keys are sorted, or with the
+/// `preserve-order` feature.
 pub(crate) fn cache_key(
     action: &str,
     opts: &CacheOptions,

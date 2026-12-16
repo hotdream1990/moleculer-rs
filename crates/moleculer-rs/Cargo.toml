@@ -25,6 +25,7 @@ redis-cacher = ["dep:moleculer-rs-cacher-redis"]
 prometheus = ["dep:moleculer-rs-metrics-prometheus"]
 otel = ["dep:moleculer-rs-otel"]
 msgpack = ["moleculer-rs-core/msgpack"]
+preserve-order = ["moleculer-rs-core/preserve-order"]
 
 [dependencies]
 moleculer-rs-core.workspace = true

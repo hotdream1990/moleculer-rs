@@ -3,19 +3,51 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde_json::{Map, Value};
+
+use crate::Stream;
 
 /// Context meta. Shared by clones, so a handler's changes flow back to the caller.
 #[derive(Clone, Default)]
-pub struct Meta(Arc<Mutex<Map<String, Value>>>);
+pub struct Meta(Arc<Shared>);
+
+/// State one call shares between caller and handler, in a single allocation.
+#[derive(Default)]
+struct Shared {
+    map: Mutex<Map<String, Value>>,
+    /// Stream the handler answers with; the flag spares a lock on every call.
+    reply: Mutex<Option<Stream>>,
+    has_reply: AtomicBool,
+}
 
 impl Meta {
     pub(crate) fn from_map(map: Map<String, Value>) -> Self {
-        Self(Arc::new(Mutex::new(map)))
+        Self(Arc::new(Shared {
+            map: Mutex::new(map),
+            ..Shared::default()
+        }))
     }
 
     fn lock(&self) -> MutexGuard<'_, Map<String, Value>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.0.map.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn set_reply(&self, stream: Stream) {
+        *self.0.reply.lock().unwrap_or_else(|e| e.into_inner()) = Some(stream);
+        self.0.has_reply.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn take_reply(&self) -> Option<Stream> {
+        if !self.0.has_reply.swap(false, Ordering::Acquire) {
+            return None;
+        }
+        self.0
+            .reply
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     /// Returns a copy of the value.
