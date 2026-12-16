@@ -214,10 +214,11 @@ impl Node {
 /// Heartbeat sender and node expiry checks; ends when the broker is dropped.
 pub(super) fn spawn_timers(broker: &ServiceBroker) -> JoinHandle<()> {
     let weak = Arc::downgrade(&broker.0);
-    let jitter = fastrand::u64(0..1000);
-    let beat_ms =
-        (broker.options().heartbeat_interval.as_millis() as u64 + jitter).saturating_sub(500);
-    let mut beat = tokio::time::interval(Duration::from_millis(beat_ms.max(1)));
+    // ±500 ms as in Moleculer; less for sub-second intervals so beats stay near the interval.
+    let interval = broker.options().heartbeat_interval.as_millis() as i64;
+    let half = (interval / 2).min(500);
+    let beat_ms = interval + fastrand::i64(-half..=half);
+    let mut beat = tokio::time::interval(Duration::from_millis(beat_ms.max(1) as u64));
     let mut check = tokio::time::interval(broker.options().heartbeat_timeout);
     let mut clean = tokio::time::interval(OFFLINE_CHECK);
     tokio::spawn(async move {

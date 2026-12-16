@@ -9,8 +9,8 @@ use std::{
 };
 
 use moleculer_rs_core::{
-    Action, BrokerBuilder, CallOptions, Chunk, Context, Error, Event, Fake, RetryPolicy, Service,
-    ServiceBroker, Stream, Value, json,
+    Action, BrokerBuilder, CallOptions, Chunk, CircuitBreaker, Context, Error, Event, Fake,
+    RetryPolicy, Service, ServiceBroker, Stream, Value, json,
 };
 
 type Log = Arc<Mutex<Vec<Value>>>;
@@ -189,4 +189,46 @@ async fn balancing_retry_and_remote_errors() {
         .await
         .unwrap_err();
     assert_eq!(err.name, "ServiceNotFoundError");
+}
+
+#[tokio::test]
+async fn circuit_breaker_skips_failing_node() {
+    let log = Log::default();
+    let service = |fail: bool| {
+        Service::new("svc").action(Action::new("run", move |ctx: Context| async move {
+            match fail {
+                true => Err(Error::server("down")),
+                false => Ok(json!(ctx.broker.node_id())),
+            }
+        }))
+    };
+    let breaker = CircuitBreaker {
+        min_request_count: 2,
+        ..CircuitBreaker::default()
+    };
+    let watcher = Service::new("watch").event(recorder(&log, "$circuit-breaker.opened", "open"));
+    let client = node("t-breaker", "client")
+        .circuit_breaker(breaker)
+        .service(watcher)
+        .build();
+    let bad = node("t-breaker", "bad").service(service(true)).build();
+    let good = node("t-breaker", "good").service(service(false)).build();
+    for broker in [&client, &bad, &good] {
+        broker.start().await.unwrap();
+    }
+    client
+        .wait_for_services(&["svc"], Duration::from_secs(2))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    for _ in 0..6 {
+        let _ = client.call("svc.run", json!({})).await;
+    }
+    for _ in 0..5 {
+        let res = client.call("svc.run", json!({})).await;
+        assert_eq!(res.unwrap(), json!("good"), "open circuit is skipped");
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let events = log.lock().unwrap().clone();
+    assert_eq!(events[0][1]["nodeID"], json!("bad"));
 }
