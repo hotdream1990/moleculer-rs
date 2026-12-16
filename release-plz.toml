@@ -1,0 +1,19 @@
+# Releases with release-plz: a release PR on each push to main, then crates.io and a GitHub
+# release when that PR is merged. All crates share the workspace version.
+
+[workspace]
+changelog_update = false
+git_release_enable = false
+semver_check = true
+dependencies_update = false
+
+[[package]]
+name = "moleculer-rs"
+changelog_update = true
+changelog_path = "CHANGELOG.md"
+git_release_enable = true
+git_tag_name = "v{{ version }}"
+
+[[package]]
+name = "moleculer-rs-bench"
+release = false
