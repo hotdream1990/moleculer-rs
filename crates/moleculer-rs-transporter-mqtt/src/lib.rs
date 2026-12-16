@@ -22,6 +22,8 @@ const DISCONNECT_WAIT: Duration = Duration::from_secs(2);
 /// MQTT transporter, wire-compatible with the Moleculer JS `MqttTransporter` (QoS 0).
 pub struct Mqtt {
     url: String,
+    #[cfg(feature = "tls")]
+    ca_file: Option<std::path::PathBuf>,
     state: Arc<Mutex<Option<State>>>,
 }
 
@@ -32,11 +34,34 @@ struct State {
 
 impl Mqtt {
     /// Creates a transporter for `url`, e.g. `mqtt://localhost:1883`.
+    /// With the `tls` feature `mqtts://` and `ssl://` URLs are accepted.
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: url.into(),
+            #[cfg(feature = "tls")]
+            ca_file: None,
             state: Arc::default(),
         }
+    }
+
+    /// Trusts the PEM certificates in `path` instead of the native roots (`mqtts://` only).
+    #[cfg(feature = "tls")]
+    #[must_use]
+    pub fn tls_ca_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.ca_file = Some(path.into());
+        self
+    }
+
+    fn options(&self) -> Result<MqttOptions> {
+        let mut options = MqttOptions::parse_url(client_url(&self.url)).map_err(mqtt_error)?;
+        #[cfg(feature = "tls")]
+        if let Some(path) = &self.ca_file {
+            let ca = std::fs::read(path)
+                .map_err(|e| Error::server(format!("MQTT: read {}: {e}", path.display())))?;
+            options.set_transport(rumqttc::Transport::tls(ca, None, None));
+        }
+        options.set_max_packet_size(MAX_PACKET_SIZE, MAX_PACKET_SIZE);
+        Ok(options)
     }
 
     fn state(&self) -> MutexGuard<'_, Option<State>> {
@@ -50,10 +75,10 @@ impl Transporter for Mqtt {
         subscriptions: Vec<Subscription>,
         incoming: Incoming,
     ) -> BoxFuture<Result<()>> {
-        let (url, slot) = (self.url.clone(), self.state.clone());
+        let slot = self.state.clone();
+        let options = self.options();
         Box::pin(async move {
-            let mut options = MqttOptions::parse_url(client_url(&url)).map_err(mqtt_error)?;
-            options.set_max_packet_size(MAX_PACKET_SIZE, MAX_PACKET_SIZE);
+            let options = options?;
             let (client, mut events) = AsyncClient::new(options, 256);
             // The subscriptions are confirmed by the broker before the first DISCOVER.
             wait_for(&mut events, |p| matches!(p, Packet::ConnAck(_))).await?;

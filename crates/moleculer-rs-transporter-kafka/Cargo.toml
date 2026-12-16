@@ -12,7 +12,13 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
+[features]
+# TLS to the brokers (rustls, native roots): `ssl://` or `kafkas://` broker prefix, or `Kafka::tls`.
+tls = ["rskafka/transport-tls", "dep:rustls", "dep:rustls-native-certs"]
+
 [dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls-native-certs = { version = "0.8", optional = true }
 moleculer-rs-core.workspace = true
 tokio.workspace = true
 tracing.workspace = true

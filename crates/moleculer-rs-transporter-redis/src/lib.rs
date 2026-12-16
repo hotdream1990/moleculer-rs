@@ -18,6 +18,8 @@ use tokio::task::JoinHandle;
 /// Redis transporter, wire-compatible with the Moleculer JS `RedisTransporter`.
 pub struct Redis {
     url: String,
+    #[cfg(feature = "tls")]
+    ca_file: Option<std::path::PathBuf>,
     state: Arc<Mutex<Option<State>>>,
 }
 
@@ -28,11 +30,36 @@ struct State {
 
 impl Redis {
     /// Creates a transporter for `url`, e.g. `redis://localhost:6379`.
+    /// With the `tls` feature `rediss://` URLs are accepted.
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: url.into(),
+            #[cfg(feature = "tls")]
+            ca_file: None,
             state: Arc::default(),
         }
+    }
+
+    /// Trusts the PEM certificates in `path` instead of the native roots (`rediss://` only).
+    #[cfg(feature = "tls")]
+    #[must_use]
+    pub fn tls_ca_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.ca_file = Some(path.into());
+        self
+    }
+
+    fn client(&self) -> Result<redis::Client> {
+        #[cfg(feature = "tls")]
+        if let Some(path) = &self.ca_file {
+            let root_cert = std::fs::read(path)
+                .map_err(|e| Error::server(format!("Redis: read {}: {e}", path.display())))?;
+            let certs = redis::TlsCertificates {
+                client_tls: None,
+                root_cert: Some(root_cert),
+            };
+            return redis::Client::build_with_tls(self.url.as_str(), certs).map_err(redis_error);
+        }
+        redis::Client::open(self.url.as_str()).map_err(redis_error)
     }
 
     fn state(&self) -> MutexGuard<'_, Option<State>> {
@@ -46,9 +73,10 @@ impl Transporter for Redis {
         subscriptions: Vec<Subscription>,
         incoming: Incoming,
     ) -> BoxFuture<Result<()>> {
-        let (url, slot) = (self.url.clone(), self.state.clone());
+        let slot = self.state.clone();
+        let client = self.client();
         Box::pin(async move {
-            let client = redis::Client::open(url.as_str()).map_err(redis_error)?;
+            let client = client?;
             let publisher = client
                 .get_multiplexed_async_connection()
                 .await

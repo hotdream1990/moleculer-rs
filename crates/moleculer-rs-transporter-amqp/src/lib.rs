@@ -31,6 +31,8 @@ const PREFETCH: u16 = 1;
 /// with one queue per node. Requests are acknowledged.
 pub struct Amqp {
     url: String,
+    #[cfg(feature = "tls")]
+    ca_file: Option<std::path::PathBuf>,
     state: Arc<Mutex<Option<State>>>,
 }
 
@@ -43,16 +45,48 @@ struct State {
 
 impl Amqp {
     /// Creates a transporter for `url`, e.g. `amqp://guest:guest@localhost:5672`.
+    /// With the `tls` feature `amqps://` URLs are accepted.
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: url.into(),
+            #[cfg(feature = "tls")]
+            ca_file: None,
             state: Arc::default(),
         }
+    }
+
+    /// Trusts the PEM certificates in `path` in addition to the native roots (`amqps://` only).
+    #[cfg(feature = "tls")]
+    #[must_use]
+    pub fn tls_ca_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.ca_file = Some(path.into());
+        self
     }
 
     fn state(&self) -> MutexGuard<'_, Option<State>> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+async fn open(
+    url: String,
+    #[cfg(feature = "tls")] ca_file: Option<std::path::PathBuf>,
+) -> Result<Connection> {
+    let props = ConnectionProperties::default();
+    #[cfg(feature = "tls")]
+    if let Some(path) = ca_file {
+        let pem = std::fs::read_to_string(&path)
+            .map_err(|e| Error::server(format!("AMQP: read {}: {e}", path.display())))?;
+        let config = lapin::tcp::OwnedTLSConfig {
+            cert_chain: Some(pem),
+            ..Default::default()
+        };
+        let runtime = lapin::runtime::default_runtime().map_err(amqp_error)?;
+        return Connection::connect_with_config(&url, props, config, runtime)
+            .await
+            .map_err(amqp_error);
+    }
+    Connection::connect(&url, props).await.map_err(amqp_error)
 }
 
 impl Transporter for Amqp {
@@ -61,11 +95,17 @@ impl Transporter for Amqp {
         subscriptions: Vec<Subscription>,
         incoming: Incoming,
     ) -> BoxFuture<Result<()>> {
-        let (url, slot) = (self.url.clone(), self.state.clone());
+        let slot = self.state.clone();
+        let url = self.url.clone();
+        #[cfg(feature = "tls")]
+        let ca_file = self.ca_file.clone();
         Box::pin(async move {
-            let connection = Connection::connect(&url, ConnectionProperties::default())
-                .await
-                .map_err(amqp_error)?;
+            let connection = open(
+                url,
+                #[cfg(feature = "tls")]
+                ca_file,
+            )
+            .await?;
             let channel = connection.create_channel().await.map_err(amqp_error)?;
             channel
                 .basic_qos(PREFETCH, BasicQosOptions::default())

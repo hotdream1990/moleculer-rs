@@ -12,7 +12,12 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
+[features]
+# `mqtts://` and `ssl://` URLs (rustls, native roots).
+tls = ["rumqttc/use-rustls-no-provider", "dep:tokio-rustls"]
+
 [dependencies]
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
 moleculer-rs-core.workspace = true
 tokio.workspace = true
 tracing.workspace = true

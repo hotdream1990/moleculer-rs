@@ -4,6 +4,8 @@
 
 // Ported from moleculerjs/moleculer src/transporters/kafka.js
 
+#[cfg(feature = "tls")]
+mod tls;
 mod topics;
 
 use std::{
@@ -38,6 +40,8 @@ const FETCH_MAX_WAIT_MS: i32 = 500;
 pub struct Kafka {
     brokers: Vec<String>,
     replication_factor: i16,
+    #[cfg(feature = "tls")]
+    tls: Option<Option<std::path::PathBuf>>,
     state: Arc<Mutex<Option<State>>>,
 }
 
@@ -50,16 +54,24 @@ struct State {
 impl Kafka {
     /// Creates a transporter for bootstrap `brokers`: `host:port`, comma separated,
     /// with an optional `kafka://` prefix.
+    /// With the `tls` feature, `ssl://` or `kafkas://` turns TLS on.
     pub fn new(brokers: impl AsRef<str>) -> Self {
-        let brokers = brokers
-            .as_ref()
+        let brokers_src = brokers.as_ref();
+        let brokers = brokers_src
             .split(',')
-            .map(|b| b.trim().trim_start_matches("kafka://").to_owned())
+            .map(|b| b.trim().trim_start_matches("kafka://"))
+            .map(|b| b.trim_start_matches("ssl://").trim_start_matches("kafkas://"))
             .filter(|b| !b.is_empty())
+            .map(str::to_owned)
             .collect();
         Self {
             brokers,
             replication_factor: 1,
+            #[cfg(feature = "tls")]
+            tls: ["ssl://", "kafkas://"]
+                .iter()
+                .any(|p| brokers_src.contains(p))
+                .then_some(None),
             state: Arc::default(),
         }
     }
@@ -69,6 +81,31 @@ impl Kafka {
     pub fn replication_factor(mut self, factor: i16) -> Self {
         self.replication_factor = factor;
         self
+    }
+
+    /// Connects over TLS with the native roots (also set by an `ssl://` or `kafkas://` prefix).
+    #[cfg(feature = "tls")]
+    #[must_use]
+    pub fn tls(mut self) -> Self {
+        self.tls.get_or_insert(None);
+        self
+    }
+
+    /// Connects over TLS trusting the PEM certificates in `path` instead of the native roots.
+    #[cfg(feature = "tls")]
+    #[must_use]
+    pub fn tls_ca_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.tls = Some(Some(path.into()));
+        self
+    }
+
+    fn client_builder(&self) -> Result<ClientBuilder> {
+        let builder = ClientBuilder::new(self.brokers.clone());
+        #[cfg(feature = "tls")]
+        if let Some(ca) = &self.tls {
+            return Ok(builder.tls_config(tls::client_config(ca.as_deref())?));
+        }
+        Ok(builder)
     }
 
     fn state(&self) -> MutexGuard<'_, Option<State>> {
@@ -82,11 +119,11 @@ impl Transporter for Kafka {
         subscriptions: Vec<Subscription>,
         incoming: Incoming,
     ) -> BoxFuture<Result<()>> {
-        let (brokers, factor) = (self.brokers.clone(), self.replication_factor);
+        let (builder, factor) = (self.client_builder(), self.replication_factor);
         let slot = self.state.clone();
         Box::pin(async move {
             let client = Arc::new(
-                ClientBuilder::new(brokers)
+                builder?
                     .build()
                     .await
                     .map_err(kafka_error)?,

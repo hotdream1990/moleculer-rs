@@ -12,6 +12,10 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
+[features]
+# `amqps://` URLs (rustls, native roots).
+tls = ["lapin/rustls--ring", "lapin/rustls-native-certs"]
+
 [dependencies]
 moleculer-rs-core.workspace = true
 tokio.workspace = true

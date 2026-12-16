@@ -12,7 +12,12 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
+[features]
+# `rediss://` URLs (rustls, native roots). `rediss://host/#insecure` skips verification (dev only).
+tls = ["redis/tokio-rustls-comp", "redis/tls-rustls-insecure", "dep:rustls"]
+
 [dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 futures-util.workspace = true
 moleculer-rs-core.workspace = true
 redis = { workspace = true, features = ["aio", "tokio-comp"] }
