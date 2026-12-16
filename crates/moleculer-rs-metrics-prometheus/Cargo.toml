@@ -1,0 +1,21 @@
+[package]
+name = "moleculer-rs-metrics-prometheus"
+description = "Prometheus metrics reporter for moleculer-rs."
+readme = "README.md"
+keywords = ["microservices", "moleculer", "prometheus", "metrics"]
+categories = ["network-programming", "asynchronous"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+moleculer-rs-core.workspace = true
+tokio = { workspace = true, features = ["io-util", "net"] }
+tracing.workspace = true
+
+[lints]
+workspace = true

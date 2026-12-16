@@ -15,6 +15,7 @@ homepage = "https://github.com/hotdream1990/moleculer-rs"
 moleculer-rs-core = { path = "crates/moleculer-rs-core", version = "0.1.0" }
 moleculer-rs-macros = { path = "crates/moleculer-rs-macros", version = "0.1.0" }
 moleculer-rs-cacher-redis = { path = "crates/moleculer-rs-cacher-redis", version = "0.1.0" }
+moleculer-rs-metrics-prometheus = { path = "crates/moleculer-rs-metrics-prometheus", version = "0.1.0" }
 moleculer-rs-transporter-nats = { path = "crates/moleculer-rs-transporter-nats", version = "0.1.0" }
 moleculer-rs-transporter-redis = { path = "crates/moleculer-rs-transporter-redis", version = "0.1.0" }
 moleculer-rs-transporter-tcp = { path = "crates/moleculer-rs-transporter-tcp", version = "0.1.0" }

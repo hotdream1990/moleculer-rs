@@ -19,12 +19,14 @@ nats = ["dep:moleculer-rs-transporter-nats"]
 redis = ["dep:moleculer-rs-transporter-redis"]
 tcp = ["dep:moleculer-rs-transporter-tcp"]
 redis-cacher = ["dep:moleculer-rs-cacher-redis"]
+prometheus = ["dep:moleculer-rs-metrics-prometheus"]
 msgpack = ["moleculer-rs-core/msgpack"]
 
 [dependencies]
 moleculer-rs-core.workspace = true
 moleculer-rs-macros = { workspace = true, optional = true }
 moleculer-rs-cacher-redis = { workspace = true, optional = true }
+moleculer-rs-metrics-prometheus = { workspace = true, optional = true }
 moleculer-rs-transporter-nats = { workspace = true, optional = true }
 moleculer-rs-transporter-redis = { workspace = true, optional = true }
 moleculer-rs-transporter-tcp = { workspace = true, optional = true }
@@ -45,6 +47,10 @@ required-features = ["macros"]
 [[example]]
 name = "cache"
 required-features = ["macros"]
+
+[[example]]
+name = "metrics"
+required-features = ["macros", "prometheus"]
 
 [[example]]
 name = "interop"

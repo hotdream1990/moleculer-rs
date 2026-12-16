@@ -680,6 +680,7 @@ dependencies = [
  "moleculer-rs-cacher-redis",
  "moleculer-rs-core",
  "moleculer-rs-macros",
+ "moleculer-rs-metrics-prometheus",
  "moleculer-rs-transporter-nats",
  "moleculer-rs-transporter-redis",
  "moleculer-rs-transporter-tcp",
@@ -723,6 +724,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "moleculer-rs-metrics-prometheus"
+version = "0.1.0"
+dependencies = [
+ "moleculer-rs-core",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

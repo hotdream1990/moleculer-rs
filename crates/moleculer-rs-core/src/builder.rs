@@ -12,6 +12,7 @@ use crate::{
     Serializer, Service, ServiceBroker, Strategy, Transporter, Version,
     broker::{Inner, Prepared},
     cacher::CacherMiddleware,
+    metrics::{MetricRegistry, MetricsMiddleware, MetricsReporter},
     middleware::Timeout,
     registry::{ActionEndpoint, EventEndpoint, Registry, ServiceEntry},
     transit::Transit,
@@ -26,6 +27,8 @@ pub struct BrokerBuilder {
     transporter: Option<Arc<dyn Transporter>>,
     cacher: Option<Arc<dyn Cacher>>,
     serializer: Serializer,
+    metrics: bool,
+    reporters: Vec<Arc<dyn MetricsReporter>>,
 }
 
 impl BrokerBuilder {
@@ -113,6 +116,19 @@ impl BrokerBuilder {
         self
     }
 
+    /// Collects request and event metrics, readable through [`ServiceBroker::metrics`]. Off by default.
+    pub fn metrics(mut self, enabled: bool) -> Self {
+        self.metrics = enabled;
+        self
+    }
+
+    /// Exports metrics through a reporter, e.g. Prometheus. Enables metrics.
+    pub fn metrics_reporter(mut self, reporter: impl MetricsReporter) -> Self {
+        self.metrics = true;
+        self.reporters.push(Arc::new(reporter));
+        self
+    }
+
     /// Adds a service, or a type made into one by `#[service]`.
     pub fn service(mut self, service: impl Into<Service>) -> Self {
         self.services.push(service.into());
@@ -136,6 +152,12 @@ impl BrokerBuilder {
             middlewares.push(Arc::new(CacherMiddleware(cacher.clone())));
         }
         middlewares.push(Arc::new(Timeout(self.options.request_timeout)));
+        let metrics = self
+            .metrics
+            .then(|| MetricRegistry::new(&self.options.namespace, &self.options.node_id));
+        if let Some(registry) = &metrics {
+            middlewares.push(Arc::new(MetricsMiddleware::new(registry)));
+        }
         let node_id: Arc<str> = self.options.node_id.as_str().into();
         let services = std::iter::once(crate::internal::node_service())
             .chain(self.services)
@@ -152,6 +174,8 @@ impl BrokerBuilder {
             services,
             middlewares,
             cacher: self.cacher,
+            metrics,
+            reporters: self.reporters,
             transit,
             started: AtomicBool::new(false),
         }))

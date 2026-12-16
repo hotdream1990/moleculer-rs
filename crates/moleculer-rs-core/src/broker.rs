@@ -13,6 +13,7 @@ use futures_util::future::{join_all, try_join_all};
 use crate::{
     BrokerBuilder, Bulkhead, Cacher, CircuitBreaker, Error, Hook, Middleware, Result, RetryPolicy,
     Strategy,
+    metrics::{MetricRegistry, MetricsReporter},
     registry::{Registry, ServiceEntry},
     transit::Transit,
 };
@@ -79,6 +80,8 @@ pub(crate) struct Inner {
     pub services: Vec<Prepared>,
     pub middlewares: Vec<Arc<dyn Middleware>>,
     pub cacher: Option<Arc<dyn Cacher>>,
+    pub metrics: Option<MetricRegistry>,
+    pub reporters: Vec<Arc<dyn MetricsReporter>>,
     pub transit: Option<Transit>,
     pub started: AtomicBool,
 }
@@ -108,6 +111,12 @@ impl ServiceBroker {
         self.0.cacher.as_ref()
     }
 
+    /// The metric registry, when metrics are enabled with [`BrokerBuilder::metrics`], e.g. to
+    /// register custom metrics.
+    pub fn metrics(&self) -> Option<&MetricRegistry> {
+        self.0.metrics.as_ref()
+    }
+
     pub(crate) fn node_id_arc(&self) -> Arc<str> {
         self.0.node_id.clone()
     }
@@ -131,6 +140,9 @@ impl ServiceBroker {
     /// Connects the transporter, runs the `started` hooks, then publishes the services.
     pub async fn start(&self) -> Result<()> {
         tracing::info!(node_id = self.node_id(), "starting broker");
+        if let Some(registry) = self.metrics() {
+            try_join_all(self.0.reporters.iter().map(|r| r.start(registry.clone()))).await?;
+        }
         if let Some(transit) = self.transit() {
             transit.connect(self).await?;
         }
@@ -165,8 +177,9 @@ impl ServiceBroker {
         if let Some(transit) = self.transit() {
             transit.disconnect(self).await?;
         }
+        let reporters = join_all(self.0.reporters.iter().map(|r| r.stop())).await;
         tracing::info!("broker stopped");
-        results.into_iter().collect()
+        results.into_iter().chain(reporters).collect()
     }
 
     /// Waits until every service (full name) is published by some node.

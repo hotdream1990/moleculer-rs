@@ -21,6 +21,10 @@ pub use moleculer_rs_transporter_tcp as tcp;
 #[cfg(feature = "redis-cacher")]
 pub use moleculer_rs_cacher_redis as redis_cacher;
 
+/// Prometheus metrics reporter.
+#[cfg(feature = "prometheus")]
+pub use moleculer_rs_metrics_prometheus as prometheus;
+
 /// Common imports.
 pub mod prelude {
     pub use moleculer_rs_core::{

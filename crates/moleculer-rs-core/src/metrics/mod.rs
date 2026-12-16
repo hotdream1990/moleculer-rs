@@ -1,0 +1,29 @@
+//! Metrics: a registry of counters, gauges, histograms and info values, plus reporters.
+//!
+//! Enable with [`BrokerBuilder::metrics`](crate::BrokerBuilder::metrics) and read or extend
+//! through [`ServiceBroker::metrics`](crate::ServiceBroker::metrics).
+
+pub mod constants;
+mod metric;
+mod middleware;
+mod registry;
+mod series;
+
+pub use metric::{
+    DEFAULT_BUCKETS, DEFAULT_QUANTILES, Metric, MetricKind, MetricOptions, MetricSnapshot,
+};
+pub(crate) use middleware::MetricsMiddleware;
+pub use registry::MetricRegistry;
+pub use series::{HistogramSnapshot, Quantiles, Series, SeriesValue};
+
+use crate::{BoxFuture, Result};
+
+/// Exports metrics, e.g. over HTTP. Add one with
+/// [`BrokerBuilder::metrics_reporter`](crate::BrokerBuilder::metrics_reporter).
+pub trait MetricsReporter: Send + Sync + 'static {
+    /// Called when the broker starts.
+    fn start(&self, registry: MetricRegistry) -> BoxFuture<Result<()>>;
+
+    /// Called when the broker stops.
+    fn stop(&self) -> BoxFuture<Result<()>>;
+}

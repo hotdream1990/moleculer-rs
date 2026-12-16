@@ -1,0 +1,165 @@
+//! Prometheus metrics reporter for [moleculer-rs](https://github.com/hotdream1990/moleculer-rs).
+//!
+//! Enable it with the `prometheus` feature of the `moleculer-rs` crate.
+
+// Ported from moleculerjs/moleculer src/metrics/reporters/prometheus.js
+
+mod render;
+
+use std::{
+    io,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use moleculer_rs_core::{
+    BoxFuture, Error, Result,
+    metrics::{MetricRegistry, MetricsReporter},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    task::JoinHandle,
+    time::timeout,
+};
+
+const MAX_REQUEST: usize = 8192;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Serves metrics in the Prometheus text format, like the Moleculer JS `Prometheus` reporter.
+/// Defaults: `0.0.0.0:3030`, path `/metrics`.
+pub struct Prometheus {
+    host: String,
+    port: u16,
+    path: String,
+    state: Arc<State>,
+}
+
+#[derive(Default)]
+struct State {
+    task: Mutex<Option<JoinHandle<()>>>,
+    addr: Mutex<Option<SocketAddr>>,
+}
+
+impl Default for Prometheus {
+    fn default() -> Self {
+        Self {
+            host: "0.0.0.0".into(),
+            port: 3030,
+            path: "/metrics".into(),
+            state: Arc::default(),
+        }
+    }
+}
+
+impl Prometheus {
+    /// Creates a reporter with the default settings.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the address to listen on. Default: `0.0.0.0`.
+    pub fn host(mut self, host: impl Into<String>) -> Self {
+        self.host = host.into();
+        self
+    }
+
+    /// Sets the port; `0` picks a free one, see [`local_addr`](Self::local_addr). Default: `3030`.
+    pub fn port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
+
+    /// Sets the URL path. Default: `/metrics`.
+    pub fn path(mut self, path: impl Into<String>) -> Self {
+        self.path = path.into();
+        self
+    }
+
+    /// The address being served, once the broker has started.
+    pub fn local_addr(&self) -> Option<SocketAddr> {
+        *self.state.addr.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl MetricsReporter for Prometheus {
+    fn start(&self, registry: MetricRegistry) -> BoxFuture<Result<()>> {
+        let bind = (self.host.clone(), self.port);
+        let path: Arc<str> = self.path.as_str().into();
+        let state = self.state.clone();
+        Box::pin(async move {
+            let listener = TcpListener::bind(bind).await.map_err(|e| {
+                Error::server(format!("Prometheus metric reporter listening error: {e}"))
+            })?;
+            let addr = listener.local_addr().ok();
+            *state.addr.lock().unwrap_or_else(|e| e.into_inner()) = addr;
+            if let Some(addr) = addr {
+                tracing::info!("Prometheus metric reporter listening on http://{addr}{path}");
+            }
+            let task = tokio::spawn(accept(listener, registry, path));
+            *state.task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
+            Ok(())
+        })
+    }
+
+    fn stop(&self) -> BoxFuture<Result<()>> {
+        if let Some(task) = self
+            .state
+            .task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            task.abort();
+        }
+        Box::pin(async { Ok(()) })
+    }
+}
+
+async fn accept(listener: TcpListener, registry: MetricRegistry, path: Arc<str>) {
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                let (registry, path) = (registry.clone(), path.clone());
+                tokio::spawn(async move {
+                    let _ = timeout(REQUEST_TIMEOUT, serve(stream, &registry, &path)).await;
+                });
+            }
+            Err(e) => {
+                tracing::warn!("Prometheus metric reporter accept error: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
+
+async fn serve(mut stream: TcpStream, registry: &MetricRegistry, path: &str) -> io::Result<()> {
+    let mut buf = Vec::with_capacity(512);
+    let mut chunk = [0u8; 512];
+    while !buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() < MAX_REQUEST {
+        let n = stream.read(&mut chunk).await?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let head = String::from_utf8_lossy(&buf);
+    let target = head.split_whitespace().nth(1);
+    let (status, content_type, body) = if target == Some(path) {
+        (
+            "200 OK",
+            "text/plain; version=0.0.4; charset=utf-8",
+            render::render(registry),
+        )
+    } else {
+        ("404 Not Found", "text/plain", String::new())
+    };
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(header.as_bytes()).await?;
+    stream.write_all(body.as_bytes()).await?;
+    stream.shutdown().await
+}

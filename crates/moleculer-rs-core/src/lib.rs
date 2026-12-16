@@ -12,6 +12,7 @@ mod error;
 mod fault;
 mod internal;
 mod meta;
+pub mod metrics;
 mod middleware;
 mod packets;
 mod pattern;
