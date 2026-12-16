@@ -23,11 +23,12 @@ Same machine, one thread each, NATS on localhost ([details and how to run](https
 
 | | Moleculer (Node.js) | moleculer-rs |
 |---|--:|--:|
-| Local calls per second | 4.9 M | 5.6 M |
-| Local events per second | 1.6 M | 4.9 M |
-| Remote calls per second, 100 in flight | 217 k | 352 k |
-| Server memory under load | 80 MB | 9 MB |
-| Startup | 103 ms | 4.5 ms |
+| Local calls per second | 5.2 M | 7.2 M |
+| Local events per second | 1.7 M | 5.2 M |
+| Remote calls per second, 100 in flight | 236 k | 428 k |
+| Remote call p99 latency, 100 in flight | 924 µs | 387 µs |
+| Server memory under load | 79 MB | 8 MB |
+| Startup | 96 ms | 7 ms |
 
 ## Roadmap
 

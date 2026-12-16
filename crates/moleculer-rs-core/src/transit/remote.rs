@@ -1,34 +1,39 @@
 // Ported from moleculerjs/moleculer src/transit.js (requests, responses, ping)
 
-use std::{sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use serde_json::{Map, Value};
 use tokio::sync::oneshot;
 
 use super::{Pending, Transit, lock, streams};
 use crate::{
-    ActionHandler, Context, Error, Meta, Result, ServiceBroker,
+    ActionHandler, BoxFuture, Context, Error, Meta, Result, ServiceBroker,
     packets::{PacketType, PingPacket, RequestPacket, ResponsePacket},
     stream::Stream,
 };
 
-/// Handler of every remote action endpoint: sends `REQ` and waits for `RES`.
+/// Handler of every remote action endpoint: sends `REQ` now and waits for `RES`.
 pub(crate) fn remote_handler() -> ActionHandler {
     Arc::new(|ctx: Context| {
         let broker = ctx.broker.clone();
-        Box::pin(broker.request_remote(ctx))
+        match broker.send_request(ctx) {
+            Ok(waiting) => Box::pin(waiting),
+            Err(err) => Box::pin(async move { Err(err) }),
+        }
     })
 }
 
 /// Removes the pending request when the call ends, including on timeout.
-struct PendingGuard<'a> {
-    transit: &'a Transit,
+struct PendingGuard {
+    broker: ServiceBroker,
     id: Arc<str>,
 }
 
-impl Drop for PendingGuard<'_> {
+impl Drop for PendingGuard {
     fn drop(&mut self) {
-        lock(&self.transit.pending).remove(&self.id);
+        if let Some(transit) = self.broker.transit() {
+            lock(&transit.pending).remove(&self.id);
+        }
     }
 }
 
@@ -49,24 +54,14 @@ impl Transit {
 }
 
 impl ServiceBroker {
-    async fn request_remote(self, ctx: Context) -> Result<Value> {
+    /// Encodes and registers the request right away; the returned future only holds what the
+    /// answer needs, so it stays small.
+    fn send_request(self, ctx: Context) -> Result<impl Future<Output = Result<Value>> + Send> {
         let transit = self
             .transit()
             .ok_or_else(|| Error::server("no transporter"))?;
         let action = ctx.action.clone().unwrap_or_else(|| "".into());
         let node_id = ctx.node_id.clone();
-        let (tx, rx) = oneshot::channel();
-        lock(&transit.pending).insert(
-            ctx.id.clone(),
-            Pending {
-                node_id: node_id.clone(),
-                tx,
-            },
-        );
-        let _guard = PendingGuard {
-            transit,
-            id: ctx.id.clone(),
-        };
         let meta = ctx.meta.clone();
         let mut headers = Map::new();
         let (stream, seq) = match &ctx.stream {
@@ -76,7 +71,7 @@ impl ServiceBroker {
         let packet = RequestPacket {
             ver: transit.ver.clone(),
             sender: self.node_id_arc(),
-            id: ctx.id,
+            id: ctx.id.clone(),
             action: action.clone(),
             params: ctx.params,
             meta: meta.to_map(),
@@ -90,10 +85,8 @@ impl ServiceBroker {
             stream,
             seq,
         };
-        transit
-            .publish(PacketType::Request, Some(&node_id), &packet)
-            .await?;
-        if let Some(out) = ctx.stream {
+        let sent = transit.send(PacketType::Request, Some(&node_id), &packet)?;
+        let pump: Option<BoxFuture<()>> = ctx.stream.map(|out| {
             let chunk = streams::request_chunk(&packet);
             let pump = streams::pump(
                 self.clone(),
@@ -102,38 +95,50 @@ impl ServiceBroker {
                 out,
                 chunk,
             );
-            tokio::spawn(pump);
-        }
-        let (res, stream) = rx
-            .await
-            .map_err(|_| Error::request_rejected(&action, &node_id))?;
-        if let Some(stream) = stream {
-            meta.set_reply(stream);
-        }
-        meta.extend(res.meta);
-        if res.success {
-            return Ok(res.data);
-        }
-        let mut err = res
-            .error
-            .unwrap_or_else(|| Error::server("Missing error in response"));
-        err.node_id.get_or_insert_with(|| res.sender.to_string());
-        Err(err)
+            Box::pin(pump) as BoxFuture<()>
+        });
+        let (tx, rx) = oneshot::channel();
+        let pending = Pending {
+            node_id: node_id.clone(),
+            tx,
+        };
+        lock(&transit.pending).insert(ctx.id.clone(), pending);
+        let guard = PendingGuard {
+            broker: self,
+            id: ctx.id,
+        };
+        Ok(async move {
+            let _guard = guard;
+            sent.await?;
+            if let Some(pump) = pump {
+                tokio::spawn(pump);
+            }
+            let (res, stream) = rx
+                .await
+                .map_err(|_| Error::request_rejected(&action, &node_id))?;
+            if let Some(stream) = stream {
+                meta.set_reply(stream);
+            }
+            meta.extend(res.meta);
+            if res.success {
+                return Ok(res.data);
+            }
+            let mut err = res
+                .error
+                .unwrap_or_else(|| Error::server("Missing error in response"));
+            err.node_id.get_or_insert_with(|| res.sender.to_string());
+            Err(err)
+        })
     }
 
-    pub(super) async fn handle_request(
-        self,
-        p: RequestPacket,
-        stream: Option<Stream>,
-    ) -> Result<()> {
-        let Some(transit) = self.transit() else {
-            return Ok(());
-        };
+    /// Starts the handler of an incoming request now, as Moleculer does, and spawns only the
+    /// wait for its answer.
+    pub(super) fn handle_request(&self, p: RequestPacket, stream: Option<Stream>) {
         let (id, sender) = (p.id.clone(), p.sender.clone());
         let meta = Meta::from_map(p.meta);
-        let result = match self.registry().local_action(&p.action, self.node_id()) {
-            Ok(ep) => {
-                let ctx = Context {
+        let answer: BoxFuture<Result<Value>> =
+            match self.registry().local_action(&p.action, self.node_id()) {
+                Ok(ep) => (ep.handler)(Context {
                     id: p.id.clone(),
                     broker: self.clone(),
                     node_id: sender.clone(),
@@ -154,10 +159,28 @@ impl ServiceBroker {
                         .map(|ms| Duration::from_secs_f64(ms / 1000.0)),
                     stream,
                     deadline: None,
-                };
-                (ep.handler)(ctx).await
+                }),
+                Err(err) => Box::pin(async move { Err(err) }),
+            };
+        let broker = self.clone();
+        tokio::spawn(async move {
+            let result = answer.await;
+            if let Err(err) = broker.respond(id, sender, meta, result).await {
+                tracing::warn!(%err, "unable to send response");
             }
-            Err(err) => Err(err),
+        });
+    }
+
+    /// Sends the `RES` of a request, or a streamed answer.
+    async fn respond(
+        self,
+        id: Arc<str>,
+        sender: Arc<str>,
+        meta: Meta,
+        result: Result<Value>,
+    ) -> Result<()> {
+        let Some(transit) = self.transit() else {
+            return Ok(());
         };
         let (success, data, error) = match result {
             Ok(data) => (true, data, None),
@@ -166,7 +189,7 @@ impl ServiceBroker {
                 (false, Value::Null, Some(err))
             }
         };
-        let packet = ResponsePacket {
+        let mut packet = ResponsePacket {
             ver: transit.ver.clone(),
             sender: self.node_id_arc(),
             id,
@@ -180,26 +203,20 @@ impl ServiceBroker {
         };
         let Some(out) = meta.take_reply().filter(|_| packet.success) else {
             return transit
-                .publish(PacketType::Response, Some(&sender), &packet)
+                .send(PacketType::Response, Some(&sender), &packet)?
                 .await;
         };
-        // Streamed answer: an opening packet, then the chunks.
-        let mut packet = packet;
+        // Streamed answer: an opening packet, then the chunks. Boxed to keep the common path small.
         (packet.stream, packet.seq) = streams::open(&mut packet.headers, &out);
-        transit
-            .publish(PacketType::Response, Some(&sender), &packet)
-            .await?;
+        let opening = transit.send(PacketType::Response, Some(&sender), &packet)?;
         let chunk = streams::response_chunk(&packet);
-        // Boxed: keeps the common request future small.
-        Box::pin(streams::pump(
-            self.clone(),
-            PacketType::Response,
-            sender,
-            out,
-            chunk,
-        ))
-        .await;
-        Ok(())
+        let pump = streams::pump(self.clone(), PacketType::Response, sender, out, chunk);
+        Box::pin(async move {
+            opening.await?;
+            pump.await;
+            Ok(())
+        })
+        .await
     }
 
     pub(super) async fn send_pong(self, ping: PingPacket) -> Result<()> {

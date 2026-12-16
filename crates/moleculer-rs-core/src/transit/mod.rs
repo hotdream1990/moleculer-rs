@@ -22,7 +22,8 @@ use serde::Serialize;
 use tokio::{sync::oneshot, task::JoinHandle};
 
 use crate::{
-    Result, Serializer, ServiceBroker, Transporter,
+    BoxFuture, Result, Serializer, ServiceBroker, Transporter,
+    fxhash::FxHashMap,
     packets::{Header, PROTOCOL_VERSION, Packet, PacketType, ResponsePacket},
     transporter::{Incoming, Subscription},
 };
@@ -49,7 +50,7 @@ pub(crate) struct Transit {
     seq: AtomicU64,
     /// TCP transporter port, 0 when unset.
     port: AtomicU16,
-    pending: Mutex<HashMap<Arc<str>, Pending>>,
+    pending: Mutex<FxHashMap<Arc<str>, Pending>>,
     req_streams: Mutex<HashMap<Arc<str>, streams::Inbound<crate::packets::RequestPacket>>>,
     res_streams: Mutex<HashMap<Arc<str>, streams::Inbound<ResponsePacket>>>,
     nodes: Mutex<HashMap<Arc<str>, nodes::Node>>,
@@ -112,8 +113,18 @@ impl Transit {
         target: Option<&str>,
         packet: &T,
     ) -> Result<()> {
+        self.send(kind, target, packet)?.await
+    }
+
+    /// Encodes now and returns the transporter send, so no packet is kept across an await.
+    fn send<T: Serialize>(
+        &self,
+        kind: PacketType,
+        target: Option<&str>,
+        packet: &T,
+    ) -> Result<BoxFuture<Result<()>>> {
         let data = self.serializer.encode(packet)?;
-        self.tx.publish(self.topic(kind, target), data).await
+        Ok(self.tx.publish(self.topic(kind, target), data))
     }
 
     /// Bumps the INFO sequence so other nodes re-read our services.
@@ -200,7 +211,7 @@ impl ServiceBroker {
         match packet {
             Packet::Request(p) => {
                 if let Some((p, stream)) = transit.request_stream(p) {
-                    spawn_logged(broker.handle_request(p, stream));
+                    broker.handle_request(p, stream);
                 }
             }
             Packet::Response(p) => transit.resolve(p),

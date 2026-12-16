@@ -1,16 +1,13 @@
 // Ported from moleculerjs/moleculer src/registry/*.js
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard, atomic::AtomicUsize},
-};
+use std::sync::{Arc, Mutex, MutexGuard, atomic::AtomicUsize};
 
 use arc_swap::ArcSwap;
 use serde_json::Value;
 
 use crate::{
     ActionDef, ActionHandler, Error, EventDef, EventHandler, FallbackHandler, Result, Strategy,
-    fault::Circuit, pattern::matches, strategy::Hint,
+    fault::Circuit, fxhash::FxHashMap, pattern::matches, strategy::Hint,
 };
 
 /// Anything a strategy can balance between.
@@ -134,7 +131,7 @@ struct EventList {
 /// Immutable lookup tables, swapped as a whole on every change.
 #[derive(Default)]
 struct Catalog {
-    actions: HashMap<Arc<str>, EndpointList<ActionEndpoint>>,
+    actions: FxHashMap<Arc<str>, EndpointList<ActionEndpoint>>,
     events: Vec<EventList>,
 }
 

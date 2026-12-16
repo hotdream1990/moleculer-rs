@@ -10,6 +10,7 @@ mod context;
 mod dispatch;
 mod error;
 mod fault;
+mod fxhash;
 mod internal;
 mod meta;
 pub mod metrics;

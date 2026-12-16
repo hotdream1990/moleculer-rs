@@ -35,13 +35,13 @@ Apple M4 Pro (14 cores), macOS 26, Node.js 22.23, Moleculer 0.15.2, rustc 1.99, 
 
 | | moleculer-js | moleculer-rs | rs vs js |
 |---|--:|--:|--:|
-| Local call (ops/s) | 4,933,837 | 5,605,683 | 1.1x |
-| Local event (ops/s) | 1,590,118 | 4,853,197 | 3.1x |
-| Remote call, 1 in flight (req/s) | 13,470 | 14,624 | 1.1x |
-| Remote call, 1 in flight, p50 / p99 (µs) | 69 / 150 | 59 / 158 | |
-| Remote call, 100 in flight (req/s) | 217,280 | 352,162 | 1.6x |
-| Remote call, 100 in flight, p50 / p99 (µs) | 418 / 1126 | 269 / 601 | |
-| Server CPU per 10k requests (ms) | 34.3 | 24.3 | 1.4x |
-| Server memory idle / under load (MB) | 62.4 / 79.9 | 7.8 / 8.8 | |
-| Startup to ready (ms) | 103.3 | 4.5 | 22.9x |
+| Local call (ops/s) | 5,206,886 | 7,213,005 | 1.4x |
+| Local event (ops/s) | 1,675,776 | 5,200,845 | 3.1x |
+| Remote call, 1 in flight (req/s) | 14,458 | 17,950 | 1.2x |
+| Remote call, 1 in flight, p50 / p99 (µs) | 67 / 116 | 54 / 96 | |
+| Remote call, 100 in flight (req/s) | 236,031 | 428,395 | 1.8x |
+| Remote call, 100 in flight, p50 / p99 (µs) | 395 / 924 | 229 / 387 | |
+| Server CPU per 10k requests (ms) | 32.3 | 18.5 | 1.7x |
+| Server memory idle / under load (MB) | 62.2 / 78.5 | 7.8 / 8.4 | |
+| Startup to ready (ms) | 95.8 | 7.2 | 13.3x |
 | Size on disk (MB) | 17.0 | 3.1 | 5.5x |

@@ -8,7 +8,7 @@ use futures_util::{FutureExt, future::Either};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    CallOptions, Context, Error, Result, ServiceBroker, Stream, fault::Change,
+    CallOptions, Context, Error, Meta, Result, ServiceBroker, Stream, fault::Change,
     registry::ActionEndpoint, strategy::Hint,
 };
 
@@ -61,7 +61,10 @@ impl ServiceBroker {
         };
         bind(&mut ctx, &ep);
         let Some(fallback) = ep.fallback.clone() else {
-            return Either::Right(self.invoke(ep, ctx, parent));
+            if self.0.options.circuit_breaker.is_some() {
+                return Either::Left(boxed(self.invoke(ep, ctx, parent)));
+            }
+            return Either::Right(start(&ep, ctx, parent));
         };
         Either::Left(boxed(async move {
             let copy = ctx.clone();
@@ -184,10 +187,7 @@ impl ServiceBroker {
                 res
             }
         };
-        if let Some(parent) = parent {
-            parent.meta.extend(meta.to_map());
-        }
-        res.map(|value| (value, meta.take_reply()))
+        finish(res, &meta, parent)
     }
 
     fn circuit_changed(&self, ep: &ActionEndpoint, change: Option<Change>) {
@@ -225,4 +225,27 @@ type Boxed<'a> = Pin<Box<dyn Future<Output = Result<(Value, Option<Stream>)>> + 
 
 fn boxed<'a>(fut: impl Future<Output = Result<(Value, Option<Stream>)>> + Send + 'a) -> Boxed<'a> {
     Box::pin(fut)
+}
+
+/// Runs the handler now, as Moleculer does, and returns a small future for its answer.
+fn start<'a>(
+    ep: &ActionEndpoint,
+    ctx: Context,
+    parent: Option<&'a Context>,
+) -> impl Future<Output = Result<(Value, Option<Stream>)>> + Send + use<'a> {
+    let meta = ctx.meta.clone();
+    let answer = (ep.handler)(ctx);
+    async move { finish(answer.await, &meta, parent) }
+}
+
+/// Merges the meta back into the parent and picks up a reply stream.
+fn finish(
+    res: Result<Value>,
+    meta: &Meta,
+    parent: Option<&Context>,
+) -> Result<(Value, Option<Stream>)> {
+    if let Some(parent) = parent {
+        parent.meta.extend(meta.to_map());
+    }
+    res.map(|value| (value, meta.take_reply()))
 }
