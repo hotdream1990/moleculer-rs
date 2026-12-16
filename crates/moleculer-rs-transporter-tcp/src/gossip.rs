@@ -190,10 +190,10 @@ impl Gossip {
             };
             let node = self.cluster.node(id);
             let info_seq = info.map(|i| uint(i.get("seq")));
-            if let (Some(info), Some(seq)) = (info.filter(|i| i.is_object()), info_seq) {
-                if node.as_ref().is_none_or(|n| n.seq < seq) {
-                    self.cluster.process_info(id, info.clone());
-                }
+            if let (Some(info), Some(seq)) = (info.filter(|i| i.is_object()), info_seq)
+                && node.as_ref().is_none_or(|n| n.seq < seq)
+            {
+                self.cluster.process_info(id, info.clone());
             }
             let known = self.cluster.node(id);
             if known.is_some_and(|n| cpu_seq > n.cpu_seq) {

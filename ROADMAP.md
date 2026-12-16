@@ -23,9 +23,9 @@ Every release stays wire-compatible with Moleculer protocol v5.
 
 ## 0.3: observability and streaming
 
-- [ ] OpenTelemetry tracing and Prometheus metrics
-- [ ] Streams
-- [ ] MQTT, AMQP and Kafka transporters
+- [x] OpenTelemetry tracing and Prometheus metrics
+- [x] Streams
+- [x] MQTT, AMQP and Kafka transporters
 
 ## Later
 

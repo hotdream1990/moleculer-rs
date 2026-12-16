@@ -5,7 +5,7 @@ Thanks for your interest in moleculer-rs.
 ## Setup
 
 - Rust stable (`rust-toolchain.toml` installs `clippy` and `rustfmt`).
-- For the interop check: Node.js 22+ and [`nats-server`](https://github.com/nats-io/nats-server).
+- For the interop check: Node.js 22+, [`nats-server`](https://github.com/nats-io/nats-server) and `redis-server`. The MQTT, AMQP and Kafka passes run when `MQTT_URL`, `AMQP_URL` and `KAFKA_URL` point to brokers (Docker images work).
 
 ## Before opening a pull request
 

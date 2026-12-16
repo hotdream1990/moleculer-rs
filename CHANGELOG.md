@@ -18,11 +18,14 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - Transit over Moleculer protocol v5: discovery, `INFO`, heartbeats, node expiry, remote calls and events, `PING`/`PONG`, graceful `DISCONNECT`.
 - `Transporter` trait and the NATS transporter (`nats` feature).
 - TCP transporter (`tcp` feature): nodes connect directly and find each other by gossip, from static `urls` or UDP multicast. No message broker needed.
-- Redis transporter (`redis` feature).
+- Redis, MQTT, AMQP and Kafka transporters (`redis`, `mqtt`, `amqp`, `kafka` features), all pure Rust.
 - JSON serializer, and MessagePack (`msgpack` feature).
 - Cachers: `MemoryCacher`, `MemoryLruCacher` and `RedisCacher` (`redis-cacher` feature), with cache keys that match Moleculer's. Actions opt in with `Action::cache` or `#[action(cache = ...)]`.
 - CPU usage, latency and shard strategies. Shard picks the same node as Moleculer for the same key. Heartbeats carry the measured CPU usage (Linux; `null` elsewhere).
+- Streams, wire-compatible with Moleculer 0.15: send one with `CallOptions::stream`, read it from `Context::stream`, answer with `Context::reply_stream` and receive it with `ServiceBroker::call_stream`. Bytes or object mode.
+- Metrics: request and event metrics named as in Moleculer, custom metrics, and a Prometheus reporter (`prometheus` feature).
+- Tracing: spans with sampling that continue across nodes, custom spans, event and console exporters, and an OpenTelemetry bridge (`otel` feature).
 - Shared `Meta`: changes made by a handler flow back to the caller, also across nodes.
 - `wait_for_services`.
 - `$node` internal service: `list`, `services`, `actions`, `events`.
-- Interop check against Moleculer 0.15 (Node.js) over NATS with both serializers, TCP and Redis: `interop/run.sh`.
+- Interop check against Moleculer 0.15 (Node.js) over NATS with both serializers, TCP, Redis, MQTT, AMQP and Kafka: `interop/run.sh`.

@@ -102,7 +102,7 @@ impl Store {
                 inner.map.remove(&oldest);
             }
         }
-        if inner.writes % SWEEP_EVERY == 0 {
+        if inner.writes.is_multiple_of(SWEEP_EVERY) {
             let now = Instant::now();
             let expired: Vec<_> = (inner.map.iter())
                 .filter(|(_, e)| e.expire.is_some_and(|x| x <= now))
