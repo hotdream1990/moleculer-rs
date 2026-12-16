@@ -28,7 +28,7 @@ Rust and Node.js services can share one cluster: they discover each other, call 
 - **Streams**, `mcall`, `ping`, internal events and the `$node` service (`list`, `services`, `actions`, `events`, `health`, `options`).
 - **Observability**: metrics with a Prometheus reporter, tracing with an OpenTelemetry bridge.
 
-```rust
+```rust,no_run
 use moleculer_rs::prelude::*;
 
 struct Math;
