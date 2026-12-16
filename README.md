@@ -55,44 +55,6 @@ async fn main() -> Result<()> {
 
 More in [examples](https://github.com/hotdream1990/moleculer-rs/tree/main/crates/moleculer-rs/examples).
 
-## Features
-
-- **Services**: actions, events (wildcards, groups), versions, settings, metadata, mixins, dependencies, lifecycle and action hooks (`before`, `after`, `error`), params validation with Moleculer's schemas.
-- **Transporters**: NATS, TCP (gossip, UDP discovery), Redis, MQTT, AMQP, Kafka and an in-process `Fake`; TLS; compression and encryption compatible with Moleculer's transmit middlewares.
-- **Serializers**: JSON and MessagePack.
-- **Balancing**: round-robin, random, CPU usage, latency and shard strategies.
-- **Fault tolerance**: timeouts, retries, circuit breaker, bulkhead, fallbacks, graceful stop.
-- **Caching**: memory, LRU and Redis cachers with Moleculer's cache keys and locks.
-- **Streams**, `mcall`, `ping`, internal events and the `$node` service (`list`, `services`, `actions`, `events`, `health`, `options`).
-- **Observability**: metrics with a Prometheus reporter, tracing with an OpenTelemetry bridge.
-
-```rust
-use moleculer_rs::prelude::*;
-
-struct Math;
-
-#[service(name = "math")]
-impl Math {
-    #[action(params = r#"{ "a": "number", "b": "number" }"#)]
-    async fn add(&self, ctx: Context) -> Result<f64> {
-        Ok(ctx.params["a"].as_f64().unwrap_or(0.0) + ctx.params["b"].as_f64().unwrap_or(0.0))
-    }
-}
-
-#[tokio::main]
-async fn main() -> Result<()> {
-    let broker = ServiceBroker::builder()
-        .transporter(moleculer_rs::nats::Nats::new("nats://127.0.0.1:4222"))
-        .service(Math)
-        .build();
-    broker.start().await?;
-    println!("{}", broker.call("math.add", json!({ "a": 1, "b": 2 })).await?);
-    broker.stop().await
-}
-```
-
-More in [examples](https://github.com/hotdream1990/moleculer-rs/tree/main/crates/moleculer-rs/examples).
-
 ## Performance
 
 Same machine, one thread each, NATS on localhost, JSON ([details and how to run](https://github.com/hotdream1990/moleculer-rs/tree/main/bench)):
