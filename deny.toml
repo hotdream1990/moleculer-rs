@@ -3,9 +3,18 @@ all-features = true
 
 [advisories]
 yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is part of rskafka's API (Kafka transporter only); no replacement yet" },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4 uses AVX-512 only on nightly; builds use stable" },
+    { id = "RUSTSEC-2026-0049", reason = "rustls-webpki 0.102 comes with rumqttc 0.25 and the opt-in mqtt-tls feature only; no CRLs are used" },
+    { id = "RUSTSEC-2026-0098", reason = "rustls-webpki 0.102, opt-in mqtt-tls only, no fixed rumqttc release yet" },
+    { id = "RUSTSEC-2026-0099", reason = "rustls-webpki 0.102, opt-in mqtt-tls only, no fixed rumqttc release yet" },
+    { id = "RUSTSEC-2026-0104", reason = "rustls-webpki 0.102, opt-in mqtt-tls only; no CRLs are parsed" },
+    { id = "RUSTSEC-2026-0382", reason = "rustls-webpki 0.102, opt-in mqtt-tls only, no fixed rumqttc release yet" },
+]
 
 [licenses]
-allow = ["MIT", "Apache-2.0", "Unicode-3.0", "BSD-3-Clause", "ISC", "Zlib"]
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "BSD-2-Clause", "BSD-3-Clause", "BSL-1.0", "ISC", "Zlib"]
 confidence-threshold = 0.9
 
 [bans]
