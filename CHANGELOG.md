@@ -30,9 +30,29 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - Shared `Meta`: changes made by a handler flow back to the caller, also across nodes.
 - `wait_for_services`.
 - `$node` internal service: `list`, `services`, `actions`, `events`.
-- Interop check against Moleculer 0.15 (Node.js) over NATS with both serializers, TCP, Redis, MQTT, AMQP and Kafka: `interop/run.sh`.
+- Interop check against Moleculer 0.15 (Node.js) over NATS with both serializers, TCP (static and UDP discovery), Redis, MQTT, AMQP and Kafka: `interop/run.sh`.
+- Action hooks: `before`, `after` and `error`, per service (`*`, names, `a|b`) and per action, run in Moleculer's order. `#[before]`, `#[after]` and `#[error]` in the macro.
+- Mixins (`Service::mixin`), service `settings` (with `$secureSettings`), `metadata` and `dependencies`, all published in `INFO`.
+- Params validation with Moleculer's validator schemas (`Action::params`, `#[action(params = ...)]`): the common fastest-validator rules and its error format.
+- Internal events: `$broker.started`, `$broker.stopped`, `$node.connected`, `$node.updated`, `$node.disconnected`, `$node.pong`, `$services.changed`, `$transporter.connected` and `$transporter.disconnected`.
+- `ServiceBroker::ping`, `ping_all`, `mcall` and `mcall_settled`; `$node.health` and `$node.options`.
+- Context tracking: `BrokerBuilder::tracking` makes `stop` wait for running requests and events.
+- Event `debounce` and `throttle`.
+- Cache lock with stale-time refresh, `get_with_ttl` and custom key generators.
+- Compression and encryption transporter wrappers (`compression`, `encryption` features), wire-compatible with Moleculer's transmit middlewares.
+- TLS for the Redis, MQTT, AMQP and Kafka transporters (`redis-tls`, `mqtt-tls`, `amqp-tls`, `kafka-tls`); NATS takes `tls://` URLs.
+- Metrics: rates, event emit counters, transit and transporter packet metrics, broker and registry gauges, process and OS metrics.
+- `Fake` transporter: brokers in one process talk without a server, for tests.
+- NestJS microservices as a third benchmark subject.
+- Releases with release-plz and crates.io Trusted Publishing.
 
 ### Changed
 
 - `ServiceBroker::call` and `call_with` pick the endpoint when called and return the request future, which keeps local calls fast.
 - Minimum Rust version is 1.91.
+- Services start as in Moleculer: each waits for its dependencies, runs `started`, then registers. `stop` unregisters services last.
+- Service `on_started` and `on_stopped` can be called more than once; hooks run in order.
+
+### Fixed
+
+- Sub-second heartbeat intervals no longer fire every millisecond or miss the timeout.

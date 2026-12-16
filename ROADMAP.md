@@ -27,6 +27,15 @@ Every release stays wire-compatible with Moleculer protocol v5.
 - [x] Streams
 - [x] MQTT, AMQP and Kafka transporters
 
+## 0.4: Moleculer feature parity
+
+- [x] Action hooks, mixins, settings, metadata, dependencies
+- [x] Params validation, `mcall`, `ping`, `$node.health` and `$node.options`
+- [x] Internal events and context tracking (graceful stop)
+- [x] Event debounce and throttle, cache lock
+- [x] Compression and encryption, TLS for transporters
+- [x] Metrics as in Moleculer, release tooling
+
 ## Later
 
 - API gateway, CLI and project templates, REPL

@@ -95,7 +95,8 @@ const machine = `${os.cpus()[0].model}, ${os.cpus().length} cores, ${os.platform
 const fmt = (n, digits = 0) => n.toLocaleString("en-US", { maximumFractionDigits: digits, minimumFractionDigits: digits });
 const rows = [
 	["Local call (ops/s)", r => r.localCall, fmt, true],
-	["Local event (ops/s)", r => r.localEmit, fmt, true],
+	// NestJS has no service bus: its in-process events are bare EventEmitter2 calls (note 1).
+	["Local event (ops/s)", r => r.localEmit, fmt, true, true],
 	["Remote call, 1 in flight (req/s)", r => r.c1.ops / r.c1.secs, fmt, true],
 	["Remote call, 1 in flight, p50 / p99 (µs)", r => `${r.c1.p50} / ${r.c1.p99}`],
 	["Remote call, 100 in flight (req/s)", r => r.c100.ops / r.c100.secs, fmt, true],
@@ -115,11 +116,14 @@ const lines = [
 ];
 const cell = (value, format) => (value == null ? "n/a" : format(value));
 const ratio = (a, b, higherIsBetter) => (a == null || b == null ? "" : `${fmt(higherIsBetter ? b / a : a / b, 1)}x`);
-for (const [name, get, format = String, higherIsBetter] of rows) {
+for (const [name, get, format = String, higherIsBetter, nestNote] of rows) {
 	const [a, n, b] = [get(js), get(nestjs), get(rs)];
-	const ratios = typeof a === "string" ? ["", ""] : [ratio(a, b, higherIsBetter), ratio(n, b, higherIsBetter)];
-	lines.push(`| ${name} | ${[a, n, b].map(v => cell(v, format)).join(" | ")} | ${ratios.join(" | ")} |`);
+	const ratios = typeof a === "string" ? ["", ""] : [ratio(a, b, higherIsBetter), nestNote ? "" : ratio(n, b, higherIsBetter)];
+	const cells = [a, n, b].map(v => cell(v, format));
+	if (nestNote) cells[1] += " ¹";
+	lines.push(`| ${name} | ${cells.join(" | ")} | ${ratios.join(" | ")} |`);
 }
+lines.push("", "¹ NestJS has no service bus; this is a bare in-process EventEmitter2 call, without contexts or routing, so it is not compared.");
 console.log(lines.join("\n"));
 
 mkdirSync(join(here, "results"), { recursive: true });
