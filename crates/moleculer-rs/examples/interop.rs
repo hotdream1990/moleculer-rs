@@ -15,6 +15,7 @@ use moleculer_rs::{
     Serializer,
     nats::Nats,
     prelude::*,
+    redis::Redis,
     tcp::{Tcp, TcpOptions},
 };
 use serde::Deserialize;
@@ -109,15 +110,15 @@ async fn main() -> Result<()> {
         .serializer(serializer)
         .request_timeout(Duration::from_secs(5))
         .service(Greeter { done: done.clone() });
-    let broker = if std::env::var("TRANSPORTER").as_deref() == Ok("TCP") {
-        builder.transporter(Tcp::new(TcpOptions {
+    let broker = match std::env::var("TRANSPORTER").as_deref() {
+        Ok("TCP") => builder.transporter(Tcp::new(TcpOptions {
             port: 6100,
             urls: vec!["127.0.0.1:6101/js-node".into()],
             udp_discovery: false,
             ..Default::default()
-        }))
-    } else {
-        builder.transporter(Nats::new(url))
+        })),
+        Ok("Redis") => builder.transporter(Redis::new(url)),
+        _ => builder.transporter(Nats::new(url)),
     }
     .build();
     broker.start().await?;

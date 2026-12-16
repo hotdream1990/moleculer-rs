@@ -1,0 +1,22 @@
+[package]
+name = "moleculer-rs-transporter-redis"
+description = "Redis transporter for moleculer-rs."
+readme = "README.md"
+keywords = ["microservices", "moleculer", "redis", "transporter"]
+categories = ["network-programming", "asynchronous"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+futures-util.workspace = true
+moleculer-rs-core.workspace = true
+redis = { workspace = true, features = ["aio", "tokio-comp"] }
+tokio.workspace = true
+
+[lints]
+workspace = true
