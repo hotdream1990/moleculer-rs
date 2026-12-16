@@ -1,0 +1,14 @@
+{
+  "name": "moleculer-rs-bench-nestjs",
+  "private": true,
+  "description": "NestJS benchmark subject, driven by bench/harness.mjs.",
+  "dependencies": {
+    "@nats-io/transport-node": "3.5.0",
+    "@nestjs/common": "12.7.2",
+    "@nestjs/core": "12.7.2",
+    "@nestjs/event-emitter": "12.0.3",
+    "@nestjs/microservices": "12.7.2",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2"
+  }
+}

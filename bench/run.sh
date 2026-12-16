@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Builds both benchmark subjects and runs bench/harness.mjs.
+# Builds the benchmark subjects and runs bench/harness.mjs.
 # Needs Rust, Node.js 22+, npm, and nats-server unless NATS_URL points to a running server.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 cargo build -q --release -p moleculer-rs-bench
 [ -d sut/moleculer-js/node_modules ] || (cd sut/moleculer-js && npm ci --no-audit --no-fund)
+[ -d sut/nestjs/node_modules ] || (cd sut/nestjs && npm ci --no-audit --no-fund)
 
 url="${NATS_URL:-}"
 if [ -z "$url" ]; then

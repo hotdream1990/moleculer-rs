@@ -15,6 +15,7 @@ const rsBinary = join(here, "..", "target", "release", "moleculer-rs-bench");
 
 const subjects = {
 	"moleculer-js": { cmd: "node", args: [join(here, "sut", "moleculer-js", "sut.js")] },
+	nestjs: { cmd: "node", args: [join(here, "sut", "nestjs", "sut.js")] },
 	"moleculer-rs": { cmd: rsBinary, args: [] }
 };
 
@@ -68,7 +69,7 @@ async function remote(sut) {
 
 function size(sut) {
 	if (sut === "moleculer-rs") return statSync(rsBinary).size / 1024 / 1024;
-	const kb = execFileSync("du", ["-sk", join(here, "sut", "moleculer-js", "node_modules")]).toString();
+	const kb = execFileSync("du", ["-sk", join(here, "sut", sut, "node_modules")]).toString();
 	return Number(kb.split(/\s/)[0]) / 1024;
 }
 
@@ -79,7 +80,7 @@ for (const sut of Object.keys(subjects)) {
 	const emit = await json(start(sut, "local-emit", secs));
 	results[sut] = {
 		startupMs: await startupMs(sut),
-		localCall: call.ops / call.secs,
+		localCall: call.ops == null ? null : call.ops / call.secs,
 		localEmit: emit.ops / emit.secs,
 		...(await remote(sut)),
 		sizeMb: size(sut)
@@ -88,6 +89,7 @@ for (const sut of Object.keys(subjects)) {
 
 const rustc = execFileSync("rustc", ["--version"]).toString().trim();
 const moleculer = JSON.parse(readFileSync(join(here, "sut", "moleculer-js", "node_modules", "moleculer", "package.json"))).version;
+const nest = JSON.parse(readFileSync(join(here, "sut", "nestjs", "node_modules", "@nestjs", "core", "package.json"))).version;
 const machine = `${os.cpus()[0].model}, ${os.cpus().length} cores, ${os.platform()} ${os.release()}`;
 
 const fmt = (n, digits = 0) => n.toLocaleString("en-US", { maximumFractionDigits: digits, minimumFractionDigits: digits });
@@ -104,25 +106,23 @@ const rows = [
 	["Size on disk (MB)", r => r.sizeMb, n => fmt(n, 1), false]
 ];
 
-const [js, rs] = [results["moleculer-js"], results["moleculer-rs"]];
+const [js, nestjs, rs] = [results["moleculer-js"], results.nestjs, results["moleculer-rs"]];
 const lines = [
-	`Machine: ${machine}. Node.js ${process.version}, Moleculer ${moleculer}; ${rustc}. ${secs} s per run, NATS, JSON serializer, one thread each.`,
+	`Machine: ${machine}. Node.js ${process.version}, Moleculer ${moleculer}, NestJS ${nest}; ${rustc}. ${secs} s per run, NATS, JSON serializer, one thread each.`,
 	"",
-	"| | moleculer-js | moleculer-rs | rs vs js |",
-	"|---|--:|--:|--:|"
+	"| | moleculer-js | NestJS | moleculer-rs | rs vs js | rs vs NestJS |",
+	"|---|--:|--:|--:|--:|--:|"
 ];
-for (const [name, get, format, higherIsBetter] of rows) {
-	const [a, b] = [get(js), get(rs)];
-	if (typeof a === "string") {
-		lines.push(`| ${name} | ${a} | ${b} | |`);
-		continue;
-	}
-	const ratio = higherIsBetter ? b / a : a / b;
-	lines.push(`| ${name} | ${format(a)} | ${format(b)} | ${fmt(ratio, 1)}x |`);
+const cell = (value, format) => (value == null ? "n/a" : format(value));
+const ratio = (a, b, higherIsBetter) => (a == null || b == null ? "" : `${fmt(higherIsBetter ? b / a : a / b, 1)}x`);
+for (const [name, get, format = String, higherIsBetter] of rows) {
+	const [a, n, b] = [get(js), get(nestjs), get(rs)];
+	const ratios = typeof a === "string" ? ["", ""] : [ratio(a, b, higherIsBetter), ratio(n, b, higherIsBetter)];
+	lines.push(`| ${name} | ${[a, n, b].map(v => cell(v, format)).join(" | ")} | ${ratios.join(" | ")} |`);
 }
 console.log(lines.join("\n"));
 
 mkdirSync(join(here, "results"), { recursive: true });
 const file = join(here, "results", `${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
-writeFileSync(file, JSON.stringify({ machine, node: process.version, moleculer, rustc, secs, results }, null, 2));
+writeFileSync(file, JSON.stringify({ machine, node: process.version, moleculer, nestjs: nest, rustc, secs, results }, null, 2));
 console.error(`saved ${file}`);
