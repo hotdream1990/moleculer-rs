@@ -1,0 +1,108 @@
+// Ported from moleculerjs/moleculer src/lock.js and the `lock` option of src/cachers/base.js
+
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use tokio::sync::oneshot;
+
+/// Default lock time to live, as in the Moleculer docs.
+pub(crate) const DEFAULT_LOCK_TTL: Duration = Duration::from_secs(15);
+
+/// Cache stampede protection of an action, the `lock` option of Moleculer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LockOptions {
+    /// The lock is skipped when `false`.
+    pub enabled: bool,
+    /// How long the lock is held at most. Default: 15 seconds.
+    pub ttl: Option<Duration>,
+    /// A cached entry with less time left than this is refreshed in the background.
+    /// Needs a cacher that knows the remaining TTL.
+    pub stale_time: Option<Duration>,
+}
+
+impl Default for LockOptions {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            ttl: None,
+            stale_time: None,
+        }
+    }
+}
+
+/// Held lock; it is released when this value is dropped.
+pub struct Unlock(Option<Box<dyn FnOnce() + Send>>);
+
+impl Unlock {
+    /// Runs `release` once, on drop.
+    pub fn new(release: impl FnOnce() + Send + 'static) -> Self {
+        Self(Some(Box::new(release)))
+    }
+
+    /// A lock that holds nothing.
+    pub fn none() -> Self {
+        Self(None)
+    }
+}
+
+impl Drop for Unlock {
+    fn drop(&mut self) {
+        if let Some(release) = self.0.take() {
+            release();
+        }
+    }
+}
+
+/// In-process lock by key. Waiters are served in order, like the JS `Lock`.
+#[derive(Default)]
+pub(crate) struct KeyLock {
+    locked: Mutex<HashMap<String, VecDeque<oneshot::Sender<()>>>>,
+}
+
+impl KeyLock {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, VecDeque<oneshot::Sender<()>>>> {
+        self.locked.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Takes the lock, waiting for its turn. `None` from `try_only` means it is held.
+    pub(crate) async fn acquire(self: &Arc<Self>, key: &str, try_only: bool) -> Option<Unlock> {
+        let wait = {
+            let mut map = self.map();
+            match map.get_mut(key) {
+                None => {
+                    map.insert(key.to_string(), VecDeque::new());
+                    None
+                }
+                Some(_) if try_only => return None,
+                Some(queue) => {
+                    let (tx, rx) = oneshot::channel();
+                    queue.push_back(tx);
+                    Some(rx)
+                }
+            }
+        };
+        if let Some(rx) = wait {
+            // the releasing side hands the lock over before it signals
+            rx.await.ok()?;
+        }
+        let (this, key) = (self.clone(), key.to_string());
+        Some(Unlock::new(move || this.release(&key)))
+    }
+
+    fn release(&self, key: &str) {
+        let mut map = self.map();
+        let Some(queue) = map.get_mut(key) else {
+            return;
+        };
+        // a waiter that gave up is skipped
+        while let Some(next) = queue.pop_front() {
+            if next.send(()).is_ok() {
+                return;
+            }
+        }
+        map.remove(key);
+    }
+}

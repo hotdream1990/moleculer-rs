@@ -38,7 +38,9 @@ mod wire;
 pub use action::{Action, ActionHandler, BoxFuture, Event, EventHandler, FallbackHandler};
 pub use broker::{BrokerOptions, ServiceBroker};
 pub use builder::BrokerBuilder;
-pub use cacher::{CacheOptions, Cacher, MemoryCacher, MemoryLruCacher};
+pub use cacher::{
+    CacheOptions, Cacher, Keygen, LockOptions, MemoryCacher, MemoryLruCacher, Unlock,
+};
 pub use context::{CallOptions, Context, EventInfo, EventOptions, EventType};
 pub use error::{Error, ErrorDetails, Result};
 pub use fake::Fake;

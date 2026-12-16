@@ -1,5 +1,7 @@
 // Ported from moleculerjs/moleculer src/cachers/base.js (defaultKeygen)
 
+use std::sync::Arc;
+
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -8,6 +10,37 @@ use super::CacheOptions;
 use crate::Context;
 
 const HASH_LEN: usize = 44;
+
+/// Custom cache key generator: gets the action name, its cache options and the call context.
+#[derive(Clone)]
+pub struct Keygen(Arc<KeygenFn>);
+
+type KeygenFn = dyn Fn(&str, &CacheOptions, &Context) -> String + Send + Sync;
+
+impl Keygen {
+    /// Wraps a key generator. Its result is used as is, without prefix or hashing.
+    pub fn new(
+        f: impl Fn(&str, &CacheOptions, &Context) -> String + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(f))
+    }
+
+    pub(crate) fn call(&self, action: &str, opts: &CacheOptions, ctx: &Context) -> String {
+        (self.0)(action, opts, ctx)
+    }
+}
+
+impl std::fmt::Debug for Keygen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Keygen")
+    }
+}
+
+impl PartialEq for Keygen {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
 
 /// Builds the cache key of a call, exactly as Moleculer does. Without `keys`, the key holds
 /// the whole params: it matches JS only if their object keys are sorted, or with the

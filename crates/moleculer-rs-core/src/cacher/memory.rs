@@ -9,7 +9,7 @@ use std::{
 
 use serde_json::Value;
 
-use super::Cacher;
+use super::{Cacher, Keygen, Unlock, lock::KeyLock};
 use crate::{BoxFuture, Result, pattern::matches};
 
 /// Expired entries are swept from the map every this many writes.
@@ -38,6 +38,7 @@ struct Store {
     ttl: Option<Duration>,
     /// Reading an entry restarts its TTL.
     refresh: bool,
+    locks: Arc<KeyLock>,
 }
 
 impl Store {
@@ -47,6 +48,7 @@ impl Store {
             max,
             ttl,
             refresh,
+            locks: Arc::default(),
         })
     }
 
@@ -55,6 +57,11 @@ impl Store {
     }
 
     fn get(&self, key: &str) -> Option<Value> {
+        self.get_with_ttl(key).map(|(value, _)| value)
+    }
+
+    /// The value and its remaining time, measured before a TTL refresh.
+    fn get_with_ttl(&self, key: &str) -> Option<(Value, Option<Duration>)> {
         let mut guard = self.lock();
         let inner = &mut *guard;
         let entry = inner.map.get_mut(key)?;
@@ -64,6 +71,7 @@ impl Store {
             inner.map.remove(key);
             return None;
         }
+        let left = entry.expire.map(|e| e - now);
         if self.refresh
             && let Some(ttl) = entry.ttl
         {
@@ -75,7 +83,7 @@ impl Store {
             entry.tick = inner.tick;
             inner.order.insert(entry.tick, key.to_string());
         }
-        Some(entry.value.clone())
+        Some((entry.value.clone(), left))
     }
 
     fn set(&self, key: &str, value: Value, ttl: Option<Duration>) {
@@ -138,6 +146,12 @@ macro_rules! memory_cacher {
                 self
             }
 
+            /// Replaces the default key generator of every action.
+            pub fn keygen(mut self, keygen: Keygen) -> Self {
+                self.keygen = Some(keygen);
+                self
+            }
+
             /// Cuts keys longer than this and ends them with a hash. See [`Cacher::max_params_length`].
             pub fn max_params_length(mut self, len: usize) -> Self {
                 self.max_params_length = Some(len);
@@ -150,8 +164,40 @@ macro_rules! memory_cacher {
                 self.max_params_length
             }
 
+            fn keygen(&self) -> Option<Keygen> {
+                self.keygen.clone()
+            }
+
             fn get(&self, key: &str) -> BoxFuture<Result<Option<Value>>> {
                 Box::pin(ready(Ok(self.store.get(key))))
+            }
+
+            fn get_with_ttl(
+                &self,
+                key: &str,
+            ) -> BoxFuture<Result<(Option<Value>, Option<Duration>)>> {
+                let got = self.store.get_with_ttl(key);
+                Box::pin(ready(Ok(match got {
+                    Some((value, ttl)) => (Some(value), ttl),
+                    None => (None, None),
+                })))
+            }
+
+            // The lock TTL is ignored, as in Moleculer's memory cacher.
+            fn lock(&self, key: &str, _ttl: Option<Duration>) -> BoxFuture<Result<Unlock>> {
+                let (locks, key) = (self.store.locks.clone(), key.to_string());
+                Box::pin(async move {
+                    let held = locks.acquire(&key, false).await;
+                    held.ok_or_else(|| crate::Error::server("Cache lock was dropped"))
+                })
+            }
+
+            fn try_lock(&self, key: &str, _ttl: Option<Duration>) -> BoxFuture<Result<Unlock>> {
+                let (locks, key) = (self.store.locks.clone(), key.to_string());
+                Box::pin(async move {
+                    let held = locks.acquire(&key, true).await;
+                    held.ok_or_else(|| crate::Error::server("Locked."))
+                })
             }
 
             fn set(&self, key: &str, value: Value, ttl: Option<Duration>) -> BoxFuture<Result<()>> {
@@ -177,6 +223,7 @@ macro_rules! memory_cacher {
 pub struct MemoryCacher {
     store: Arc<Store>,
     max_params_length: Option<usize>,
+    keygen: Option<Keygen>,
 }
 
 impl Default for MemoryCacher {
@@ -191,6 +238,7 @@ impl MemoryCacher {
         Self {
             store: Store::new(None, None, false),
             max_params_length: None,
+            keygen: None,
         }
     }
 
@@ -206,6 +254,7 @@ memory_cacher!(MemoryCacher);
 pub struct MemoryLruCacher {
     store: Arc<Store>,
     max_params_length: Option<usize>,
+    keygen: Option<Keygen>,
 }
 
 impl Default for MemoryLruCacher {
@@ -221,6 +270,7 @@ impl MemoryLruCacher {
         Self {
             store: Store::new(Some(max.max(1)), None, false),
             max_params_length: None,
+            keygen: None,
         }
     }
 

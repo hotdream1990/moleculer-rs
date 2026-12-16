@@ -6,10 +6,14 @@
 
 use std::{sync::OnceLock, time::Duration};
 
-use moleculer_rs_core::{BoxFuture, Cacher, Error, Result, Value, serde_json};
+use moleculer_rs_core::{BoxFuture, Cacher, Error, Keygen, Result, Unlock, Value, serde_json};
 use redis::{Client, aio::ConnectionManager, cmd};
 
 const SCAN_COUNT: usize = 100;
+const LOCK_TTL: Duration = Duration::from_secs(15);
+const LOCK_POLL: Duration = Duration::from_millis(50);
+/// Deletes the lock only if it still holds our token.
+const UNLOCK: &str = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 
 /// Cache in Redis. Values are stored as JSON, keys get the prefix `MOL-<namespace>-`,
 /// so Moleculer nodes with the same namespace share the cache.
@@ -20,6 +24,7 @@ pub struct RedisCacher {
     custom_prefix: Option<String>,
     ttl: Option<Duration>,
     max_params_length: Option<usize>,
+    keygen: Option<Keygen>,
 }
 
 impl RedisCacher {
@@ -33,6 +38,7 @@ impl RedisCacher {
             custom_prefix: None,
             ttl: None,
             max_params_length: None,
+            keygen: None,
         })
     }
 
@@ -54,6 +60,45 @@ impl RedisCacher {
         self
     }
 
+    /// Replaces the default key generator of every action.
+    pub fn keygen(mut self, keygen: Keygen) -> Self {
+        self.keygen = Some(keygen);
+        self
+    }
+
+    /// One `SET NX PX` attempt; the unlock handle is `None` if the lock is held.
+    async fn acquire(&self, key: &str, ttl: Option<Duration>) -> Result<Option<Unlock>> {
+        let key = format!("{}{key}-lock", self.prefix_str());
+        let token = format!("{:x}", fastrand::u128(..));
+        let ttl = ttl.unwrap_or(LOCK_TTL).as_millis().max(1) as u64;
+        let mut conn = self.conn.clone();
+        let set: Option<String> = cmd("SET")
+            .arg(&key)
+            .arg(&token)
+            .arg("NX")
+            .arg("PX")
+            .arg(ttl)
+            .query_async(&mut conn)
+            .await
+            .map_err(fail)?;
+        Ok(set.map(|_| {
+            Unlock::new(move || {
+                // best effort: the lock expires by itself anyway
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        let _ = cmd("EVAL")
+                            .arg(UNLOCK)
+                            .arg(1)
+                            .arg(key)
+                            .arg(token)
+                            .query_async::<i64>(&mut conn)
+                            .await;
+                    });
+                }
+            })
+        }))
+    }
+
     fn prefix_str(&self) -> String {
         self.prefix.get().cloned().unwrap_or_else(|| "MOL-".into())
     }
@@ -71,6 +116,51 @@ impl Cacher for RedisCacher {
 
     fn max_params_length(&self) -> Option<usize> {
         self.max_params_length
+    }
+
+    fn keygen(&self) -> Option<Keygen> {
+        self.keygen.clone()
+    }
+
+    fn get_with_ttl(&self, key: &str) -> BoxFuture<Result<(Option<Value>, Option<Duration>)>> {
+        let (mut conn, key) = (self.conn.clone(), self.prefix_str() + key);
+        Box::pin(async move {
+            let (data, ttl): (Option<Vec<u8>>, i64) = redis::pipe()
+                .cmd("GET")
+                .arg(&key)
+                .cmd("TTL")
+                .arg(&key)
+                .query_async(&mut conn)
+                .await
+                .map_err(fail)?;
+            // TTL is -1 without expiry and -2 for a missing key
+            let ttl = u64::try_from(ttl).ok().map(Duration::from_secs);
+            Ok((data.and_then(|d| serde_json::from_slice(&d).ok()), ttl))
+        })
+    }
+
+    /// Polls `SET NX PX` until it wins or `ttl` has passed. Moleculer needs redlock for this.
+    fn lock(&self, key: &str, ttl: Option<Duration>) -> BoxFuture<Result<Unlock>> {
+        let (this, key) = (self.clone(), key.to_string());
+        Box::pin(async move {
+            let deadline = tokio::time::Instant::now() + ttl.unwrap_or(LOCK_TTL);
+            loop {
+                if let Some(unlock) = this.acquire(&key, ttl).await? {
+                    return Ok(unlock);
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(Error::server("Cache lock timed out"));
+                }
+                tokio::time::sleep(LOCK_POLL).await;
+            }
+        })
+    }
+
+    fn try_lock(&self, key: &str, ttl: Option<Duration>) -> BoxFuture<Result<Unlock>> {
+        let (this, key) = (self.clone(), key.to_string());
+        Box::pin(async move {
+            (this.acquire(&key, ttl).await?).ok_or_else(|| Error::server("Locked."))
+        })
     }
 
     fn get(&self, key: &str) -> BoxFuture<Result<Option<Value>>> {

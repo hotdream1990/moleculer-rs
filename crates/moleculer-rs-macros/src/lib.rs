@@ -180,7 +180,8 @@ fn cache_call(spec: CacheSpec) -> Tokens {
     let ttl = spec
         .ttl
         .map(|s| quote!(.ttl(::std::time::Duration::from_secs(#s))));
-    quote!(.cache(::moleculer_rs::CacheOptions::new() #keys #ttl))
+    let lock = spec.lock.then(|| quote!(.lock()));
+    quote!(.cache(::moleculer_rs::CacheOptions::new() #keys #ttl #lock))
 }
 
 /// `.fallback(...)` calling `async fn(&self, ctx, err)`.

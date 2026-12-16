@@ -1,6 +1,7 @@
 // Ported from moleculerjs/moleculer src/cachers/base.js
 
 mod keygen;
+mod lock;
 mod memory;
 mod middleware;
 
@@ -10,6 +11,8 @@ use serde_json::{Value, json};
 
 use crate::{BoxFuture, Result};
 
+pub use keygen::Keygen;
+pub use lock::{LockOptions, Unlock};
 pub use memory::{MemoryCacher, MemoryLruCacher};
 pub(crate) use middleware::CacherMiddleware;
 
@@ -29,6 +32,28 @@ pub trait Cacher: Send + Sync + 'static {
     /// Stores a value. `ttl` overrides the default TTL of the cacher.
     fn set(&self, key: &str, value: Value, ttl: Option<Duration>) -> BoxFuture<Result<()>>;
 
+    /// Returns the cached value and the time it has left. `None` TTL means unknown or no expiry.
+    /// Needed for `lock.stale_time`.
+    fn get_with_ttl(&self, key: &str) -> BoxFuture<Result<(Option<Value>, Option<Duration>)>> {
+        let got = self.get(key);
+        Box::pin(async move { Ok((got.await?, None)) })
+    }
+
+    /// Takes the lock of a key, waiting for its turn. Default: no locking.
+    fn lock(&self, _key: &str, _ttl: Option<Duration>) -> BoxFuture<Result<Unlock>> {
+        Box::pin(std::future::ready(Ok(Unlock::none())))
+    }
+
+    /// Takes the lock of a key only if nobody holds it, else fails. Default: no locking.
+    fn try_lock(&self, _key: &str, _ttl: Option<Duration>) -> BoxFuture<Result<Unlock>> {
+        Box::pin(std::future::ready(Ok(Unlock::none())))
+    }
+
+    /// Replaces the default key generator of every action of this cacher.
+    fn keygen(&self) -> Option<Keygen> {
+        None
+    }
+
     /// Removes keys.
     fn del(&self, keys: &[&str]) -> BoxFuture<Result<()>>;
 
@@ -46,6 +71,10 @@ pub struct CacheOptions {
     pub keys: Option<Vec<String>>,
     /// Time to live. `None` uses the cacher default.
     pub ttl: Option<Duration>,
+    /// Stampede protection. `None` means off.
+    pub lock: Option<LockOptions>,
+    /// Replaces the key generator of the cacher for this action.
+    pub keygen: Option<Keygen>,
 }
 
 impl Default for CacheOptions {
@@ -54,6 +83,8 @@ impl Default for CacheOptions {
             enabled: true,
             keys: None,
             ttl: None,
+            lock: None,
+            keygen: None,
         }
     }
 }
@@ -80,7 +111,25 @@ impl CacheOptions {
         self
     }
 
-    /// Reads the `cache` field of an action in `INFO`: `true` or `{ keys, ttl, enabled }`.
+    /// Turns on stampede protection with default settings.
+    pub fn lock(mut self) -> Self {
+        self.lock = Some(LockOptions::default());
+        self
+    }
+
+    /// Turns on stampede protection with these settings.
+    pub fn lock_with(mut self, lock: LockOptions) -> Self {
+        self.lock = Some(lock);
+        self
+    }
+
+    /// Uses this key generator instead of the default one.
+    pub fn keygen(mut self, keygen: Keygen) -> Self {
+        self.keygen = Some(keygen);
+        self
+    }
+
+    /// Reads the `cache` field of an action in `INFO`: `true` or `{ keys, ttl, enabled, lock }`.
     pub(crate) fn from_info(value: Option<&Value>) -> Option<Self> {
         match value? {
             Value::Bool(true) => Some(Self::default()),
@@ -91,13 +140,25 @@ impl CacheOptions {
                         .map(String::from)
                         .collect()
                 });
-                let ttl = obj
-                    .get("ttl")
-                    .and_then(Value::as_f64)
-                    .filter(|t| *t > 0.0)
-                    .map(Duration::from_secs_f64);
+                let ttl = secs(obj.get("ttl"));
                 let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-                Some(Self { enabled, keys, ttl })
+                // `lock: true` or an object, which is on unless `enabled: false`
+                let lock = match obj.get("lock") {
+                    Some(Value::Bool(true)) => Some(LockOptions::default()),
+                    Some(Value::Object(l)) => Some(LockOptions {
+                        enabled: l.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                        ttl: secs(l.get("ttl")),
+                        stale_time: secs(l.get("staleTime")),
+                    }),
+                    _ => None,
+                };
+                Some(Self {
+                    enabled,
+                    keys,
+                    ttl,
+                    lock,
+                    keygen: None,
+                })
             }
             _ => None,
         }
@@ -105,7 +166,7 @@ impl CacheOptions {
 
     /// The `cache` field of an action in `INFO`.
     pub(crate) fn to_info(&self) -> Value {
-        if self.keys.is_none() && self.ttl.is_none() && self.enabled {
+        if self.keys.is_none() && self.ttl.is_none() && self.lock.is_none() && self.enabled {
             return Value::Bool(true);
         }
         let mut obj = json!({ "enabled": self.enabled });
@@ -113,12 +174,33 @@ impl CacheOptions {
             obj["keys"] = json!(keys);
         }
         if let Some(ttl) = self.ttl {
-            obj["ttl"] = if ttl.subsec_nanos() == 0 {
-                json!(ttl.as_secs())
-            } else {
-                json!(ttl.as_secs_f64())
-            };
+            obj["ttl"] = to_secs(ttl);
+        }
+        if let Some(lock) = &self.lock {
+            let mut l = json!({ "enabled": lock.enabled });
+            if let Some(ttl) = lock.ttl {
+                l["ttl"] = to_secs(ttl);
+            }
+            if let Some(stale) = lock.stale_time {
+                l["staleTime"] = to_secs(stale);
+            }
+            obj["lock"] = l;
         }
         obj
+    }
+}
+
+fn secs(value: Option<&Value>) -> Option<Duration> {
+    value
+        .and_then(Value::as_f64)
+        .filter(|t| *t > 0.0)
+        .map(Duration::from_secs_f64)
+}
+
+fn to_secs(d: Duration) -> Value {
+    if d.subsec_nanos() == 0 {
+        json!(d.as_secs())
+    } else {
+        json!(d.as_secs_f64())
     }
 }

@@ -46,6 +46,7 @@ fn str_list(meta: &syn::meta::ParseNestedMeta) -> syn::Result<Vec<LitStr>> {
 pub struct CacheSpec {
     pub keys: Option<Vec<LitStr>>,
     pub ttl: Option<LitInt>,
+    pub lock: bool,
 }
 
 pub enum Kind {
@@ -144,8 +145,10 @@ fn cache_spec(meta: &syn::meta::ParseNestedMeta) -> syn::Result<Option<CacheSpec
             spec.keys = Some(keys.into_iter().collect());
         } else if inner.path.is_ident("ttl") {
             spec.ttl = Some(inner.value()?.parse()?);
+        } else if inner.path.is_ident("lock") {
+            spec.lock = inner.value()?.parse::<LitBool>()?.value;
         } else {
-            return Err(inner.error("expected `keys` or `ttl` (seconds)"));
+            return Err(inner.error("expected `keys`, `ttl` (seconds) or `lock`"));
         }
         Ok(())
     })?;

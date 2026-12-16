@@ -16,6 +16,8 @@ homepage.workspace = true
 moleculer-rs-core.workspace = true
 redis = { workspace = true, features = ["tokio-comp", "connection-manager"] }
 serde_json.workspace = true
+fastrand.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true
