@@ -16,6 +16,9 @@ homepage.workspace = true
 default = ["macros", "nats"]
 macros = ["dep:moleculer-rs-macros"]
 nats = ["dep:moleculer-rs-transporter-nats"]
+mqtt = ["dep:moleculer-rs-transporter-mqtt"]
+amqp = ["dep:moleculer-rs-transporter-amqp"]
+kafka = ["dep:moleculer-rs-transporter-kafka"]
 redis = ["dep:moleculer-rs-transporter-redis"]
 tcp = ["dep:moleculer-rs-transporter-tcp"]
 redis-cacher = ["dep:moleculer-rs-cacher-redis"]
@@ -30,6 +33,9 @@ moleculer-rs-cacher-redis = { workspace = true, optional = true }
 moleculer-rs-metrics-prometheus = { workspace = true, optional = true }
 moleculer-rs-otel = { workspace = true, optional = true }
 moleculer-rs-transporter-nats = { workspace = true, optional = true }
+moleculer-rs-transporter-mqtt = { workspace = true, optional = true }
+moleculer-rs-transporter-amqp = { workspace = true, optional = true }
+moleculer-rs-transporter-kafka = { workspace = true, optional = true }
 moleculer-rs-transporter-redis = { workspace = true, optional = true }
 moleculer-rs-transporter-tcp = { workspace = true, optional = true }
 
@@ -60,7 +66,7 @@ required-features = ["macros"]
 
 [[example]]
 name = "interop"
-required-features = ["nats", "redis", "tcp", "macros", "msgpack"]
+required-features = ["nats", "redis", "tcp", "mqtt", "amqp", "kafka", "macros", "msgpack"]
 
 [package.metadata.docs.rs]
 all-features = true

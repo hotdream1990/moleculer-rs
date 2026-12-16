@@ -13,6 +13,9 @@ use std::{
 
 use moleculer_rs::{
     Chunk, Serializer, Stream,
+    amqp::Amqp,
+    kafka::Kafka,
+    mqtt::Mqtt,
     nats::Nats,
     prelude::*,
     redis::Redis,
@@ -138,6 +141,9 @@ async fn main() -> Result<()> {
             ..Default::default()
         })),
         Ok("Redis") => builder.transporter(Redis::new(url)),
+        Ok("MQTT") => builder.transporter(Mqtt::new(url)),
+        Ok("AMQP") => builder.transporter(Amqp::new(url)),
+        Ok("Kafka") => builder.transporter(Kafka::new(url)),
         _ => builder.transporter(Nats::new(url)),
     }
     .build();

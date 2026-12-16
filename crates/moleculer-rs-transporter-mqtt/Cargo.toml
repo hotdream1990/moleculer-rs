@@ -1,0 +1,23 @@
+[package]
+name = "moleculer-rs-transporter-mqtt"
+description = "MQTT transporter for moleculer-rs."
+readme = "README.md"
+keywords = ["microservices", "moleculer", "mqtt", "transporter"]
+categories = ["network-programming", "asynchronous"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+moleculer-rs-core.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+rumqttc.workspace = true
+fastrand.workspace = true
+
+[lints]
+workspace = true

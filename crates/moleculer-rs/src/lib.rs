@@ -9,6 +9,18 @@ pub use moleculer_rs_macros::service;
 #[cfg(feature = "nats")]
 pub use moleculer_rs_transporter_nats as nats;
 
+/// MQTT transporter.
+#[cfg(feature = "mqtt")]
+pub use moleculer_rs_transporter_mqtt as mqtt;
+
+/// AMQP 0-9-1 (RabbitMQ) transporter.
+#[cfg(feature = "amqp")]
+pub use moleculer_rs_transporter_amqp as amqp;
+
+/// Kafka transporter.
+#[cfg(feature = "kafka")]
+pub use moleculer_rs_transporter_kafka as kafka;
+
 /// Redis transporter.
 #[cfg(feature = "redis")]
 pub use moleculer_rs_transporter_redis as redis;

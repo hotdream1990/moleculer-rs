@@ -17,6 +17,9 @@ moleculer-rs-macros = { path = "crates/moleculer-rs-macros", version = "0.1.0" }
 moleculer-rs-cacher-redis = { path = "crates/moleculer-rs-cacher-redis", version = "0.1.0" }
 moleculer-rs-metrics-prometheus = { path = "crates/moleculer-rs-metrics-prometheus", version = "0.1.0" }
 moleculer-rs-otel = { path = "crates/moleculer-rs-otel", version = "0.1.0" }
+moleculer-rs-transporter-amqp = { path = "crates/moleculer-rs-transporter-amqp", version = "0.1.0" }
+moleculer-rs-transporter-kafka = { path = "crates/moleculer-rs-transporter-kafka", version = "0.1.0" }
+moleculer-rs-transporter-mqtt = { path = "crates/moleculer-rs-transporter-mqtt", version = "0.1.0" }
 moleculer-rs-transporter-nats = { path = "crates/moleculer-rs-transporter-nats", version = "0.1.0" }
 moleculer-rs-transporter-redis = { path = "crates/moleculer-rs-transporter-redis", version = "0.1.0" }
 moleculer-rs-transporter-tcp = { path = "crates/moleculer-rs-transporter-tcp", version = "0.1.0" }
@@ -24,14 +27,18 @@ moleculer-rs-transporter-tcp = { path = "crates/moleculer-rs-transporter-tcp", v
 arc-swap = "1.9"
 async-nats = "0.53"
 base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 fastrand = "2.5"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 gethostname = "1.1"
+lapin = { version = "4.13", default-features = false, features = ["tokio"] }
 md5 = "0.8"
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
 proc-macro2 = "1.0"
 quote = "1.0"
 redis = { version = "1.2", default-features = false }
+rskafka = { version = "0.6", default-features = false, features = ["compression-gzip"] }
+rumqttc = { version = "0.25", default-features = false, features = ["url"] }
 rmp-serde = "1.3"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }

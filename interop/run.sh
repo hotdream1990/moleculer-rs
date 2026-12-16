@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Runs a Rust node and a Moleculer (Node.js) node over NATS (once per serializer), TCP and Redis;
 # fails if they disagree. Needs Node.js 22+, npm, and nats-server / redis-server unless
-# NATS_URL / REDIS_URL point to running servers.
+# NATS_URL / REDIS_URL point to running servers. MQTT, AMQP and Kafka passes run only when
+# MQTT_URL (mqtt://host:1883), AMQP_URL (amqp://host:5672) and KAFKA_URL (kafka://host:9092) are set.
 set -uo pipefail
 cd "$(dirname "$0")"
 
 [ -d node_modules ] || npm install --no-audit --no-fund
-features=(--example interop --features msgpack,tcp,redis)
+features=(--example interop --features msgpack,tcp,redis,mqtt,amqp,kafka)
 cargo build -q "${features[@]}" || exit 1
 
 servers=()
@@ -43,4 +44,14 @@ for serializer in ${SERIALIZERS:-JSON MsgPack}; do
 done
 run JSON TCP "$nats_url"
 run JSON Redis "$redis_url"
+optional() { # transporter url-variable-name url
+	if [ -n "$3" ]; then
+		run JSON "$1" "$3"
+	else
+		echo "== skipping $1: $2 is not set"
+	fi
+}
+optional MQTT MQTT_URL "${MQTT_URL:-}"
+optional AMQP AMQP_URL "${AMQP_URL:-}"
+optional Kafka KAFKA_URL "${KAFKA_URL:-}"
 exit $failed
