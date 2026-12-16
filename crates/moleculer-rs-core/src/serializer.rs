@@ -4,6 +4,8 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{Error, Result};
 
+const PACKET_CAPACITY: usize = 512;
+
 /// Wire format of packets. Every node of a cluster must use the same one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Serializer {
@@ -18,7 +20,12 @@ pub enum Serializer {
 impl Serializer {
     pub(crate) fn encode<T: Serialize>(self, value: &T) -> Result<Vec<u8>> {
         match self {
-            Self::Json => Ok(serde_json::to_vec(value)?),
+            // Sized for a typical packet, so it is not grown while writing.
+            Self::Json => {
+                let mut out = Vec::with_capacity(PACKET_CAPACITY);
+                serde_json::to_writer(&mut out, value)?;
+                Ok(out)
+            }
             // Named: structs become maps, as msgpack5 expects.
             #[cfg(feature = "msgpack")]
             Self::MsgPack => rmp_serde::to_vec_named(value)

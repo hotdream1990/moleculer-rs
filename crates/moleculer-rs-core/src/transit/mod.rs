@@ -100,11 +100,18 @@ impl Transit {
         }
     }
 
+    /// `MOL.REQ.node-1`; built by hand, as this runs for every packet.
     fn topic(&self, kind: PacketType, node_id: Option<&str>) -> String {
-        match node_id {
-            Some(node) => format!("{}.{}.{node}", self.prefix, kind.as_str()),
-            None => format!("{}.{}", self.prefix, kind.as_str()),
+        let (cmd, node) = (kind.as_str(), node_id.unwrap_or_default());
+        let mut topic = String::with_capacity(self.prefix.len() + cmd.len() + node.len() + 2);
+        topic.push_str(&self.prefix);
+        topic.push('.');
+        topic.push_str(cmd);
+        if let Some(node) = node_id {
+            topic.push('.');
+            topic.push_str(node);
         }
+        topic
     }
 
     fn header(&self, broker: &ServiceBroker) -> Header {
