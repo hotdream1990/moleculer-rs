@@ -29,6 +29,10 @@ pub use moleculer_rs_transporter_redis as redis;
 #[cfg(feature = "tcp")]
 pub use moleculer_rs_transporter_tcp as tcp;
 
+/// Compression and encryption transporter wrappers.
+#[cfg(any(feature = "compression", feature = "encryption"))]
+pub use moleculer_rs_transmit as transmit;
+
 /// OpenTelemetry exporter for Moleculer spans.
 #[cfg(feature = "otel")]
 pub use moleculer_rs_otel as otel;

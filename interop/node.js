@@ -1,6 +1,6 @@
 // Moleculer (Node.js) side of the interop check. Driven by run.sh.
 
-const { ServiceBroker, Errors } = require("moleculer");
+const { ServiceBroker, Errors, Middlewares } = require("moleculer");
 const { PassThrough, Readable } = require("stream");
 
 const url = process.argv[2] || "nats://127.0.0.1:4222";
@@ -11,6 +11,12 @@ const broker = new ServiceBroker({
 		? { type: "TCP", options: { udpDiscovery: false, port: 6101, urls: ["127.0.0.1:6100/rust-node"] } }
 		: url,
 	serializer: process.env.SERIALIZER || "JSON",
+	middlewares: process.env.TRANSMIT
+		? [
+				Middlewares.Transmit.Compression({ method: "deflate", threshold: 0 }),
+				Middlewares.Transmit.Encryption("0123456789abcdef0123456789abcdef", "aes-256-cbc", "fedcba9876543210")
+		  ]
+		: [],
 	logLevel: "warn",
 	requestTimeout: 5000
 });

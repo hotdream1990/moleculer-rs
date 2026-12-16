@@ -20,6 +20,7 @@ use moleculer_rs::{
     prelude::*,
     redis::Redis,
     tcp::{Tcp, TcpOptions},
+    transmit::{Compression, CompressionMethod, Encryption},
 };
 use serde::Deserialize;
 use tokio::sync::Notify;
@@ -144,6 +145,13 @@ async fn main() -> Result<()> {
         Ok("MQTT") => builder.transporter(Mqtt::new(url)),
         Ok("AMQP") => builder.transporter(Amqp::new(url)),
         Ok("Kafka") => builder.transporter(Kafka::new(url)),
+        _ if std::env::var_os("TRANSMIT").is_some() => {
+            let packed = Compression::new(Nats::new(url), CompressionMethod::Deflate, Some(0));
+            builder.transporter(
+                Encryption::new(packed, "0123456789abcdef0123456789abcdef", "fedcba9876543210")
+                    .expect("valid key and iv"),
+            )
+        }
         _ => builder.transporter(Nats::new(url)),
     }
     .build();

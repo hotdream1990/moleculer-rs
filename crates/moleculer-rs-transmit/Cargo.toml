@@ -1,0 +1,28 @@
+[package]
+name = "moleculer-rs-transmit"
+description = "Compression and encryption transporter wrappers for moleculer-rs."
+readme = "README.md"
+keywords = ["microservices", "moleculer", "compression", "encryption"]
+categories = ["network-programming", "asynchronous"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[features]
+default = ["compression", "encryption"]
+compression = ["dep:flate2"]
+encryption = ["dep:aes", "dep:cbc"]
+
+[dependencies]
+aes = { workspace = true, optional = true }
+cbc = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
+moleculer-rs-core.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

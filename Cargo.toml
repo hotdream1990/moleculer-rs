@@ -17,6 +17,7 @@ moleculer-rs-macros = { path = "crates/moleculer-rs-macros", version = "0.1.0" }
 moleculer-rs-cacher-redis = { path = "crates/moleculer-rs-cacher-redis", version = "0.1.0" }
 moleculer-rs-metrics-prometheus = { path = "crates/moleculer-rs-metrics-prometheus", version = "0.1.0" }
 moleculer-rs-otel = { path = "crates/moleculer-rs-otel", version = "0.1.0" }
+moleculer-rs-transmit = { path = "crates/moleculer-rs-transmit", version = "0.1.0" }
 moleculer-rs-transporter-amqp = { path = "crates/moleculer-rs-transporter-amqp", version = "0.1.0" }
 moleculer-rs-transporter-kafka = { path = "crates/moleculer-rs-transporter-kafka", version = "0.1.0" }
 moleculer-rs-transporter-mqtt = { path = "crates/moleculer-rs-transporter-mqtt", version = "0.1.0" }
@@ -24,11 +25,14 @@ moleculer-rs-transporter-nats = { path = "crates/moleculer-rs-transporter-nats",
 moleculer-rs-transporter-redis = { path = "crates/moleculer-rs-transporter-redis", version = "0.1.0" }
 moleculer-rs-transporter-tcp = { path = "crates/moleculer-rs-transporter-tcp", version = "0.1.0" }
 
+aes = "0.8"
 arc-swap = "1.9"
 async-nats = "0.53"
 base64 = "0.22"
+cbc = { version = "0.1", features = ["alloc"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 fastrand = "2.5"
+flate2 = "1.1"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 gethostname = "1.1"
 lapin = { version = "4.13", default-features = false, features = ["tokio"] }
