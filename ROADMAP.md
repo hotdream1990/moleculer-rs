@@ -8,7 +8,7 @@ Every release stays wire-compatible with Moleculer protocol v5.
 - [x] Middleware
 - [x] Transit: discovery, heartbeat, request/response, events, ping
 - [x] NATS transporter, JSON serializer
-- [ ] MessagePack serializer
+- [x] MessagePack serializer
 - [x] Round-robin and random balancing, timeout
 - [x] `$node` internal service
 - [x] Interop tests against Moleculer 0.15 (Node.js)

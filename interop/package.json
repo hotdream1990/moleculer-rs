@@ -4,6 +4,7 @@
   "description": "Moleculer (Node.js) nodes used to check wire compatibility with moleculer-rs.",
   "dependencies": {
     "moleculer": "0.15.2",
+    "msgpack5": "^6.1.0",
     "nats": "^2.29.3"
   }
 }

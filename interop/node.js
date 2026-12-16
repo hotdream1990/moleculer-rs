@@ -6,6 +6,7 @@ const url = process.argv[2] || "nats://127.0.0.1:4222";
 const broker = new ServiceBroker({
 	nodeID: "js-node",
 	transporter: url,
+	serializer: process.env.SERIALIZER || "JSON",
 	logLevel: "warn",
 	requestTimeout: 5000
 });

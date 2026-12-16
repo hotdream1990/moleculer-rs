@@ -1,4 +1,4 @@
-// Ported from moleculerjs/moleculer src/serializers/json.js
+// Ported from moleculerjs/moleculer src/serializers/json.js and msgpack.js
 
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -10,19 +10,28 @@ pub enum Serializer {
     /// JSON, the Moleculer default.
     #[default]
     Json,
+    /// MessagePack, `serializer: "MsgPack"` in Moleculer.
+    #[cfg(feature = "msgpack")]
+    MsgPack,
 }
 
 impl Serializer {
     pub(crate) fn encode<T: Serialize>(self, value: &T) -> Result<Vec<u8>> {
         match self {
             Self::Json => Ok(serde_json::to_vec(value)?),
+            // Named: structs become maps, as msgpack5 expects.
+            #[cfg(feature = "msgpack")]
+            Self::MsgPack => rmp_serde::to_vec_named(value)
+                .map_err(|err| Error::new(err.to_string(), 500, "INVALID_PACKET_DATA")),
         }
     }
 
     pub(crate) fn decode<T: DeserializeOwned>(self, data: &[u8]) -> Result<T> {
-        match self {
-            Self::Json => serde_json::from_slice(data)
-                .map_err(|err| Error::new(err.to_string(), 500, "INVALID_PACKET_DATA")),
-        }
+        let res = match self {
+            Self::Json => serde_json::from_slice(data).map_err(|err| err.to_string()),
+            #[cfg(feature = "msgpack")]
+            Self::MsgPack => rmp_serde::from_slice(data).map_err(|err| err.to_string()),
+        };
+        res.map_err(|msg| Error::new(msg, 500, "INVALID_PACKET_DATA"))
     }
 }

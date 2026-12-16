@@ -16,6 +16,7 @@ homepage.workspace = true
 default = ["macros", "nats"]
 macros = ["dep:moleculer-rs-macros"]
 nats = ["dep:moleculer-rs-transporter-nats"]
+msgpack = ["moleculer-rs-core/msgpack"]
 
 [dependencies]
 moleculer-rs-core.workspace = true
@@ -33,7 +34,7 @@ required-features = ["macros"]
 
 [[example]]
 name = "interop"
-required-features = ["nats", "macros"]
+required-features = ["nats", "macros", "msgpack"]
 
 [package.metadata.docs.rs]
 all-features = true

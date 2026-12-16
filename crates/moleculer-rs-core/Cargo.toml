@@ -12,11 +12,15 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
+[features]
+msgpack = ["dep:rmp-serde"]
+
 [dependencies]
 arc-swap.workspace = true
 fastrand.workspace = true
 futures-util.workspace = true
 gethostname.workspace = true
+rmp-serde = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use moleculer_rs::{nats::Nats, prelude::*};
+use moleculer_rs::{Serializer, nats::Nats, prelude::*};
 use serde::Deserialize;
 use tokio::sync::Notify;
 
@@ -94,10 +94,15 @@ async fn main() -> Result<()> {
     let url = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "nats://127.0.0.1:4222".into());
+    let serializer = match std::env::var("SERIALIZER").as_deref() {
+        Ok("MsgPack") => Serializer::MsgPack,
+        _ => Serializer::Json,
+    };
     let done = Arc::new(Notify::new());
     let broker = ServiceBroker::builder()
         .node_id("rust-node")
         .transporter(Nats::new(url))
+        .serializer(serializer)
         .request_timeout(Duration::from_secs(5))
         .service(Greeter { done: done.clone() })
         .build();

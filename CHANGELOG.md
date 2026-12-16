@@ -16,8 +16,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - `#[service]` macro with `#[action]`, `#[event]`, `#[started]` and `#[stopped]`.
 - Transit over Moleculer protocol v5: discovery, `INFO`, heartbeats, node expiry, remote calls and events, `PING`/`PONG`, graceful `DISCONNECT`.
 - `Transporter` trait and the NATS transporter (`nats` feature).
-- JSON serializer.
+- JSON serializer, and MessagePack (`msgpack` feature).
 - Shared `Meta`: changes made by a handler flow back to the caller, also across nodes.
 - `wait_for_services`.
 - `$node` internal service: `list`, `services`, `actions`, `events`.
-- Interop check against Moleculer 0.15 (Node.js) over NATS: `interop/run.sh`.
+- Interop check against Moleculer 0.15 (Node.js) over NATS, with both serializers: `interop/run.sh`.
