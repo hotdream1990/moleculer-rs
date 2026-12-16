@@ -1,0 +1,179 @@
+// Ported from moleculerjs/moleculer src/context.js
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
+
+use crate::{Error, Result, ServiceBroker};
+
+/// How an event was sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventType {
+    /// Balanced: one handler per group.
+    Emit,
+    /// Every handler on every node.
+    Broadcast,
+    /// Every handler on this node.
+    BroadcastLocal,
+}
+
+/// Event details carried by an event context.
+#[derive(Debug, Clone)]
+pub struct EventInfo {
+    /// Emitted event name.
+    pub name: Arc<str>,
+    /// How it was sent.
+    pub kind: EventType,
+    /// Target groups; empty means all.
+    pub groups: Vec<String>,
+}
+
+/// Options of [`ServiceBroker::call_with`].
+#[derive(Debug, Clone, Default)]
+pub struct CallOptions {
+    /// Request timeout. Overrides the action and broker timeouts.
+    pub timeout: Option<Duration>,
+    /// Call this node instead of balancing.
+    pub node_id: Option<String>,
+    /// Meta merged over the parent meta.
+    pub meta: Option<Map<String, Value>>,
+}
+
+/// Options of [`ServiceBroker::emit_with`] and [`ServiceBroker::broadcast_with`].
+#[derive(Debug, Clone, Default)]
+pub struct EventOptions {
+    /// Target groups; empty means all.
+    pub groups: Vec<String>,
+    /// Meta merged over the parent meta.
+    pub meta: Option<Map<String, Value>>,
+}
+
+/// State of one action call or event delivery.
+#[derive(Clone)]
+pub struct Context {
+    /// Context ID.
+    pub id: Arc<str>,
+    /// Broker that created the context.
+    pub broker: ServiceBroker,
+    /// Target node for calls, sender node for events.
+    pub node_id: Arc<str>,
+    /// Called action name.
+    pub action: Option<Arc<str>>,
+    /// Event details.
+    pub event: Option<EventInfo>,
+    /// Full name of the handling service.
+    pub service: Option<Arc<str>>,
+    /// Action params or event payload.
+    pub params: Value,
+    /// Meta, passed down to nested calls.
+    pub meta: Map<String, Value>,
+    /// Depth in the call chain, starting at 1.
+    pub level: u32,
+    /// ID shared by the whole call chain.
+    pub request_id: Arc<str>,
+    /// ID of the parent context.
+    pub parent_id: Option<Arc<str>>,
+    /// Full name of the calling service.
+    pub caller: Option<Arc<str>>,
+    /// Effective request timeout.
+    pub timeout: Option<Duration>,
+    pub(crate) deadline: Option<Instant>,
+}
+
+impl Context {
+    pub(crate) fn create(
+        broker: &ServiceBroker,
+        params: Value,
+        meta: Option<Map<String, Value>>,
+        timeout: Option<Duration>,
+        parent: Option<&Context>,
+    ) -> Self {
+        let id = uid();
+        let mut ctx = Self {
+            id: id.clone(),
+            broker: broker.clone(),
+            node_id: broker.node_id_arc(),
+            action: None,
+            event: None,
+            service: None,
+            params,
+            meta: Map::new(),
+            level: 1,
+            request_id: id,
+            parent_id: None,
+            caller: None,
+            timeout,
+            deadline: None,
+        };
+        match parent {
+            Some(parent) => {
+                ctx.meta = parent.meta.clone();
+                ctx.meta.extend(meta.unwrap_or_default());
+                ctx.level = parent.level + 1;
+                ctx.request_id = parent.request_id.clone();
+                ctx.parent_id = Some(parent.id.clone());
+                ctx.caller = parent.service.clone();
+            }
+            None => ctx.meta = meta.unwrap_or_default(),
+        }
+        ctx
+    }
+
+    /// Deserializes the params into `T`. Fails with a `ValidationError`.
+    pub fn params_as<T: DeserializeOwned>(&self) -> Result<T> {
+        T::deserialize(&self.params).map_err(|err| Error::validation(err.to_string(), None))
+    }
+
+    /// Calls an action as a child of this context.
+    pub async fn call(&self, action: &str, params: impl Into<Value>) -> Result<Value> {
+        self.call_with(action, params, CallOptions::default()).await
+    }
+
+    /// Calls an action with options as a child of this context.
+    pub async fn call_with(
+        &self,
+        action: &str,
+        params: impl Into<Value>,
+        mut opts: CallOptions,
+    ) -> Result<Value> {
+        if let Some(deadline) = self.deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(Error::request_skipped(action, self.broker.node_id()));
+            }
+            opts.timeout = Some(opts.timeout.map_or(left, |t| t.min(left)));
+        }
+        let max = self.broker.options().max_call_level;
+        if max > 0 && self.level >= max {
+            return Err(Error::max_call_level(self.broker.node_id(), self.level));
+        }
+        self.broker
+            .call_inner(action, params.into(), opts, Some(self))
+            .await
+    }
+
+    /// Emits a balanced event as a child of this context.
+    pub async fn emit(&self, event: &str, data: impl Into<Value>) -> Result<()> {
+        let opts = EventOptions::default();
+        self.broker
+            .event_inner(event, data.into(), opts, EventType::Emit, Some(self))
+            .await
+    }
+
+    /// Broadcasts an event as a child of this context.
+    pub async fn broadcast(&self, event: &str, data: impl Into<Value>) -> Result<()> {
+        let opts = EventOptions::default();
+        self.broker
+            .event_inner(event, data.into(), opts, EventType::Broadcast, Some(self))
+            .await
+    }
+}
+
+pub(crate) fn uid() -> Arc<str> {
+    let mut buf = uuid::Uuid::encode_buffer();
+    Arc::from(&*uuid::Uuid::new_v4().hyphenated().encode_lower(&mut buf))
+}

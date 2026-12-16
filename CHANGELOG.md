@@ -7,3 +7,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 ### Added
 
 - Workspace with the `moleculer-rs`, `moleculer-rs-core`, `moleculer-rs-macros` and `moleculer-rs-transporter-nats` crates.
+- `ServiceBroker` with builder, lifecycle (`start`, `stop`, `run`), `call`, `emit`, `broadcast` and `broadcast_local`.
+- Services with actions, events (wildcards, groups) and `started`/`stopped` hooks; versioned names.
+- `Context` with typed params, meta, call level, request ID, parent ID, caller and nested calls.
+- Round-robin and random strategies, preferring local endpoints.
+- `Middleware` trait and a built-in timeout with distributed deadlines.
+- Moleculer-compatible errors.
+- `#[service]` macro with `#[action]`, `#[event]`, `#[started]` and `#[stopped]`.

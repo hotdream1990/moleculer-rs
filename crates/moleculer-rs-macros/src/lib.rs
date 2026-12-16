@@ -1,3 +1,132 @@
 //! Procedural macros for [moleculer-rs](https://github.com/hotdream1990/moleculer-rs).
 //!
 //! Use them through the `moleculer-rs` crate.
+
+mod parse;
+
+use proc_macro::TokenStream;
+use proc_macro2::TokenStream as Tokens;
+use quote::quote;
+use syn::{ImplItem, ItemImpl, Lit, parse_macro_input};
+
+use parse::{Kind, handler_shape, service_args, take_kind};
+
+/// Turns an `impl` block into a Moleculer service (`impl From<T> for Service`).
+///
+/// Methods marked `#[action]`, `#[event("name")]`, `#[started]` or `#[stopped]` become
+/// handlers. Handlers take `&self`, a `Context` and optionally typed params.
+///
+/// ```ignore
+/// #[service(name = "math", version = 1)]
+/// impl Math {
+///     #[action(timeout = 2000)]
+///     async fn add(&self, _ctx: Context, p: AddParams) -> Result<i64> {
+///         Ok(p.a + p.b)
+///     }
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn service(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(item as ItemImpl);
+    expand(attr.into(), item)
+        .unwrap_or_else(|err| err.to_compile_error())
+        .into()
+}
+
+fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
+    let args = service_args(attr)?;
+    let name = args
+        .name
+        .ok_or_else(|| syn::Error::new_spanned(&item.self_ty, "missing `name = \"...\"`"))?;
+    let version = match args.version {
+        Some(Lit::Int(v)) => {
+            let v: u32 = v.base10_parse()?;
+            quote!(.version(#v))
+        }
+        Some(Lit::Str(v)) => quote!(.version(#v)),
+        Some(other) => {
+            return Err(syn::Error::new_spanned(
+                other,
+                "expected a number or a string",
+            ));
+        }
+        None => quote!(),
+    };
+
+    let mut parts = Vec::new();
+    for entry in &mut item.items {
+        let ImplItem::Fn(method) = entry else {
+            continue;
+        };
+        let Some(kind) = take_kind(&mut method.attrs)? else {
+            continue;
+        };
+        let ident = &method.sig.ident;
+        parts.push(match kind {
+            Kind::Started => hook(quote!(on_started), ident),
+            Kind::Stopped => hook(quote!(on_stopped), ident),
+            Kind::Action { name, timeout } => {
+                let call = invoke(ident, handler_shape(method)?);
+                let name = name.map_or_else(|| ident.to_string(), |n| n.value());
+                let timeout = timeout
+                    .map(|ms| quote!(.timeout(::std::time::Duration::from_millis(#ms))));
+                quote!(.action(::moleculer_rs::Action::new(#name, {
+                    let this = this.clone();
+                    move |ctx: ::moleculer_rs::Context| {
+                        let this = this.clone();
+                        async move {
+                            let res = #call?;
+                            ::moleculer_rs::serde_json::to_value(res).map_err(::moleculer_rs::Error::from)
+                        }
+                    }
+                }) #timeout))
+            }
+            Kind::Event { name, group } => {
+                let call = invoke(ident, handler_shape(method)?);
+                let group = group.map(|g| quote!(.group(#g)));
+                quote!(.event(::moleculer_rs::Event::new(#name, {
+                    let this = this.clone();
+                    move |ctx: ::moleculer_rs::Context| {
+                        let this = this.clone();
+                        async move { #call }
+                    }
+                }) #group))
+            }
+        });
+    }
+
+    let self_ty = &item.self_ty;
+    let (impl_generics, _, where_clause) = item.generics.split_for_impl();
+    Ok(quote! {
+        #item
+
+        impl #impl_generics ::core::convert::From<#self_ty> for ::moleculer_rs::Service #where_clause {
+            #[allow(unused_variables)]
+            fn from(service: #self_ty) -> Self {
+                let this = ::std::sync::Arc::new(service);
+                ::moleculer_rs::Service::new(#name) #version #(#parts)*
+            }
+        }
+    })
+}
+
+fn hook(method: Tokens, ident: &syn::Ident) -> Tokens {
+    quote!(.#method({
+        let this = this.clone();
+        move |broker| {
+            let this = this.clone();
+            async move { this.#ident(broker).await }
+        }
+    }))
+}
+
+/// The handler call; typed params are read from the context first.
+fn invoke(ident: &syn::Ident, params: Option<syn::Type>) -> Tokens {
+    match params {
+        Some(ty) => quote!({
+            let params: #ty = ctx.params_as()?;
+            this.#ident(ctx, params).await
+        }),
+        None => quote!(this.#ident(ctx).await),
+    }
+}

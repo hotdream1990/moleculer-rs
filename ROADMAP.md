@@ -4,11 +4,12 @@ Every release stays wire-compatible with Moleculer protocol v5.
 
 ## 0.1: core and NATS
 
-- [ ] `ServiceBroker`, services, actions, events, context
-- [ ] Middleware
+- [x] `ServiceBroker`, services, actions, events, context
+- [x] Middleware
 - [ ] Transit: discovery, heartbeat, request/response, events, ping
 - [ ] NATS transporter, JSON and MessagePack serializers
-- [ ] Round-robin and random balancing, timeout and retry
+- [x] Round-robin and random balancing, timeout
+- [ ] Retry, `$node` internal service
 - [ ] Interop tests against Moleculer 0.15 (Node.js)
 
 ## 0.2: fault tolerance and more transporters

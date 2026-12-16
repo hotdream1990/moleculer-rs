@@ -22,6 +22,10 @@ moleculer-rs-core.workspace = true
 moleculer-rs-macros = { workspace = true, optional = true }
 moleculer-rs-transporter-nats = { workspace = true, optional = true }
 
+[dev-dependencies]
+serde.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
 [package.metadata.docs.rs]
 all-features = true
 
