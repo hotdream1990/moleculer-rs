@@ -1,0 +1,16 @@
+[package]
+name = "moleculer-rs-core"
+description = "Core of moleculer-rs: broker, services, registry and transit."
+readme = "README.md"
+keywords = ["microservices", "moleculer", "rpc"]
+categories = ["network-programming", "asynchronous"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,44 @@
+# Rust build artifacts
+/target
+**/*.rs.bk
+
+# Coverage output
+*.profraw
+*.profdata
+/coverage
+lcov.info
+
+# Local environment / secrets
+.env
+.env.local
+.env.*.local
+
+# Private planning notes (kept out of the public repository)
+/plans/
+
+# Editor / IDE
+.idea/
+*.iml
+*.swp
+*.swo
+.vscode/*
+!.vscode/extensions.json
+
+# Claude Code local settings
+.claude/settings.local.json
+.claude/worktrees/
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# Docs site (Astro / Starlight)
+docs/node_modules/
+docs/dist/
+docs/.astro/
+
+# Benchmark runs stay local: a result only means something with the machine that produced it
+/bench/results/*
+!/bench/results/.gitkeep
+/bench/sut/*/target/
+/bench/sut/*/node_modules/

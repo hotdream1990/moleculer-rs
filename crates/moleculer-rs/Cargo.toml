@@ -1,0 +1,29 @@
+[package]
+name = "moleculer-rs"
+description = "Fast, lightweight microservices framework for Rust, wire-compatible with Moleculer."
+readme = "README.md"
+keywords = ["microservices", "moleculer", "rpc", "nats", "framework"]
+categories = ["network-programming", "asynchronous", "web-programming"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[features]
+default = ["macros", "nats"]
+macros = ["dep:moleculer-rs-macros"]
+nats = ["dep:moleculer-rs-transporter-nats"]
+
+[dependencies]
+moleculer-rs-core.workspace = true
+moleculer-rs-macros = { workspace = true, optional = true }
+moleculer-rs-transporter-nats = { workspace = true, optional = true }
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true
