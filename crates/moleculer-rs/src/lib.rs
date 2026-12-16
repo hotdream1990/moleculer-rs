@@ -17,6 +17,10 @@ pub use moleculer_rs_transporter_redis as redis;
 #[cfg(feature = "tcp")]
 pub use moleculer_rs_transporter_tcp as tcp;
 
+/// OpenTelemetry exporter for Moleculer spans.
+#[cfg(feature = "otel")]
+pub use moleculer_rs_otel as otel;
+
 /// Redis cacher.
 #[cfg(feature = "redis-cacher")]
 pub use moleculer_rs_cacher_redis as redis_cacher;

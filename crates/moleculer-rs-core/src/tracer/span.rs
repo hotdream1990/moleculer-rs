@@ -1,0 +1,271 @@
+// Ported from moleculerjs/moleculer src/tracing/span.js
+
+use std::{
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+use super::{Tracer, exporter::error_object};
+use crate::Error;
+
+/// Service a span belongs to.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SpanService {
+    /// Service name without the version.
+    pub name: String,
+    /// Service version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// Name with the version prefix.
+    #[serde(rename = "fullName")]
+    pub full_name: String,
+}
+
+impl SpanService {
+    pub(crate) fn from_full_name(full_name: &str) -> Self {
+        let split = full_name
+            .strip_prefix('v')
+            .and_then(|rest| rest.split_once('.'))
+            .filter(|(v, _)| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()));
+        Self {
+            name: split.map_or(full_name, |(_, n)| n).to_owned(),
+            version: split.map(|(v, _)| v.to_owned()),
+            full_name: full_name.to_owned(),
+        }
+    }
+}
+
+/// A log entry of a span.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SpanLog {
+    /// Entry name.
+    pub name: String,
+    /// Entry fields.
+    pub fields: Map<String, Value>,
+    /// Time in ms since the Unix epoch.
+    pub time: f64,
+    /// Ms since the span started.
+    pub elapsed: f64,
+}
+
+/// Snapshot of a span, serialized like a Moleculer span. Times are ms since the Unix epoch.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SpanData {
+    /// Span name.
+    pub name: String,
+    /// `action`, `event` or `custom`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Span ID.
+    pub id: Arc<str>,
+    /// ID of the trace; the request ID of the call chain.
+    #[serde(rename = "traceID")]
+    pub trace_id: Arc<str>,
+    /// ID of the parent span.
+    #[serde(rename = "parentID", skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<Arc<str>>,
+    /// Owning service.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service: Option<SpanService>,
+    /// Priority for sampling. Default: 5.
+    pub priority: u8,
+    /// Whether the trace is sampled.
+    pub sampled: bool,
+    /// Start time.
+    #[serde(rename = "startTime")]
+    pub start_time: f64,
+    /// Monotonic start, ms since the tracer was created.
+    #[serde(rename = "startTicks")]
+    pub start_ticks: f64,
+    /// Finish time, once finished.
+    #[serde(rename = "finishTime")]
+    pub finish_time: Option<f64>,
+    /// Duration in ms, once finished.
+    pub duration: Option<f64>,
+    /// Error, as `name`, `message`, `code`, `type` and `data`.
+    pub error: Option<Value>,
+    /// Log entries.
+    pub logs: Vec<SpanLog>,
+    /// Tags.
+    pub tags: Map<String, Value>,
+}
+
+/// Options of [`Tracer::start_span`].
+#[derive(Debug, Clone, Default)]
+pub struct SpanOptions {
+    /// Span ID. Generated when `None`.
+    pub id: Option<Arc<str>>,
+    /// `action`, `event` or `custom` (default).
+    pub kind: Option<String>,
+    /// Trace ID. Defaults to the span ID.
+    pub trace_id: Option<Arc<str>>,
+    /// Parent span ID.
+    pub parent_id: Option<Arc<str>>,
+    /// Owning service.
+    pub service: Option<SpanService>,
+    /// Decision of the trace; the tracer decides when `None`.
+    pub sampled: Option<bool>,
+    /// Priority for sampling. Default: 5.
+    pub priority: Option<u8>,
+    /// Initial tags.
+    pub tags: Map<String, Value>,
+}
+
+/// A span in progress. Cheap to clone. [`finish`](Self::finish) it to export it.
+/// Without a tracer (tracing off) every method does nothing.
+#[derive(Clone)]
+pub struct Span(Option<Arc<Inner>>);
+
+struct Inner {
+    tracer: Tracer,
+    start: Instant,
+    data: Mutex<SpanData>,
+}
+
+impl Span {
+    pub(crate) fn disabled() -> Self {
+        Self(None)
+    }
+
+    pub(crate) fn start(tracer: &Tracer, name: String, opts: SpanOptions, sampled: bool) -> Self {
+        let id = opts.id.unwrap_or_else(crate::context::uid);
+        let start = Instant::now();
+        let mut tags = tracer.default_tags();
+        tags.extend(opts.tags);
+        let data = SpanData {
+            name,
+            kind: opts.kind.unwrap_or_else(|| "custom".into()),
+            trace_id: opts.trace_id.unwrap_or_else(|| id.clone()),
+            id,
+            parent_id: opts.parent_id,
+            service: opts.service,
+            priority: opts.priority.unwrap_or(5),
+            sampled,
+            start_time: epoch_ms(),
+            start_ticks: tracer.ticks(start),
+            finish_time: None,
+            duration: None,
+            error: None,
+            logs: Vec::new(),
+            tags,
+        };
+        let inner = Arc::new(Inner {
+            tracer: tracer.clone(),
+            start,
+            data: Mutex::new(data),
+        });
+        let span = Self(Some(inner));
+        if sampled && let Some(snapshot) = span.data() {
+            tracer.span_started(&snapshot);
+        }
+        span
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&Inner, &mut SpanData) -> R) -> Option<R> {
+        let inner = self.0.as_ref()?;
+        let mut data: MutexGuard<SpanData> = inner.data.lock().unwrap_or_else(|e| e.into_inner());
+        Some(f(inner, &mut data))
+    }
+
+    /// Span ID. Empty when tracing is off.
+    pub fn id(&self) -> Arc<str> {
+        self.with(|_, d| d.id.clone()).unwrap_or_else(|| "".into())
+    }
+
+    /// Trace ID. Empty when tracing is off.
+    pub fn trace_id(&self) -> Arc<str> {
+        self.with(|_, d| d.trace_id.clone())
+            .unwrap_or_else(|| "".into())
+    }
+
+    /// Whether the trace is sampled.
+    pub fn sampled(&self) -> bool {
+        self.with(|_, d| d.sampled).unwrap_or(false)
+    }
+
+    /// Whether the span has not finished yet.
+    pub fn is_active(&self) -> bool {
+        self.with(|_, d| d.finish_time.is_none()).unwrap_or(false)
+    }
+
+    /// Copy of the current state.
+    pub fn data(&self) -> Option<SpanData> {
+        self.with(|_, d| d.clone())
+    }
+
+    /// Adds a tag, replacing an earlier one with the same key.
+    pub fn add_tag(&self, key: impl Into<String>, value: impl Into<Value>) -> &Self {
+        self.with(|_, d| d.tags.insert(key.into(), value.into()));
+        self
+    }
+
+    /// Adds tags, replacing earlier ones with the same keys.
+    pub fn add_tags(&self, tags: Map<String, Value>) -> &Self {
+        self.with(|_, d| d.tags.extend(tags));
+        self
+    }
+
+    /// Adds a log entry.
+    pub fn log(&self, name: impl Into<String>, fields: Map<String, Value>) -> &Self {
+        self.with(|i, d| {
+            let elapsed = i.start.elapsed().as_secs_f64() * 1000.0;
+            let time = d.start_time + elapsed;
+            let name = name.into();
+            d.logs.push(SpanLog {
+                name,
+                fields,
+                time,
+                elapsed,
+            });
+        });
+        self
+    }
+
+    /// Marks the span as failed.
+    pub fn set_error(&self, err: &Error) -> &Self {
+        self.with(|_, d| d.error = Some(error_object(err)));
+        self
+    }
+
+    /// Finishes the span and exports it. Does nothing when it already finished.
+    pub fn finish(&self) {
+        let done = self.with(|i, d| {
+            if d.finish_time.is_some() {
+                return None;
+            }
+            let elapsed = i.start.elapsed().as_secs_f64() * 1000.0;
+            d.finish_time = Some(d.start_time + elapsed);
+            d.duration = Some(elapsed);
+            d.sampled.then(|| (i.tracer.clone(), d.clone()))
+        });
+        if let Some(Some((tracer, data))) = done {
+            tracer.span_finished(&data);
+        }
+    }
+
+    /// Starts a child span in the same trace.
+    pub fn start_span(&self, name: impl Into<String>) -> Span {
+        let Some((tracer, opts, sampled)) = self.with(|i, d| {
+            let opts = SpanOptions {
+                trace_id: Some(d.trace_id.clone()),
+                parent_id: Some(d.id.clone()),
+                service: d.service.clone(),
+                ..SpanOptions::default()
+            };
+            (i.tracer.clone(), opts, d.sampled)
+        }) else {
+            return Span::disabled();
+        };
+        Span::start(&tracer, name.into(), opts, sampled)
+    }
+}
+
+fn epoch_ms() -> f64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    now.as_millis() as f64
+}

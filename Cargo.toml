@@ -16,6 +16,7 @@ moleculer-rs-core = { path = "crates/moleculer-rs-core", version = "0.1.0" }
 moleculer-rs-macros = { path = "crates/moleculer-rs-macros", version = "0.1.0" }
 moleculer-rs-cacher-redis = { path = "crates/moleculer-rs-cacher-redis", version = "0.1.0" }
 moleculer-rs-metrics-prometheus = { path = "crates/moleculer-rs-metrics-prometheus", version = "0.1.0" }
+moleculer-rs-otel = { path = "crates/moleculer-rs-otel", version = "0.1.0" }
 moleculer-rs-transporter-nats = { path = "crates/moleculer-rs-transporter-nats", version = "0.1.0" }
 moleculer-rs-transporter-redis = { path = "crates/moleculer-rs-transporter-redis", version = "0.1.0" }
 moleculer-rs-transporter-tcp = { path = "crates/moleculer-rs-transporter-tcp", version = "0.1.0" }
@@ -27,6 +28,7 @@ fastrand = "2.5"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 gethostname = "1.1"
 md5 = "0.8"
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
 proc-macro2 = "1.0"
 quote = "1.0"
 redis = { version = "1.2", default-features = false }

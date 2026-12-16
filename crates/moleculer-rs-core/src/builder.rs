@@ -9,12 +9,13 @@ use serde_json::Value;
 
 use crate::{
     ActionDef, BrokerOptions, Bulkhead, Cacher, CircuitBreaker, EventDef, Middleware, RetryPolicy,
-    Serializer, Service, ServiceBroker, Strategy, Transporter, Version,
+    Serializer, Service, ServiceBroker, Strategy, Tracer, Tracing, Transporter, Version,
     broker::{Inner, Prepared},
     cacher::CacherMiddleware,
     metrics::{MetricRegistry, MetricsMiddleware, MetricsReporter},
     middleware::Timeout,
     registry::{ActionEndpoint, EventEndpoint, Registry, ServiceEntry},
+    tracer::TracingMiddleware,
     transit::Transit,
 };
 
@@ -26,6 +27,7 @@ pub struct BrokerBuilder {
     middlewares: Vec<Arc<dyn Middleware>>,
     transporter: Option<Arc<dyn Transporter>>,
     cacher: Option<Arc<dyn Cacher>>,
+    tracing: Option<Tracing>,
     serializer: Serializer,
     metrics: bool,
     reporters: Vec<Arc<dyn MetricsReporter>>,
@@ -129,6 +131,13 @@ impl BrokerBuilder {
         self
     }
 
+    /// Traces actions (and optionally events) into spans, sampled and sent to the exporters
+    /// of `tracing`. Off by default. A trace continues across Moleculer nodes.
+    pub fn tracing(mut self, tracing: Tracing) -> Self {
+        self.tracing = Some(tracing);
+        self
+    }
+
     /// Adds a service, or a type made into one by `#[service]`.
     pub fn service(mut self, service: impl Into<Service>) -> Self {
         self.services.push(service.into());
@@ -152,6 +161,10 @@ impl BrokerBuilder {
             middlewares.push(Arc::new(CacherMiddleware(cacher.clone())));
         }
         middlewares.push(Arc::new(Timeout(self.options.request_timeout)));
+        let tracer = self.tracing.map(Tracer::new);
+        if let Some(tracer) = &tracer {
+            middlewares.push(Arc::new(TracingMiddleware(tracer.clone())));
+        }
         let metrics = self
             .metrics
             .then(|| MetricRegistry::new(&self.options.namespace, &self.options.node_id));
@@ -176,6 +189,7 @@ impl BrokerBuilder {
             cacher: self.cacher,
             metrics,
             reporters: self.reporters,
+            tracer,
             transit,
             started: AtomicBool::new(false),
         }))

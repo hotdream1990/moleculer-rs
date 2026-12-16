@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::{
-    Error, Meta, Result, ServiceBroker,
+    Error, Meta, Result, ServiceBroker, Span, SpanOptions, SpanService,
     stream::{Reply, Stream},
 };
 
@@ -88,6 +88,10 @@ pub struct Context {
     pub parent_id: Option<Arc<str>>,
     /// Full name of the calling service.
     pub caller: Option<Arc<str>>,
+    /// Whether the trace is sampled; `None` until decided.
+    pub tracing: Option<bool>,
+    /// Active span of this context.
+    pub span: Option<Span>,
     /// Effective request timeout.
     pub timeout: Option<Duration>,
     /// Stream sent with the request.
@@ -118,6 +122,8 @@ impl Context {
             request_id: id,
             parent_id: None,
             caller: None,
+            tracing: None,
+            span: None,
             timeout,
             stream: None,
             deadline: None,
@@ -130,7 +136,8 @@ impl Context {
                 ctx.meta = Meta::from_map(map);
                 ctx.level = parent.level + 1;
                 ctx.request_id = parent.request_id.clone();
-                ctx.parent_id = Some(parent.id.clone());
+                ctx.parent_id = Some(parent.active_span_id());
+                ctx.tracing = parent.tracing;
                 ctx.caller = parent.service.clone();
             }
             None => ctx.meta = Meta::from_map(meta.unwrap_or_default()),
@@ -146,6 +153,37 @@ impl Context {
     /// Deserializes the params into `T`. Fails with a `ValidationError`.
     pub fn params_as<T: DeserializeOwned>(&self) -> Result<T> {
         T::deserialize(&self.params).map_err(|err| Error::validation(err.to_string(), None))
+    }
+
+    fn active_span_id(&self) -> Arc<str> {
+        self.span.as_ref().map_or_else(|| self.id.clone(), Span::id)
+    }
+
+    /// Starts a custom span under the active span of this context. Finish it with
+    /// [`Span::finish`]. Does nothing when the broker has no tracing.
+    pub fn start_span(&self, name: impl Into<String>) -> Span {
+        if let Some(parent) = &self.span {
+            return parent.start_span(name);
+        }
+        let Some(tracer) = self.broker.tracer() else {
+            return Span::disabled();
+        };
+        let opts = SpanOptions {
+            trace_id: Some(self.request_id.clone()),
+            parent_id: self.parent_id.clone(),
+            service: self.service.as_deref().map(SpanService::from_full_name),
+            sampled: self.tracing,
+            ..SpanOptions::default()
+        };
+        tracer.start_span(name, opts)
+    }
+
+    /// Copy of this context whose nested calls and events become children of `span`.
+    pub fn with_span(&self, span: &Span) -> Self {
+        Self {
+            span: Some(span.clone()),
+            ..self.clone()
+        }
     }
 
     /// Calls an action as a child of this context.

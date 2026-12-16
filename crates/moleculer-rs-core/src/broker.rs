@@ -12,7 +12,7 @@ use futures_util::future::{join_all, try_join_all};
 
 use crate::{
     BrokerBuilder, Bulkhead, Cacher, CircuitBreaker, Error, Hook, Middleware, Result, RetryPolicy,
-    Strategy,
+    Strategy, Tracer,
     metrics::{MetricRegistry, MetricsReporter},
     registry::{Registry, ServiceEntry},
     transit::Transit,
@@ -82,6 +82,7 @@ pub(crate) struct Inner {
     pub cacher: Option<Arc<dyn Cacher>>,
     pub metrics: Option<MetricRegistry>,
     pub reporters: Vec<Arc<dyn MetricsReporter>>,
+    pub tracer: Option<Tracer>,
     pub transit: Option<Transit>,
     pub started: AtomicBool,
 }
@@ -117,6 +118,10 @@ impl ServiceBroker {
         self.0.metrics.as_ref()
     }
 
+    pub(crate) fn tracer(&self) -> Option<&Tracer> {
+        self.0.tracer.as_ref()
+    }
+
     pub(crate) fn node_id_arc(&self) -> Arc<str> {
         self.0.node_id.clone()
     }
@@ -142,6 +147,9 @@ impl ServiceBroker {
         tracing::info!(node_id = self.node_id(), "starting broker");
         if let Some(registry) = self.metrics() {
             try_join_all(self.0.reporters.iter().map(|r| r.start(registry.clone()))).await?;
+        }
+        if let Some(tracer) = self.tracer() {
+            tracer.init(self);
         }
         if let Some(transit) = self.transit() {
             transit.connect(self).await?;
@@ -178,6 +186,9 @@ impl ServiceBroker {
             transit.disconnect(self).await?;
         }
         let reporters = join_all(self.0.reporters.iter().map(|r| r.stop())).await;
+        if let Some(tracer) = self.tracer() {
+            tracer.stop();
+        }
         tracing::info!("broker stopped");
         results.into_iter().chain(reporters).collect()
     }

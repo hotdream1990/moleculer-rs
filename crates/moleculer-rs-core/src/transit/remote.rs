@@ -83,7 +83,7 @@ impl ServiceBroker {
             headers,
             timeout: ctx.timeout.map(|t| t.as_secs_f64() * 1000.0),
             level: ctx.level,
-            tracing: None,
+            tracing: ctx.tracing,
             parent_id: ctx.parent_id,
             request_id: Some(ctx.request_id),
             caller: ctx.caller,
@@ -146,6 +146,8 @@ impl ServiceBroker {
                     request_id: p.request_id.unwrap_or(p.id),
                     parent_id: p.parent_id,
                     caller: p.caller,
+                    tracing: p.tracing,
+                    span: None,
                     timeout: p
                         .timeout
                         .filter(|ms| *ms > 0.0)

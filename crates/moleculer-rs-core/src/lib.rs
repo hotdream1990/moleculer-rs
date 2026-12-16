@@ -21,6 +21,7 @@ mod serializer;
 mod service;
 mod strategy;
 mod stream;
+mod tracer;
 mod transit;
 mod transporter;
 mod wire;
@@ -41,5 +42,10 @@ pub use service::{
 };
 pub use strategy::{CpuUsageOptions, LatencyOptions, ShardOptions, Strategy};
 pub use stream::{Chunk, Stream, StreamSender};
+pub use tracer::{
+    ConsoleExporter, EventExporter, EventExporterOptions, Exporter, Fields, Sampling, Span,
+    SpanConverter, SpanData, SpanLog, SpanOptions, SpanService, TagFields, Tracer, Tracing,
+    flatten_tags,
+};
 pub use transit::{Cluster, ClusterNode};
 pub use transporter::{Incoming, Subscription, Transporter};

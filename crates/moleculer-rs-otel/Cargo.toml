@@ -1,0 +1,21 @@
+[package]
+name = "moleculer-rs-otel"
+description = "OpenTelemetry bridge for moleculer-rs tracing."
+readme = "README.md"
+keywords = ["microservices", "moleculer", "opentelemetry", "tracing"]
+categories = ["network-programming", "asynchronous"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+moleculer-rs-core.workspace = true
+opentelemetry.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
