@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::{BoxFuture, PacketType, Result};
+use crate::{BoxFuture, Cluster, PacketType, Result};
 
 /// Receives raw packets. The packet type comes from the subscribed topic.
 pub type Incoming = Arc<dyn Fn(PacketType, &[u8]) + Send + Sync>;
@@ -18,6 +18,15 @@ pub struct Subscription {
 
 /// Message bus between nodes, such as NATS.
 pub trait Transporter: Send + Sync + 'static {
+    /// Whether the transporter discovers nodes itself, like TCP gossip.
+    /// If so, the broker sends no `DISCOVER`/`INFO` and runs no heartbeat timers.
+    fn discovery(&self) -> bool {
+        false
+    }
+
+    /// Hands over the node table. Called before [`connect`](Self::connect).
+    fn attach(&self, _cluster: Cluster) {}
+
     /// Connects and subscribes. Every received message goes to `incoming`.
     fn connect(
         &self,

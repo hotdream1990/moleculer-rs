@@ -1,0 +1,195 @@
+// Ported from moleculerjs/moleculer src/transporters/tcp/tcp-writer.js
+
+use std::{
+    collections::HashMap,
+    io,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use moleculer_rs_core::{Cluster, ClusterNode, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{
+        TcpStream,
+        tcp::{OwnedReadHalf, OwnedWriteHalf},
+    },
+    sync::Mutex as AsyncMutex,
+    task::JoinHandle,
+};
+
+use crate::frame::{self, Kind};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Where to reach a node: last seen address, host name, then first IP.
+pub(crate) fn node_address(node: &ClusterNode) -> Option<String> {
+    node.udp_address
+        .clone()
+        .or_else(|| Some(node.hostname.clone()).filter(|h| !h.is_empty()))
+        .or_else(|| node.ip_list.first().cloned())
+}
+
+struct Conn {
+    id: u64,
+    half: OwnedWriteHalf,
+    monitor: JoinHandle<()>,
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        self.monitor.abort();
+    }
+}
+
+#[derive(Default)]
+struct Slot {
+    conn: AsyncMutex<Option<Conn>>,
+    last_used: AtomicU64,
+}
+
+/// Outgoing connections, one per node.
+pub(crate) struct Writer {
+    cluster: Cluster,
+    max_connections: usize,
+    slots: Mutex<HashMap<Arc<str>, Arc<Slot>>>,
+    next_id: AtomicU64,
+    epoch: Instant,
+}
+
+impl Writer {
+    pub fn new(cluster: Cluster, max_connections: usize) -> Self {
+        Self {
+            cluster,
+            max_connections,
+            slots: Mutex::default(),
+            next_id: AtomicU64::new(1),
+            epoch: Instant::now(),
+        }
+    }
+
+    fn now(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64
+    }
+
+    fn slot(&self, node_id: &str) -> Arc<Slot> {
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        slots.entry(node_id.into()).or_default().clone()
+    }
+
+    /// Sends a packet, connecting first if needed. A failure marks the node as disconnected.
+    pub async fn send(&self, node_id: &str, kind: Kind, payload: &[u8]) -> io::Result<()> {
+        let slot = self.slot(node_id);
+        let mut guard = slot.conn.lock().await;
+        let fresh = guard.is_none();
+        if fresh {
+            match self.connect(node_id, &slot).await {
+                Ok(conn) => *guard = Some(conn),
+                Err(err) => {
+                    drop(guard);
+                    self.cluster.disconnected(node_id);
+                    return Err(err);
+                }
+            }
+        }
+        if !kind.is_gossip() {
+            slot.last_used.store(self.now(), Ordering::Relaxed);
+        }
+        let conn = guard.as_mut().expect("connected above");
+        if let Err(err) = conn.half.write_all(&frame::encode(kind, payload)).await {
+            *guard = None;
+            drop(guard);
+            self.cluster.disconnected(node_id);
+            return Err(err);
+        }
+        drop(guard);
+        if fresh {
+            self.manage_connections().await;
+        }
+        Ok(())
+    }
+
+    async fn connect(&self, node_id: &str, slot: &Arc<Slot>) -> io::Result<Conn> {
+        let node = self.cluster.node(node_id);
+        let (host, port) = node
+            .as_ref()
+            .and_then(|n| Some((node_address(n)?, n.port?)))
+            .ok_or_else(|| io::Error::other(format!("missing address of node '{node_id}'")))?;
+        let stream =
+            tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host.as_str(), port)))
+                .await
+                .map_err(|_| io::ErrorKind::TimedOut)??;
+        stream.set_nodelay(true)?;
+        let (read, mut half) = stream.into_split();
+        // Tell the peer who we are before anything else (racing problem).
+        half.write_all(&frame::encode(Kind::GossipHello, &self.hello()?))
+            .await?;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        slot.last_used.store(self.now(), Ordering::Relaxed);
+        let monitor = self.monitor(id, node_id, slot.clone(), read);
+        Ok(Conn { id, half, monitor })
+    }
+
+    fn hello(&self) -> io::Result<Vec<u8>> {
+        let local = self.cluster.node(&self.cluster.node_id());
+        let host = local.as_ref().and_then(node_address);
+        let port = local.and_then(|n| n.port);
+        let payload = json!({ "host": host, "port": port });
+        let map = payload.as_object().cloned().unwrap_or_default();
+        self.cluster.encode(map).map_err(io::Error::other)
+    }
+
+    /// The peer never writes on this connection: reading only detects that it closed.
+    fn monitor(
+        &self,
+        id: u64,
+        node_id: &str,
+        slot: Arc<Slot>,
+        mut read: OwnedReadHalf,
+    ) -> JoinHandle<()> {
+        let (cluster, node_id) = (self.cluster.clone(), node_id.to_owned());
+        tokio::spawn(async move {
+            let mut buf = [0u8; 64];
+            while matches!(read.read(&mut buf).await, Ok(n) if n > 0) {}
+            let mut guard = slot.conn.lock().await;
+            if guard.as_ref().is_some_and(|c| c.id == id) {
+                cluster.disconnected(&node_id);
+                *guard = None;
+            }
+        })
+    }
+
+    /// Closes the least recently used connections above the limit.
+    async fn manage_connections(&self) {
+        let slots: Vec<_> = {
+            let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            slots.values().cloned().collect()
+        };
+        let mut live: Vec<_> = slots
+            .into_iter()
+            .filter(|s| s.conn.try_lock().map_or(true, |c| c.is_some()))
+            .map(|s| (s.last_used.load(Ordering::Relaxed), s))
+            .collect();
+        let count = live.len().saturating_sub(self.max_connections);
+        live.sort_by_key(|(used, _)| *used);
+        for (_, slot) in live.into_iter().take(count) {
+            if let Ok(mut conn) = slot.conn.try_lock() {
+                *conn = None;
+            }
+        }
+    }
+
+    /// Closes every connection.
+    pub async fn close(&self) {
+        let slots: Vec<_> = {
+            let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            slots.drain().map(|(_, slot)| slot).collect()
+        };
+        for slot in slots {
+            slot.conn.lock().await.take();
+        }
+    }
+}

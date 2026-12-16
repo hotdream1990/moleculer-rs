@@ -16,12 +16,14 @@ homepage.workspace = true
 default = ["macros", "nats"]
 macros = ["dep:moleculer-rs-macros"]
 nats = ["dep:moleculer-rs-transporter-nats"]
+tcp = ["dep:moleculer-rs-transporter-tcp"]
 msgpack = ["moleculer-rs-core/msgpack"]
 
 [dependencies]
 moleculer-rs-core.workspace = true
 moleculer-rs-macros = { workspace = true, optional = true }
 moleculer-rs-transporter-nats = { workspace = true, optional = true }
+moleculer-rs-transporter-tcp = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde.workspace = true
@@ -38,7 +40,7 @@ required-features = ["macros"]
 
 [[example]]
 name = "interop"
-required-features = ["nats", "macros", "msgpack"]
+required-features = ["nats", "tcp", "macros", "msgpack"]
 
 [package.metadata.docs.rs]
 all-features = true

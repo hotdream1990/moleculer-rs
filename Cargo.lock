@@ -577,6 +577,7 @@ dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-macros",
  "moleculer-rs-transporter-nats",
+ "moleculer-rs-transporter-tcp",
  "serde",
  "tokio",
  "tracing-subscriber",
@@ -615,6 +616,18 @@ dependencies = [
  "futures-util",
  "moleculer-rs-core",
  "tokio",
+]
+
+[[package]]
+name = "moleculer-rs-transporter-tcp"
+version = "0.1.0"
+dependencies = [
+ "fastrand",
+ "moleculer-rs-core",
+ "serde_json",
+ "socket2",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

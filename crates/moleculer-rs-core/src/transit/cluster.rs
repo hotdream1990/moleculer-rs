@@ -1,0 +1,256 @@
+// Ported from moleculerjs/moleculer src/registry/node-catalog.js (the parts transporters use)
+
+use std::{
+    sync::{Arc, Weak, atomic::Ordering},
+    time::Instant,
+};
+
+use serde_json::{Map, Value};
+
+use super::{lock, nodes::Node};
+use crate::{
+    Result, ServiceBroker,
+    broker::Inner,
+    packets::{InfoPacket, PROTOCOL_VERSION},
+};
+
+/// A node of the cluster, as the transporter sees it.
+#[derive(Debug, Clone)]
+pub struct ClusterNode {
+    /// Node ID.
+    pub id: Arc<str>,
+    /// INFO sequence.
+    pub seq: u64,
+    /// CPU usage.
+    pub cpu: f64,
+    /// CPU sequence.
+    pub cpu_seq: u64,
+    /// Whether the node is connected.
+    pub available: bool,
+    /// Whether this is the local node.
+    pub local: bool,
+    /// Host name.
+    pub hostname: String,
+    /// IP addresses.
+    pub ip_list: Vec<String>,
+    /// TCP transporter port.
+    pub port: Option<u16>,
+    /// Address the node was last seen from.
+    pub udp_address: Option<String>,
+}
+
+/// Handle on the node table for transporters that discover nodes themselves.
+/// Holds the broker weakly: calls do nothing once it is dropped.
+#[derive(Clone)]
+pub struct Cluster(Weak<Inner>);
+
+impl Cluster {
+    pub(super) fn new(broker: &ServiceBroker) -> Self {
+        Self(Arc::downgrade(&broker.0))
+    }
+
+    fn broker(&self) -> Option<ServiceBroker> {
+        self.0.upgrade().map(ServiceBroker)
+    }
+
+    /// Runs `f` on a remote node of the table.
+    fn with_node<R>(&self, id: &str, f: impl FnOnce(&mut Node) -> R) -> Option<R> {
+        let broker = self.broker()?;
+        let mut nodes = lock(&broker.transit()?.nodes);
+        nodes.get_mut(id).map(f)
+    }
+
+    /// Local node ID.
+    pub fn node_id(&self) -> String {
+        self.broker()
+            .map(|b| b.node_id().to_owned())
+            .unwrap_or_default()
+    }
+
+    /// Namespace of the broker.
+    pub fn namespace(&self) -> String {
+        self.broker()
+            .map(|b| b.options().namespace.clone())
+            .unwrap_or_default()
+    }
+
+    /// All known nodes, the local one first.
+    pub fn nodes(&self) -> Vec<ClusterNode> {
+        let Some(broker) = self.broker() else {
+            return Vec::new();
+        };
+        let Some(transit) = broker.transit() else {
+            return Vec::new();
+        };
+        let port = transit.port.load(Ordering::Relaxed);
+        let mut list = vec![ClusterNode {
+            id: broker.node_id_arc(),
+            seq: transit.seq.load(Ordering::Relaxed),
+            cpu: 0.0,
+            cpu_seq: 0,
+            available: true,
+            local: true,
+            hostname: gethostname::gethostname().to_string_lossy().into_owned(),
+            ip_list: Vec::new(),
+            port: (port != 0).then_some(port),
+            udp_address: None,
+        }];
+        let remote = lock(&transit.nodes);
+        list.extend(remote.iter().map(|(id, n)| ClusterNode {
+            id: id.clone(),
+            seq: n.seq,
+            cpu: n.cpu,
+            cpu_seq: n.cpu_seq,
+            available: n.available,
+            local: false,
+            hostname: n.hostname.clone(),
+            ip_list: n.ip_list.clone(),
+            port: n.port,
+            udp_address: n.udp_address.clone(),
+        }));
+        list
+    }
+
+    /// One node of the table.
+    pub fn node(&self, id: &str) -> Option<ClusterNode> {
+        self.nodes().into_iter().find(|n| &*n.id == id)
+    }
+
+    /// Registers a node that is known by address only. Does nothing if it exists.
+    pub fn add_offline_node(&self, id: &str, address: &str, port: u16) {
+        let Some(broker) = self.broker() else { return };
+        let Some(transit) = broker.transit() else {
+            return;
+        };
+        lock(&transit.nodes).entry(id.into()).or_insert_with(|| {
+            let mut node = Node::new();
+            node.hostname = address.to_owned();
+            node.ip_list = vec![address.to_owned()];
+            node.port = Some(port);
+            node.offline_since = Some(Instant::now());
+            node
+        });
+    }
+
+    /// Sets host name and port, and puts the address first in the IP list.
+    pub fn update_address(&self, id: &str, address: &str, port: u16) {
+        self.with_node(id, |node| {
+            node.port = Some(port);
+            node.hostname = address.to_owned();
+            if !node.ip_list.iter().any(|ip| ip == address) {
+                node.ip_list.insert(0, address.to_owned());
+            }
+        });
+    }
+
+    /// Remembers the address a node was last seen from.
+    pub fn set_udp_address(&self, id: &str, address: &str) {
+        self.with_node(id, |node| node.udp_address = Some(address.to_owned()));
+    }
+
+    /// INFO of a node, the local one included.
+    pub fn node_info(&self, id: &str) -> Option<Value> {
+        let broker = self.broker()?;
+        if id == broker.node_id() {
+            return Some(self.local_info());
+        }
+        self.with_node(id, |node| node.raw_info.clone())?
+    }
+
+    /// INFO of the local node, with its TCP port.
+    pub fn local_info(&self) -> Value {
+        let Some(broker) = self.broker() else {
+            return Value::Null;
+        };
+        let Some(transit) = broker.transit() else {
+            return Value::Null;
+        };
+        serde_json::to_value(broker.local_info(transit)).unwrap_or_default()
+    }
+
+    /// Processes the INFO of node `id`, as if it had arrived in an `INFO` packet.
+    pub fn process_info(&self, id: &str, mut info: Value) {
+        let Some(broker) = self.broker() else { return };
+        let Some(transit) = broker.transit() else {
+            return;
+        };
+        if id == broker.node_id() {
+            return;
+        }
+        let Some(fields) = info.as_object_mut() else {
+            return;
+        };
+        fields.insert("ver".into(), PROTOCOL_VERSION.into());
+        fields.insert("sender".into(), id.into());
+        match serde_json::from_value::<InfoPacket>(info.clone()) {
+            Ok(packet) => broker.process_info(packet),
+            Err(err) => return tracing::warn!(node = id, %err, "invalid node info"),
+        }
+        if let Some(node) = lock(&transit.nodes).get_mut(id) {
+            node.raw_info = Some(info);
+        }
+    }
+
+    /// Marks a node as disconnected.
+    pub fn disconnected(&self, id: &str) {
+        if let Some(broker) = self.broker() {
+            broker.node_disconnected(id, false);
+        }
+    }
+
+    /// Sets the INFO sequence of a node.
+    pub fn set_seq(&self, id: &str, seq: u64) {
+        let Some(broker) = self.broker() else { return };
+        if id == broker.node_id() {
+            if let Some(transit) = broker.transit() {
+                transit.seq.store(seq, Ordering::Relaxed);
+            }
+        } else {
+            self.with_node(id, |node| node.seq = seq);
+        }
+    }
+
+    /// Updates the CPU usage of a connected node.
+    pub fn heartbeat(&self, id: &str, cpu: f64, cpu_seq: u64) {
+        self.with_node(id, |node| {
+            if node.available {
+                node.cpu = cpu;
+                node.cpu_seq = cpu_seq.max(1);
+                node.last_heartbeat = Instant::now();
+            }
+        });
+    }
+
+    /// Sets the TCP port of the local node.
+    pub fn set_local_port(&self, port: u16) {
+        if let Some(transit) = self.broker().as_ref().and_then(ServiceBroker::transit) {
+            transit.port.store(port, Ordering::Relaxed);
+        }
+    }
+
+    /// Serializes a gossip payload, adding `ver` and `sender`.
+    pub fn encode(&self, mut payload: Map<String, Value>) -> Result<Vec<u8>> {
+        let Some(broker) = self.broker() else {
+            return Err(crate::Error::server("Broker is stopped"));
+        };
+        let Some(transit) = broker.transit() else {
+            return Err(crate::Error::server("Broker has no transporter"));
+        };
+        payload.insert("ver".into(), PROTOCOL_VERSION.into());
+        payload.insert("sender".into(), broker.node_id().into());
+        transit.serializer.encode(&payload)
+    }
+
+    /// Deserializes a gossip payload.
+    pub fn decode(&self, data: &[u8]) -> Result<Map<String, Value>> {
+        let Some(transit) = self
+            .broker()
+            .as_ref()
+            .and_then(ServiceBroker::transit)
+            .map(|t| t.serializer)
+        else {
+            return Err(crate::Error::server("Broker is stopped"));
+        };
+        transit.decode(data)
+    }
+}

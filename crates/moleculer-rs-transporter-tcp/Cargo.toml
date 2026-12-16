@@ -1,0 +1,24 @@
+[package]
+name = "moleculer-rs-transporter-tcp"
+description = "TCP transporter with gossip and UDP discovery for moleculer-rs."
+readme = "README.md"
+keywords = ["microservices", "moleculer", "tcp", "gossip", "transporter"]
+categories = ["network-programming", "asynchronous"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+fastrand.workspace = true
+moleculer-rs-core.workspace = true
+serde_json.workspace = true
+socket2.workspace = true
+tokio = { workspace = true, features = ["io-util", "net"] }
+tracing.workspace = true
+
+[lints]
+workspace = true

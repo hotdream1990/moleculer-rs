@@ -11,7 +11,12 @@ use std::{
     time::Duration,
 };
 
-use moleculer_rs::{Serializer, nats::Nats, prelude::*};
+use moleculer_rs::{
+    Serializer,
+    nats::Nats,
+    prelude::*,
+    tcp::{Tcp, TcpOptions},
+};
 use serde::Deserialize;
 use tokio::sync::Notify;
 
@@ -99,13 +104,22 @@ async fn main() -> Result<()> {
         _ => Serializer::Json,
     };
     let done = Arc::new(Notify::new());
-    let broker = ServiceBroker::builder()
+    let builder = ServiceBroker::builder()
         .node_id("rust-node")
-        .transporter(Nats::new(url))
         .serializer(serializer)
         .request_timeout(Duration::from_secs(5))
-        .service(Greeter { done: done.clone() })
-        .build();
+        .service(Greeter { done: done.clone() });
+    let broker = if std::env::var("TRANSPORTER").as_deref() == Ok("TCP") {
+        builder.transporter(Tcp::new(TcpOptions {
+            port: 6100,
+            urls: vec!["127.0.0.1:6101/js-node".into()],
+            udp_discovery: false,
+            ..Default::default()
+        }))
+    } else {
+        builder.transporter(Nats::new(url))
+    }
+    .build();
     broker.start().await?;
     broker
         .wait_for_services(&["js-math"], Duration::from_secs(10))

@@ -1,5 +1,6 @@
 // Ported from moleculerjs/moleculer src/transit.js
 
+mod cluster;
 mod events;
 mod info;
 mod nodes;
@@ -8,7 +9,10 @@ mod remote;
 use std::{
     collections::HashMap,
     future::Future,
-    sync::{Arc, Mutex, MutexGuard, atomic::AtomicU64},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU16, AtomicU64},
+    },
     time::Duration,
 };
 
@@ -21,6 +25,7 @@ use crate::{
     transporter::{Incoming, Subscription},
 };
 
+pub use cluster::{Cluster, ClusterNode};
 pub(crate) use info::describe;
 pub(crate) use remote::remote_handler;
 
@@ -40,6 +45,8 @@ pub(crate) struct Transit {
     ver: Arc<str>,
     instance_id: Arc<str>,
     seq: AtomicU64,
+    /// TCP transporter port, 0 when unset.
+    port: AtomicU16,
     pending: Mutex<HashMap<Arc<str>, Pending>>,
     nodes: Mutex<HashMap<Arc<str>, nodes::Node>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -70,6 +77,7 @@ impl Transit {
             ver: PROTOCOL_VERSION.into(),
             instance_id: crate::context::uid(),
             seq: AtomicU64::new(1),
+            port: AtomicU16::new(0),
             pending: Mutex::default(),
             nodes: Mutex::default(),
             tasks: Mutex::default(),
@@ -134,7 +142,11 @@ impl Transit {
                 ServiceBroker(inner).receive(kind, data);
             }
         });
+        self.tx.attach(Cluster::new(broker));
         self.tx.connect(subscriptions, incoming).await?;
+        if self.tx.discovery() {
+            return Ok(());
+        }
         self.publish(Discover, None, &self.header(broker)).await?;
         tokio::time::sleep(DISCOVER_WAIT).await;
         lock(&self.tasks).push(nodes::spawn_timers(broker));

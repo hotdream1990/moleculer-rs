@@ -174,6 +174,9 @@ pub(crate) struct InfoPacket {
     pub metadata: Obj,
     #[serde(default, deserialize_with = "or_default")]
     pub seq: u64,
+    /// TCP transporter port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
 }
 
 #[derive(Serialize, Deserialize)]

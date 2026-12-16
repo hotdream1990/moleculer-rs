@@ -29,6 +29,11 @@ pub(crate) struct Node {
     pub hostname: String,
     pub ip_list: Vec<String>,
     pub client: ClientInfo,
+    pub port: Option<u16>,
+    pub udp_address: Option<String>,
+    pub cpu_seq: u64,
+    /// INFO as received, for gossip forwarding.
+    pub raw_info: Option<Value>,
 }
 
 impl ServiceBroker {
@@ -67,6 +72,7 @@ impl ServiceBroker {
             .filter(|n| n.available)
             .map(|node| {
                 node.available = false;
+                node.seq += 1;
                 node.offline_since = Some(Instant::now());
             });
         if was_available.is_none() {
@@ -184,6 +190,10 @@ impl Node {
             hostname: String::new(),
             ip_list: Vec::new(),
             client: ClientInfo::default(),
+            port: None,
+            udp_address: None,
+            cpu_seq: 0,
+            raw_info: None,
         }
     }
 }

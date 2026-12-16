@@ -9,6 +9,10 @@ pub use moleculer_rs_macros::service;
 #[cfg(feature = "nats")]
 pub use moleculer_rs_transporter_nats as nats;
 
+/// TCP transporter with gossip discovery.
+#[cfg(feature = "tcp")]
+pub use moleculer_rs_transporter_tcp as tcp;
+
 /// Common imports.
 pub mod prelude {
     pub use moleculer_rs_core::{

@@ -8,7 +8,7 @@ use std::{
 
 use serde_json::{Map, Value, json};
 
-use super::{lock, nodes::Node, remote_handler};
+use super::{Transit, lock, nodes::Node, remote_handler};
 use crate::{
     ActionDef, EventDef, Result, ServiceBroker,
     packets::{ClientInfo, InfoPacket, PacketType, ServiceInfo},
@@ -20,12 +20,19 @@ impl ServiceBroker {
         let Some(transit) = self.transit() else {
             return Ok(());
         };
+        transit
+            .publish(PacketType::Info, target, &self.local_info(transit))
+            .await
+    }
+
+    pub(super) fn local_info(&self, transit: &Transit) -> InfoPacket {
         let services = if self.is_started() {
             self.local_services_info()
         } else {
             Vec::new()
         };
-        let packet = InfoPacket {
+        let port = transit.port.load(Ordering::Relaxed);
+        InfoPacket {
             ver: transit.ver.clone(),
             sender: self.node_id_arc(),
             services,
@@ -36,8 +43,8 @@ impl ServiceBroker {
             instance_id: transit.instance_id.to_string(),
             metadata: Map::new(),
             seq: transit.seq.load(Ordering::Relaxed),
-        };
-        transit.publish(PacketType::Info, target, &packet).await
+            port: (port != 0).then_some(port),
+        }
     }
 
     fn local_services_info(&self) -> Vec<ServiceInfo> {
@@ -58,6 +65,7 @@ impl ServiceBroker {
             node.hostname.clone_from(&info.hostname);
             node.ip_list.clone_from(&info.ip_list);
             node.client = info.client.clone();
+            node.port = info.port;
             let reconnected = !fresh && !node.available;
             let seq = info.seq.max(1);
             let register =

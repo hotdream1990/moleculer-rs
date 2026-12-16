@@ -3,9 +3,12 @@
 const { ServiceBroker, Errors } = require("moleculer");
 
 const url = process.argv[2] || "nats://127.0.0.1:4222";
+const tcp = process.env.TRANSPORTER === "TCP";
 const broker = new ServiceBroker({
 	nodeID: "js-node",
-	transporter: url,
+	transporter: tcp
+		? { type: "TCP", options: { udpDiscovery: false, port: 6101, urls: ["127.0.0.1:6100/rust-node"] } }
+		: url,
 	serializer: process.env.SERIALIZER || "JSON",
 	logLevel: "warn",
 	requestTimeout: 5000
