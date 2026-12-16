@@ -61,7 +61,8 @@ impl Error {
         }))
     }
 
-    fn retryable(mut self) -> Self {
+    /// Marks the error as retryable, like `MoleculerRetryableError`.
+    pub fn retryable(mut self) -> Self {
         self.retryable = true;
         self
     }
