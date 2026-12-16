@@ -11,7 +11,8 @@ use std::{
 use futures_util::future::{join_all, try_join_all};
 
 use crate::{
-    BrokerBuilder, Error, Hook, Middleware, Result, Strategy,
+    BrokerBuilder, Bulkhead, CircuitBreaker, Error, Hook, Middleware, Result, RetryPolicy,
+    Strategy,
     registry::{Registry, ServiceEntry},
     transit::Transit,
 };
@@ -37,6 +38,12 @@ pub struct BrokerOptions {
     pub heartbeat_interval: Duration,
     /// A node without heartbeat for this long is considered gone.
     pub heartbeat_timeout: Duration,
+    /// Retries failed calls. Off by default.
+    pub retry_policy: Option<RetryPolicy>,
+    /// Takes failing endpoints out of balancing. Off by default.
+    pub circuit_breaker: Option<CircuitBreaker>,
+    /// Limits concurrent local handler runs. Off by default.
+    pub bulkhead: Option<Bulkhead>,
 }
 
 impl Default for BrokerOptions {
@@ -51,6 +58,9 @@ impl Default for BrokerOptions {
             strategy: Strategy::default(),
             heartbeat_interval: Duration::from_secs(5),
             heartbeat_timeout: Duration::from_secs(15),
+            retry_policy: None,
+            circuit_breaker: None,
+            bulkhead: None,
         }
     }
 }

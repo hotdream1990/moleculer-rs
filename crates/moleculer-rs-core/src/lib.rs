@@ -4,9 +4,11 @@
 
 mod broker;
 mod builder;
+mod call;
 mod context;
 mod dispatch;
 mod error;
+mod fault;
 mod internal;
 mod meta;
 mod middleware;
@@ -23,11 +25,14 @@ pub use broker::{BrokerOptions, ServiceBroker};
 pub use builder::BrokerBuilder;
 pub use context::{CallOptions, Context, EventInfo, EventOptions, EventType};
 pub use error::{Error, ErrorDetails, Result};
+pub use fault::{Bulkhead, CircuitBreaker, RetryPolicy};
 pub use meta::Meta;
 pub use middleware::{ActionDef, EventDef, Middleware};
 pub use packets::PacketType;
 pub use serde_json::{self, Map, Value, json};
 pub use serializer::Serializer;
-pub use service::{Action, ActionHandler, BoxFuture, Event, EventHandler, Hook, Service, Version};
+pub use service::{
+    Action, ActionHandler, BoxFuture, Event, EventHandler, FallbackHandler, Hook, Service, Version,
+};
 pub use strategy::Strategy;
 pub use transporter::{Incoming, Subscription, Transporter};

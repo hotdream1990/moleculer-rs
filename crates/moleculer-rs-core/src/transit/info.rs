@@ -97,12 +97,7 @@ impl ServiceBroker {
                     .middlewares()
                     .iter()
                     .fold(handler.clone(), |h, mw| mw.remote_action(h, &def));
-                Arc::new(ActionEndpoint {
-                    node_id: node_id.clone(),
-                    local: false,
-                    def,
-                    handler,
-                })
+                Arc::new(ActionEndpoint::new(node_id.clone(), false, def, handler))
             });
             let events = svc.events.iter().map(|(event, def)| {
                 let group = def.get("group").and_then(Value::as_str);

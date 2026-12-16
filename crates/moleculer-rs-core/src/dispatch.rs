@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use futures_util::future::join_all;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::{
     CallOptions, Context, EventInfo, EventOptions, EventType, Result, ServiceBroker, context::uid,
@@ -78,35 +78,6 @@ impl ServiceBroker {
         let opts = EventOptions::default();
         self.event_inner(event, data.into(), opts, EventType::BroadcastLocal, None)
             .await
-    }
-
-    pub(crate) async fn call_inner(
-        &self,
-        action: &str,
-        params: Value,
-        opts: CallOptions,
-        parent: Option<&Context>,
-    ) -> Result<Value> {
-        let ep = self
-            .registry()
-            .action(action, opts.node_id.as_deref())
-            .inspect_err(|err| tracing::warn!("{}", err.message))?;
-        // Moleculer calls without params get `{}`.
-        let params = if params.is_null() {
-            Value::Object(Map::new())
-        } else {
-            params
-        };
-        let mut ctx = Context::create(self, params, opts.meta, opts.timeout, parent);
-        ctx.node_id = ep.node_id.clone();
-        ctx.action = Some(ep.def.name.clone());
-        ctx.service = Some(ep.def.service.clone());
-        let meta = ctx.meta.clone();
-        let result = (ep.handler)(ctx).await;
-        if let Some(parent) = parent {
-            parent.meta.extend(meta.to_map());
-        }
-        result
     }
 
     pub(crate) async fn event_inner(

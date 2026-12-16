@@ -4,7 +4,7 @@ use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use serde_json::Value;
 
-use crate::{Context, Result, ServiceBroker};
+use crate::{Context, Error, Result, ServiceBroker};
 
 /// Boxed `Send` future.
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -12,6 +12,8 @@ pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 pub type ActionHandler = Arc<dyn Fn(Context) -> BoxFuture<Result<Value>> + Send + Sync>;
 /// Type-erased event handler.
 pub type EventHandler = Arc<dyn Fn(Context) -> BoxFuture<Result<()>> + Send + Sync>;
+/// Type-erased action fallback, called with the context and the error.
+pub type FallbackHandler = Arc<dyn Fn(Context, Error) -> BoxFuture<Result<Value>> + Send + Sync>;
 /// Lifecycle hook, called with the broker.
 pub type Hook = Arc<dyn Fn(ServiceBroker) -> BoxFuture<Result<()>> + Send + Sync>;
 
@@ -47,6 +49,7 @@ pub struct Action {
     pub(crate) name: String,
     pub(crate) handler: ActionHandler,
     pub(crate) timeout: Option<Duration>,
+    pub(crate) fallback: Option<FallbackHandler>,
 }
 
 impl Action {
@@ -65,12 +68,27 @@ impl Action {
             name: name.into(),
             handler,
             timeout: None,
+            fallback: None,
         }
     }
 
     /// Overrides the broker request timeout for this action.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
+        self
+    }
+
+    /// Answers in place of the action when a call to it fails, after any retries.
+    pub fn fallback<F, Fut, R>(mut self, fallback: F) -> Self
+    where
+        F: Fn(Context, Error) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<R>> + Send + 'static,
+        R: Into<Value>,
+    {
+        self.fallback = Some(Arc::new(move |ctx, err| {
+            let fut = fallback(ctx, err);
+            Box::pin(async move { fut.await.map(Into::into) })
+        }));
         self
     }
 }

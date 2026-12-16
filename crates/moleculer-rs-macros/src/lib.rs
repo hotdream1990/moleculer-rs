@@ -15,13 +15,18 @@ use parse::{Kind, handler_shape, service_args, take_kind};
 ///
 /// Methods marked `#[action]`, `#[event("name")]`, `#[started]` or `#[stopped]` become
 /// handlers. Handlers take `&self`, a `Context` and optionally typed params.
+/// `#[action(fallback = "method")]` answers with `async fn method(&self, ctx, err)` when a call fails.
 ///
 /// ```ignore
 /// #[service(name = "math", version = 1)]
 /// impl Math {
-///     #[action(timeout = 2000)]
+///     #[action(timeout = 2000, fallback = "add_failed")]
 ///     async fn add(&self, _ctx: Context, p: AddParams) -> Result<i64> {
 ///         Ok(p.a + p.b)
+///     }
+///
+///     async fn add_failed(&self, _ctx: Context, _err: Error) -> Result<i64> {
+///         Ok(0)
 ///     }
 /// }
 /// ```
@@ -65,11 +70,18 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
         parts.push(match kind {
             Kind::Started => hook(quote!(on_started), ident),
             Kind::Stopped => hook(quote!(on_stopped), ident),
-            Kind::Action { name, timeout } => {
+            Kind::Action {
+                name,
+                timeout,
+                fallback,
+            } => {
                 let call = invoke(ident, handler_shape(method)?);
                 let name = name.map_or_else(|| ident.to_string(), |n| n.value());
                 let timeout = timeout
                     .map(|ms| quote!(.timeout(::std::time::Duration::from_millis(#ms))));
+                let fallback = fallback
+                    .map(|f| f.parse::<syn::Ident>().map(|f| fallback_call(&f)))
+                    .transpose()?;
                 quote!(.action(::moleculer_rs::Action::new(#name, {
                     let this = this.clone();
                     move |ctx: ::moleculer_rs::Context| {
@@ -79,7 +91,7 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                             ::moleculer_rs::serde_json::to_value(res).map_err(::moleculer_rs::Error::from)
                         }
                     }
-                }) #timeout))
+                }) #timeout #fallback))
             }
             Kind::Event { name, group } => {
                 let call = invoke(ident, handler_shape(method)?);
@@ -116,6 +128,20 @@ fn hook(method: Tokens, ident: &syn::Ident) -> Tokens {
         move |broker| {
             let this = this.clone();
             async move { this.#ident(broker).await }
+        }
+    }))
+}
+
+/// `.fallback(...)` calling `async fn(&self, ctx, err)`.
+fn fallback_call(ident: &syn::Ident) -> Tokens {
+    quote!(.fallback({
+        let this = this.clone();
+        move |ctx: ::moleculer_rs::Context, err: ::moleculer_rs::Error| {
+            let this = this.clone();
+            async move {
+                let res = this.#ident(ctx, err).await?;
+                ::moleculer_rs::serde_json::to_value(res).map_err(::moleculer_rs::Error::from)
+            }
         }
     }))
 }

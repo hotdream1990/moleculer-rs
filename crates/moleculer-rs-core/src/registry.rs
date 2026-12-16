@@ -9,7 +9,8 @@ use arc_swap::ArcSwap;
 use serde_json::Value;
 
 use crate::{
-    ActionDef, ActionHandler, Error, EventDef, EventHandler, Result, Strategy, pattern::matches,
+    ActionDef, ActionHandler, Error, EventDef, EventHandler, FallbackHandler, Result, Strategy,
+    fault::Circuit, pattern::matches,
 };
 
 pub(crate) struct ActionEndpoint {
@@ -18,6 +19,22 @@ pub(crate) struct ActionEndpoint {
     pub def: ActionDef,
     /// Local handler, or the remote request sender; both wrapped by middlewares.
     pub handler: ActionHandler,
+    /// Fallback of a local action.
+    pub fallback: Option<FallbackHandler>,
+    pub circuit: Circuit,
+}
+
+impl ActionEndpoint {
+    pub fn new(node_id: Arc<str>, local: bool, def: ActionDef, handler: ActionHandler) -> Self {
+        Self {
+            node_id,
+            local,
+            def,
+            handler,
+            fallback: None,
+            circuit: Circuit::new(),
+        }
+    }
 }
 
 pub(crate) struct EventEndpoint {
@@ -68,13 +85,24 @@ impl<T> EndpointList<T> {
         }
     }
 
-    fn next(&self, strategy: Strategy, prefer_local: bool) -> Option<&Arc<T>> {
-        let list = if prefer_local && !self.local.is_empty() {
-            &self.local
-        } else {
-            &self.all
-        };
-        self.pick(list, strategy)
+    /// Next usable endpoint, local first when preferred.
+    fn next(
+        &self,
+        strategy: Strategy,
+        prefer_local: bool,
+        usable: impl Fn(&T) -> bool,
+    ) -> Option<Arc<T>> {
+        if prefer_local && !self.local.is_empty() {
+            if let Some(ep) = self.pick(&self.local, strategy).filter(|ep| usable(ep)) {
+                return Some(ep.clone());
+            }
+        }
+        let ep = self.pick(&self.all, strategy)?;
+        if usable(ep) {
+            return Some(ep.clone());
+        }
+        let rest: Vec<_> = self.all.iter().filter(|ep| usable(ep)).cloned().collect();
+        self.pick(&rest, strategy).cloned()
     }
 }
 
@@ -147,18 +175,27 @@ impl Registry {
         self.lock().clone()
     }
 
-    /// Next endpoint of an action, or the one on `node_id`.
-    pub fn action(&self, name: &str, node_id: Option<&str>) -> Result<Arc<ActionEndpoint>> {
+    /// Next usable endpoint of an action, or the one on `node_id`.
+    pub fn action(
+        &self,
+        name: &str,
+        node_id: Option<&str>,
+        usable: impl Fn(&ActionEndpoint) -> bool,
+    ) -> Result<Arc<ActionEndpoint>> {
         let catalog = self.catalog.load();
         let list = catalog
             .actions
             .get(name)
             .ok_or_else(|| Error::service_not_found(name, node_id))?;
         let ep = match node_id {
-            Some(node) => list.all.iter().find(|ep| &*ep.node_id == node),
-            None => list.next(self.strategy, self.prefer_local),
+            Some(node) => list
+                .all
+                .iter()
+                .find(|ep| &*ep.node_id == node && usable(ep))
+                .cloned(),
+            None => list.next(self.strategy, self.prefer_local, usable),
         };
-        ep.cloned().ok_or_else(|| match node_id {
+        ep.ok_or_else(|| match node_id {
             Some(node) => Error::service_not_found(name, Some(node)),
             None => Error::service_not_available(name, None),
         })
@@ -192,11 +229,11 @@ impl Registry {
             if broadcast {
                 out.extend(all.iter().cloned());
             } else if let Some(ep) = if local_only {
-                eps.pick(all, self.strategy)
+                eps.pick(all, self.strategy).cloned()
             } else {
-                eps.next(self.strategy, self.prefer_local)
+                eps.next(self.strategy, self.prefer_local, |_| true)
             } {
-                out.push(ep.clone());
+                out.push(ep);
             }
         }
         out

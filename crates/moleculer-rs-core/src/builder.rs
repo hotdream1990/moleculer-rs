@@ -8,8 +8,8 @@ use std::{
 use serde_json::Value;
 
 use crate::{
-    ActionDef, BrokerOptions, EventDef, Middleware, Serializer, Service, ServiceBroker, Strategy,
-    Transporter, Version,
+    ActionDef, BrokerOptions, Bulkhead, CircuitBreaker, EventDef, Middleware, RetryPolicy,
+    Serializer, Service, ServiceBroker, Strategy, Transporter, Version,
     broker::{Inner, Prepared},
     middleware::Timeout,
     registry::{ActionEndpoint, EventEndpoint, Registry, ServiceEntry},
@@ -87,6 +87,24 @@ impl BrokerBuilder {
         self
     }
 
+    /// Retries failed calls. See [`RetryPolicy`].
+    pub fn retry_policy(mut self, policy: RetryPolicy) -> Self {
+        self.options.retry_policy = Some(policy);
+        self
+    }
+
+    /// Takes failing endpoints out of balancing. See [`CircuitBreaker`].
+    pub fn circuit_breaker(mut self, breaker: CircuitBreaker) -> Self {
+        self.options.circuit_breaker = Some(breaker);
+        self
+    }
+
+    /// Limits concurrent local handler runs. See [`Bulkhead`].
+    pub fn bulkhead(mut self, bulkhead: Bulkhead) -> Self {
+        self.options.bulkhead = Some(bulkhead);
+        self
+    }
+
     /// Adds a service, or a type made into one by `#[service]`.
     pub fn service(mut self, service: impl Into<Service>) -> Self {
         self.services.push(service.into());
@@ -102,6 +120,9 @@ impl BrokerBuilder {
     /// Builds the broker. Middlewares wrap the handlers here, once.
     pub fn build(self) -> ServiceBroker {
         let mut middlewares = self.middlewares;
+        if let Some(bulkhead) = self.options.bulkhead {
+            middlewares.push(Arc::new(bulkhead));
+        }
         middlewares.push(Arc::new(Timeout(self.options.request_timeout)));
         let node_id: Arc<str> = self.options.node_id.as_str().into();
         let services = std::iter::once(crate::internal::node_service())
@@ -140,10 +161,8 @@ fn prepare(svc: Service, node_id: &Arc<str>, middlewares: &[Arc<dyn Middleware>]
                 .iter()
                 .fold(action.handler, |h, mw| mw.local_action(h, &def));
             Arc::new(ActionEndpoint {
-                node_id: node_id.clone(),
-                local: true,
-                def,
-                handler,
+                fallback: action.fallback,
+                ..ActionEndpoint::new(node_id.clone(), true, def, handler)
             })
         })
         .collect();

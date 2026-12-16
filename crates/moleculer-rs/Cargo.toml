@@ -33,6 +33,10 @@ name = "hello"
 required-features = ["macros"]
 
 [[example]]
+name = "fault_tolerance"
+required-features = ["macros"]
+
+[[example]]
 name = "interop"
 required-features = ["nats", "macros", "msgpack"]
 

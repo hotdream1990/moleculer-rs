@@ -13,7 +13,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - Round-robin and random strategies, preferring local endpoints.
 - `Middleware` trait and a built-in timeout with distributed deadlines.
 - Moleculer-compatible errors.
-- `#[service]` macro with `#[action]`, `#[event]`, `#[started]` and `#[stopped]`.
+- Fault tolerance: `RetryPolicy` (exponential backoff, per-call `retries`), `CircuitBreaker` (broadcasts `$circuit-breaker.*` events), `Bulkhead` and fallbacks (per action, or a per-call fallback response).
+- `#[service]` macro with `#[action]` (`timeout`, `fallback`), `#[event]`, `#[started]` and `#[stopped]`.
 - Transit over Moleculer protocol v5: discovery, `INFO`, heartbeats, node expiry, remote calls and events, `PING`/`PONG`, graceful `DISCONNECT`.
 - `Transporter` trait and the NATS transporter (`nats` feature).
 - JSON serializer, and MessagePack (`msgpack` feature).

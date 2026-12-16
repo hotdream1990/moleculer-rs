@@ -31,6 +31,7 @@ pub enum Kind {
     Action {
         name: Option<LitStr>,
         timeout: Option<LitInt>,
+        fallback: Option<LitStr>,
     },
     Event {
         name: LitStr,
@@ -60,20 +61,26 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
     if path.is_ident("event") {
         return attr.parse_args_with(event_args).map(Some);
     }
-    let (mut name, mut timeout) = (None, None);
+    let (mut name, mut timeout, mut fallback) = (None, None, None);
     if !matches!(attr.meta, syn::Meta::Path(_)) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("name") {
                 name = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("timeout") {
                 timeout = Some(meta.value()?.parse()?);
+            } else if meta.path.is_ident("fallback") {
+                fallback = Some(meta.value()?.parse()?);
             } else {
-                return Err(meta.error("expected `name` or `timeout` (ms)"));
+                return Err(meta.error("expected `name`, `timeout` (ms) or `fallback`"));
             }
             Ok(())
         })?;
     }
-    Ok(Some(Kind::Action { name, timeout }))
+    Ok(Some(Kind::Action {
+        name,
+        timeout,
+        fallback,
+    }))
 }
 
 fn event_args(input: ParseStream) -> syn::Result<Kind> {

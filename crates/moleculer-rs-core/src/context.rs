@@ -41,6 +41,10 @@ pub struct CallOptions {
     pub node_id: Option<String>,
     /// Meta merged over the parent meta.
     pub meta: Option<Map<String, Value>>,
+    /// Retries for this call. Needs a broker [`RetryPolicy`](crate::RetryPolicy).
+    pub retries: Option<u32>,
+    /// Response returned when the request fails.
+    pub fallback: Option<Value>,
 }
 
 /// Options of [`ServiceBroker::emit_with`] and [`ServiceBroker::broadcast_with`].

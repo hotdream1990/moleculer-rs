@@ -156,6 +156,13 @@ impl Error {
         .retryable()
     }
 
+    /// A bulkhead queue is full.
+    pub fn queue_is_full(action: &str, node_id: &str) -> Self {
+        let message = format!("Queue is full. Request '{action}' is rejected.");
+        let data = json!({ "action": action, "nodeID": node_id });
+        Self::of("QueueIsFullError", message, 429, "QUEUE_FULL", Some(data)).retryable()
+    }
+
     /// The parent context ran out of time before this call started.
     pub fn request_skipped(action: &str, node_id: &str) -> Self {
         let message =
