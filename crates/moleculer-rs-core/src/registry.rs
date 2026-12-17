@@ -1,6 +1,9 @@
 // Ported from moleculerjs/moleculer src/registry/*.js
 
-use std::sync::{Arc, Mutex, MutexGuard, atomic::AtomicUsize};
+use std::sync::{
+    Arc, Mutex, MutexGuard,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use arc_swap::ArcSwap;
 use serde_json::Value;
@@ -35,7 +38,8 @@ pub(crate) struct ActionEndpoint {
     pub handler: ActionHandler,
     /// Fallback of a local action.
     pub fallback: Option<FallbackHandler>,
-    pub circuit: Circuit,
+    /// Shared with the endpoint that replaces this one when its node updates its services.
+    pub circuit: Arc<Circuit>,
 }
 
 impl ActionEndpoint {
@@ -46,7 +50,7 @@ impl ActionEndpoint {
             def,
             handler,
             fallback: None,
-            circuit: Circuit::new(),
+            circuit: Arc::new(Circuit::new()),
         }
     }
 }
@@ -95,6 +99,11 @@ impl<T: Endpoint> EndpointList<T> {
             internal: name.starts_with('$'),
             strategy,
         }
+    }
+
+    fn keep_position(&self, old: &Self) {
+        self.counter
+            .store(old.counter.load(Ordering::Relaxed), Ordering::Relaxed);
     }
 
     fn push(&mut self, ep: Arc<T>, local: bool) {
@@ -189,13 +198,23 @@ impl Registry {
         let mut services = self.lock();
         change(&mut services);
         let mut catalog = build(&services);
+        let old = self.catalog.load();
         // As Moleculer, an action keeps its (empty) list after its last endpoint leaves, so
         // calls fail with ServiceNotAvailableError rather than ServiceNotFoundError.
-        for name in self.catalog.load().actions.keys() {
-            if !catalog.actions.contains_key(name) {
-                catalog
-                    .actions
-                    .insert(name.clone(), EndpointList::new(name, None));
+        for (name, list) in &old.actions {
+            match catalog.actions.get(name) {
+                // The round-robin position survives a change, as the strategy does there.
+                Some(new) => new.keep_position(list),
+                None => {
+                    let empty = EndpointList::new(name, None);
+                    catalog.actions.insert(name.clone(), empty);
+                }
+            }
+        }
+        for old in &old.events {
+            let same = |l: &&EventList| l.name == old.name && l.group == old.group;
+            if let Some(new) = catalog.events.iter().find(same) {
+                new.endpoints.keep_position(&old.endpoints);
             }
         }
         self.catalog.store(Arc::new(catalog));
@@ -213,9 +232,18 @@ impl Registry {
         self.update(|s| s.retain(|s| !(&*s.node_id == node_id && &*s.name == name)));
     }
 
-    /// Replaces every service of a remote node.
-    pub fn replace_node(&self, node_id: &str, entries: Vec<ServiceEntry>) {
+    /// Replaces every service of a remote node. Its actions keep their circuit breaker state,
+    /// as Moleculer keeps it per endpoint name.
+    pub fn replace_node(&self, node_id: &str, mut entries: Vec<ServiceEntry>) {
         self.update(|services| {
+            let node = services.iter().filter(|s| &*s.node_id == node_id);
+            let known: Vec<_> = node.flat_map(|s| &s.actions).cloned().collect();
+            for ep in entries.iter_mut().flat_map(|s| &mut s.actions) {
+                let old = known.iter().find(|o| o.def.name == ep.def.name);
+                if let (Some(old), Some(new)) = (old, Arc::get_mut(ep)) {
+                    new.circuit = old.circuit.clone();
+                }
+            }
             services.retain(|s| &*s.node_id != node_id);
             services.extend(entries);
         });
