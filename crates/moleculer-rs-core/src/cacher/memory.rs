@@ -21,7 +21,8 @@ use crate::{
 const SWEEP_EVERY: u64 = 256;
 
 struct Entry {
-    value: Value,
+    /// Shared, so a read copies it outside the lock.
+    value: Arc<Value>,
     ttl: Option<Duration>,
     expire: Option<Instant>,
     tick: u64,
@@ -68,7 +69,7 @@ impl Store {
 
     fn get(&self, key: &str) -> Option<Value> {
         let Some(metrics) = self.metrics.get() else {
-            return self.lookup(key).0.map(|(value, _)| value);
+            return self.lookup(key).0.map(|(value, _)| Value::clone(&value));
         };
         let timer = metrics.get();
         let (hit, expired) = self.lookup(key);
@@ -80,16 +81,17 @@ impl Store {
             metrics.expired(1);
         }
         timer.end();
-        hit.map(|(value, _)| value)
+        hit.map(|(value, _)| Value::clone(&value))
     }
 
     /// The value and its remaining time, measured before a TTL refresh. Not counted.
     fn get_with_ttl(&self, key: &str) -> Option<(Value, Option<Duration>)> {
-        self.lookup(key).0
+        let (value, left) = self.lookup(key).0?;
+        Some((Value::clone(&value), left))
     }
 
     /// The entry, and whether it was found expired (and removed).
-    fn lookup(&self, key: &str) -> (Option<(Value, Option<Duration>)>, bool) {
+    fn lookup(&self, key: &str) -> (Option<(Arc<Value>, Option<Duration>)>, bool) {
         let mut guard = self.lock();
         let inner = &mut *guard;
         let Some(entry) = inner.map.get_mut(key) else {
@@ -113,7 +115,7 @@ impl Store {
             entry.tick = inner.tick;
             inner.order.insert(entry.tick, key.to_string());
         }
-        (Some((entry.value.clone(), left)), false)
+        (Some((Arc::clone(&entry.value), left)), false)
     }
 
     fn set(&self, key: &str, value: Value, ttl: Option<Duration>) {
@@ -132,7 +134,7 @@ impl Store {
         inner.writes += 1;
         inner.expiring |= ttl.is_some();
         let entry = Entry {
-            value,
+            value: Arc::new(value),
             ttl,
             expire: ttl.map(|t| Instant::now() + t),
             tick: inner.tick,
