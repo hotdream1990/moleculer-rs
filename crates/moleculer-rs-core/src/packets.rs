@@ -53,6 +53,8 @@ impl PacketType {
     }
 }
 
+// Empty maps and `null` fields are left out when sending: Moleculer reads a missing field as
+// empty (`payload.meta || {}`, `timeout != null`), and every packet gets smaller and cheaper.
 type Obj = Map<String, Value>;
 
 #[derive(Serialize, Deserialize)]
@@ -75,19 +77,38 @@ pub(crate) struct RequestPacket {
     pub action: Arc<str>,
     #[serde(default, deserialize_with = "any_value")]
     pub params: Value,
-    #[serde(default, deserialize_with = "or_default")]
+    #[serde(
+        default,
+        deserialize_with = "or_default",
+        skip_serializing_if = "Map::is_empty"
+    )]
     pub meta: Obj,
-    #[serde(default, deserialize_with = "or_default")]
+    #[serde(
+        default,
+        deserialize_with = "or_default",
+        skip_serializing_if = "Map::is_empty"
+    )]
     pub headers: Obj,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout: Option<f64>,
     #[serde(default, deserialize_with = "or_default")]
     pub level: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tracing: Option<bool>,
-    #[serde(rename = "parentID", default, deserialize_with = "opt_arc_str")]
+    #[serde(
+        rename = "parentID",
+        default,
+        deserialize_with = "opt_arc_str",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub parent_id: Option<Arc<str>>,
     #[serde(rename = "requestID", default, deserialize_with = "opt_arc_str")]
     pub request_id: Option<Arc<str>>,
-    #[serde(default, deserialize_with = "opt_arc_str")]
+    #[serde(
+        default,
+        deserialize_with = "opt_arc_str",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub caller: Option<Arc<str>>,
     /// `true` on stream chunks, `false` on the last packet of a stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -110,9 +131,17 @@ pub(crate) struct ResponsePacket {
     pub data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<Error>,
-    #[serde(default, deserialize_with = "or_default")]
+    #[serde(
+        default,
+        deserialize_with = "or_default",
+        skip_serializing_if = "Map::is_empty"
+    )]
     pub meta: Obj,
-    #[serde(default, deserialize_with = "or_default")]
+    #[serde(
+        default,
+        deserialize_with = "or_default",
+        skip_serializing_if = "Map::is_empty"
+    )]
     pub headers: Obj,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<bool>,
@@ -135,18 +164,36 @@ pub(crate) struct EventPacket {
     pub groups: Option<Vec<String>>,
     #[serde(default, deserialize_with = "or_default")]
     pub broadcast: bool,
-    #[serde(default, deserialize_with = "or_default")]
+    #[serde(
+        default,
+        deserialize_with = "or_default",
+        skip_serializing_if = "Map::is_empty"
+    )]
     pub meta: Obj,
-    #[serde(default, deserialize_with = "or_default")]
+    #[serde(
+        default,
+        deserialize_with = "or_default",
+        skip_serializing_if = "Map::is_empty"
+    )]
     pub headers: Obj,
     #[serde(default, deserialize_with = "or_default")]
     pub level: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tracing: Option<bool>,
-    #[serde(rename = "parentID", default, deserialize_with = "opt_arc_str")]
+    #[serde(
+        rename = "parentID",
+        default,
+        deserialize_with = "opt_arc_str",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub parent_id: Option<Arc<str>>,
     #[serde(rename = "requestID", default, deserialize_with = "opt_arc_str")]
     pub request_id: Option<Arc<str>>,
-    #[serde(default, deserialize_with = "opt_arc_str")]
+    #[serde(
+        default,
+        deserialize_with = "opt_arc_str",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub caller: Option<Arc<str>>,
     #[serde(rename = "needAck")]
     pub need_ack: Option<bool>,
