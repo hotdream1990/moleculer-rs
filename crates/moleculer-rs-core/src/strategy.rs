@@ -167,20 +167,16 @@ impl Hint<'_> {
 impl Strategy {
     /// Shard keys of a request: the global strategy's `key` path in params (or in meta with a
     /// `#` prefix), and those of the strategies set on single actions and events.
+    #[inline]
     pub(crate) fn shard_key(&self, params: &Value, meta: &Meta) -> Keys {
         let global = match self {
             Self::Shard(o) => key_at(&o.key, params, meta),
             _ => None,
         };
-        let mut listed = Vec::new();
-        if LISTED_USED.load(Ordering::Relaxed) {
-            let specs = LISTED_SPECS.lock().unwrap_or_else(|e| e.into_inner());
-            for spec in specs.iter() {
-                if let Some(key) = key_at(spec, params, meta) {
-                    listed.push((spec.clone(), key));
-                }
-            }
-        }
+        let listed = match LISTED_USED.load(Ordering::Relaxed) {
+            true => listed_keys(params, meta),
+            false => Vec::new(),
+        };
         Keys { global, listed }
     }
 
@@ -318,6 +314,14 @@ impl Strategy {
             }
         }
     }
+}
+
+/// Keys of the requests for the shard strategies of single actions and events.
+#[cold]
+fn listed_keys(params: &Value, meta: &Meta) -> Vec<(Arc<str>, String)> {
+    let specs = LISTED_SPECS.lock().unwrap_or_else(|e| e.into_inner());
+    let key = |spec: &Arc<str>| Some((spec.clone(), key_at(spec, params, meta)?));
+    specs.iter().filter_map(key).collect()
 }
 
 /// Value at the key spec of a request, as JS `String(key)`; none for an empty spec.

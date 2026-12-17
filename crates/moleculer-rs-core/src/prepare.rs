@@ -31,6 +31,8 @@ pub(crate) struct Prepared {
     pub stopped: Vec<Hook>,
     /// `$dependencyTimeout` setting; `None` (or zero) uses the broker's.
     pub dependency_timeout: Option<Duration>,
+    /// `$dependencyInterval` setting; `None` (or zero) uses the broker's.
+    pub dependency_interval: Option<Duration>,
     /// `$shutdownTimeout` setting; `None` (or zero) uses the broker's.
     pub shutdown_timeout: Option<Duration>,
 }
@@ -78,18 +80,14 @@ pub(crate) fn prepare_with(
     let service_hooks = svc.hooks;
     // `$cache`: default cache of the actions that set none.
     let default_cache = CacheOptions::from_info(svc.settings.get("$cache"));
-    let dependency_timeout = svc
-        .settings
-        .get("$dependencyTimeout")
-        .and_then(Value::as_f64)
-        .filter(|ms| *ms > 0.0)
-        .map(|ms| Duration::from_secs_f64(ms / 1000.0));
-    let shutdown_timeout = svc
-        .settings
-        .get("$shutdownTimeout")
-        .and_then(Value::as_f64)
-        .filter(|ms| *ms > 0.0)
-        .map(|ms| Duration::from_secs_f64(ms / 1000.0));
+    let millis = |key: &str| {
+        let ms = svc.settings.get(key).and_then(Value::as_f64);
+        ms.filter(|ms| *ms > 0.0)
+            .map(|ms| Duration::from_secs_f64(ms / 1000.0))
+    };
+    let dependency_timeout = millis("$dependencyTimeout");
+    let dependency_interval = millis("$dependencyInterval");
+    let shutdown_timeout = millis("$shutdownTimeout");
     let endpoints = svc.actions.into_iter().map(|action| {
         let def = ActionDef {
             name: format!("{prefix}{}", action.name).into(),
@@ -110,7 +108,10 @@ pub(crate) fn prepare_with(
             .iter()
             .fold(action.handler, |h, mw| mw.local_action(h, &def));
         let handler = hooks::wrap(handler, &action.name, &service_hooks, &action.hooks);
-        let handler = validator::wrap(handler, &def);
+        let handler = match options.validator {
+            true => validator::wrap(handler, &def),
+            false => handler,
+        };
         let handler = wrap_outer(handler, outer, &def, action.fallback.as_ref());
         Arc::new(ActionEndpoint {
             fallback: action.fallback,
@@ -134,7 +135,10 @@ pub(crate) fn prepare_with(
         let handler = inner
             .iter()
             .fold(event.handler, |h, mw| mw.local_event(h, &def));
-        let handler = validator::wrap_event(handler, &def);
+        let handler = match options.validator {
+            true => validator::wrap_event(handler, &def),
+            false => handler,
+        };
         let mut handler = outer.iter().fold(handler, |h, mw| mw.local_event(h, &def));
         if let Some(wait) = event.debounce {
             handler = debounce(handler, wait, def.name.clone());
@@ -182,6 +186,7 @@ pub(crate) fn prepare_with(
         started: svc.started,
         stopped: svc.stopped,
         dependency_timeout,
+        dependency_interval,
         shutdown_timeout,
     }
 }
