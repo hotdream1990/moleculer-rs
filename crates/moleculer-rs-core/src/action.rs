@@ -4,7 +4,7 @@ use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use serde_json::Value;
 
-use crate::{CacheOptions, Context, Error, Result, hooks::Hooks};
+use crate::{CacheOptions, Context, Error, Result, Visibility, hooks::Hooks};
 
 /// Boxed `Send` future.
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -23,6 +23,7 @@ pub struct Action {
     pub(crate) fallback: Option<FallbackHandler>,
     pub(crate) cache: Option<CacheOptions>,
     pub(crate) params: Option<Value>,
+    pub(crate) visibility: Visibility,
     pub(crate) hooks: Hooks,
 }
 
@@ -45,8 +46,15 @@ impl Action {
             fallback: None,
             cache: None,
             params: None,
+            visibility: Visibility::default(),
             hooks: Hooks::default(),
         }
+    }
+
+    /// Sets who may call the action; see [`Visibility`].
+    pub fn visibility(mut self, visibility: Visibility) -> Self {
+        self.visibility = visibility;
+        self
     }
 
     /// Overrides the broker request timeout for this action.

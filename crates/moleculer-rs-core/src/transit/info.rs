@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Transit, lock, nodes::Node, remote_handler};
 use crate::{
-    ActionDef, CacheOptions, EventDef, Result, ServiceBroker,
+    ActionDef, CacheOptions, EventDef, Result, ServiceBroker, Visibility,
     packets::{ClientInfo, InfoPacket, PacketType, ServiceInfo},
     registry::{ActionEndpoint, EventEndpoint, ServiceEntry},
 };
@@ -105,13 +105,20 @@ impl ServiceBroker {
                 .full_name
                 .clone()
                 .unwrap_or_else(|| versioned(&svc.name, &svc.version));
-            let actions = svc.actions.iter().map(|(action, info)| {
+            // Protected and private actions of other nodes are not callable from here.
+            let visible = svc.actions.iter().filter_map(|(action, info)| {
+                let visibility = Visibility::parse(info.get("visibility").and_then(Value::as_str));
+                matches!(visibility, Visibility::Published | Visibility::Public)
+                    .then_some((action, info, visibility))
+            });
+            let actions = visible.map(|(action, info, visibility)| {
                 let def = ActionDef {
                     name: action.as_str().into(),
                     service: name.clone(),
                     timeout: None,
                     cache: CacheOptions::from_info(info.get("cache")),
                     params: info.get("params").filter(|p| p.is_object()).cloned(),
+                    visibility,
                 };
                 let handler = self
                     .middlewares()
@@ -169,6 +176,9 @@ pub(crate) fn describe(s: ServiceEntry) -> ServiceInfo {
         }
         if let Some(params) = &a.def.params {
             info["params"] = params.clone();
+        }
+        if a.def.visibility != Visibility::Published {
+            info["visibility"] = a.def.visibility.as_str().into();
         }
         (a.def.name.to_string(), info)
     });

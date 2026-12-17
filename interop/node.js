@@ -72,6 +72,8 @@ broker.createService({
 		fail() {
 			throw new Errors.MoleculerClientError("JS says no", 418, "JS_NO", { why: "test" });
 		},
+		// Only the JS node may call it: the Rust node must not register it.
+		secret: { visibility: "protected", handler: () => "secret" },
 		echo(ctx) {
 			const out = new PassThrough();
 			ctx.stream.on("data", chunk => out.write(Buffer.from(chunk.toString().toUpperCase())));
@@ -157,6 +159,10 @@ broker.createService({
 	}
 	const services = await broker.call("$node.services", { skipInternal: true, withActions: true }, { nodeID: "rust-node" });
 	check("$node.services on rust", services.some(s => s.name === "rust-greeter" && s.actions["rust-greeter.add"]), services);
+
+	const internal = broker.registry.getActionEndpoints("rust-greeter.internal");
+	check("protected Rust action not registered", !internal || internal.count() === 0, internal && internal.count());
+	check("protected JS action callable locally", (await broker.call("js-math.secret")) === "secret");
 
 	const rustNode = broker.registry.nodes.get("rust-node");
 	check("rust node info", rustNode && rustNode.client.type === "rust", rustNode && rustNode.client);

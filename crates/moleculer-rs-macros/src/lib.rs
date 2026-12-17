@@ -19,6 +19,8 @@ use parse::{CacheSpec, Kind, handler_shape, service_args, take_kind};
 /// `#[action(fallback = "method")]` answers with `async fn method(&self, ctx, err)` when a call fails.
 /// `#[action(cache = true)]` caches results by all params, `#[action(cache(keys = ["id", "#user"], ttl = 30))]`
 /// by those params (and `#meta` paths) with a TTL in seconds. Both need a broker cacher.
+/// `#[action(visibility = "protected")]` sets who may call it: `published` (default), `public`,
+/// `protected` (this node only) or `private` (not registered).
 ///
 /// ```ignore
 /// #[service(name = "math", version = 1)]
@@ -82,6 +84,7 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                 fallback,
                 cache,
                 params,
+                visibility,
             } => {
                 let call = invoke(ident, handler_shape(method)?);
                 let name = name.map_or_else(|| ident.to_string(), |n| n.value());
@@ -94,6 +97,8 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                 let fallback = fallback
                     .map(|f| f.parse::<syn::Ident>().map(|f| fallback_call(&f)))
                     .transpose()?;
+                let visibility =
+                    visibility.map(|v| quote!(.visibility(::moleculer_rs::Visibility::#v)));
                 quote!(.action(::moleculer_rs::Action::new(#name, {
                     let this = this.clone();
                     move |ctx: ::moleculer_rs::Context| {
@@ -103,7 +108,7 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                             ::moleculer_rs::serde_json::to_value(res).map_err(::moleculer_rs::Error::from)
                         }
                     }
-                }) #timeout #fallback #cache #params))
+                }) #timeout #fallback #cache #params #visibility))
             }
             Kind::Event {
                 name,

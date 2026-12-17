@@ -56,6 +56,7 @@ pub enum Kind {
         fallback: Option<LitStr>,
         cache: Option<CacheSpec>,
         params: Option<LitStr>,
+        visibility: Option<syn::Ident>,
     },
     Event {
         name: LitStr,
@@ -99,7 +100,7 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
         return Ok(Some(Kind::Hook { which, pattern }));
     }
     let (mut name, mut timeout, mut fallback, mut cache) = (None, None, None, None);
-    let mut params = None;
+    let (mut params, mut visibility) = (None, None);
     if !matches!(attr.meta, syn::Meta::Path(_)) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("name") {
@@ -112,9 +113,19 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
                 cache = cache_spec(&meta)?;
             } else if meta.path.is_ident("params") {
                 params = Some(meta.value()?.parse()?);
+            } else if meta.path.is_ident("visibility") {
+                let value: LitStr = meta.value()?.parse()?;
+                let variant = match value.value().as_str() {
+                    "published" => "Published",
+                    "public" => "Public",
+                    "protected" => "Protected",
+                    "private" => "Private",
+                    _ => return Err(meta.error("expected published, public, protected or private")),
+                };
+                visibility = Some(syn::Ident::new(variant, value.span()));
             } else {
                 return Err(meta.error(
-                    "expected `name`, `timeout` (ms), `fallback`, `cache` or `params` (JSON)",
+                    "expected `name`, `timeout` (ms), `fallback`, `cache`, `params` (JSON) or `visibility`",
                 ));
             }
             Ok(())
@@ -126,6 +137,7 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
         fallback,
         cache,
         params,
+        visibility,
     }))
 }
 

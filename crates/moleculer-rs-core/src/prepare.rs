@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use tokio::task::AbortHandle;
 
 use crate::{
-    ActionDef, EventDef, EventHandler, Hook, Middleware, Service, Version, hooks,
+    ActionDef, EventDef, EventHandler, Hook, Middleware, Service, Version, Visibility, hooks,
     registry::{ActionEndpoint, EventEndpoint, ServiceEntry},
     validator,
 };
@@ -35,25 +35,30 @@ pub(crate) fn prepare(
     let group: Arc<str> = svc.name.as_str().into();
     let (inner, outer) = middlewares.split_at(user.min(middlewares.len()));
     let service_hooks = svc.hooks;
-    let actions = svc.actions.into_iter().map(|action| {
-        let def = ActionDef {
-            name: format!("{name}.{}", action.name).into(),
-            service: name.clone(),
-            timeout: action.timeout,
-            cache: action.cache,
-            params: action.params,
-        };
-        let handler = inner
-            .iter()
-            .fold(action.handler, |h, mw| mw.local_action(h, &def));
-        let handler = hooks::wrap(handler, &action.name, &service_hooks, &action.hooks);
-        let handler = validator::wrap(handler, &def);
-        let handler = outer.iter().fold(handler, |h, mw| mw.local_action(h, &def));
-        Arc::new(ActionEndpoint {
-            fallback: action.fallback,
-            ..ActionEndpoint::new(node_id.clone(), true, def, handler)
-        })
-    });
+    // As in Moleculer, private actions are not registered.
+    let public = svc.actions.into_iter();
+    let actions = public
+        .filter(|a| a.visibility != Visibility::Private)
+        .map(|action| {
+            let def = ActionDef {
+                name: format!("{name}.{}", action.name).into(),
+                service: name.clone(),
+                timeout: action.timeout,
+                cache: action.cache,
+                params: action.params,
+                visibility: action.visibility,
+            };
+            let handler = inner
+                .iter()
+                .fold(action.handler, |h, mw| mw.local_action(h, &def));
+            let handler = hooks::wrap(handler, &action.name, &service_hooks, &action.hooks);
+            let handler = validator::wrap(handler, &def);
+            let handler = outer.iter().fold(handler, |h, mw| mw.local_action(h, &def));
+            Arc::new(ActionEndpoint {
+                fallback: action.fallback,
+                ..ActionEndpoint::new(node_id.clone(), true, def, handler)
+            })
+        });
     let events = svc.events.into_iter().map(|event| {
         let def = EventDef {
             name: event.name.into(),

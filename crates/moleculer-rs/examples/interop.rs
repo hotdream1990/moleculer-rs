@@ -58,6 +58,12 @@ impl Greeter {
         Ok(p.a + p.b)
     }
 
+    /// Only this node may call it: the JS node must not register it.
+    #[action(visibility = "protected")]
+    async fn internal(&self, _ctx: Context) -> Result<bool> {
+        Ok(true)
+    }
+
     #[action(params = r#"{ "name": "string|min:3" }"#)]
     async fn checked(&self, ctx: Context) -> Result<Value> {
         Ok(ctx.params["name"].clone())
@@ -242,6 +248,12 @@ async fn main() -> Result<()> {
             check("error from js", ok, &err);
         }
     }
+
+    let local = broker.call("rust-greeter.internal", ()).await;
+    check("protected action called locally", local.is_ok(), &local);
+    let hidden = broker.call("js-math.secret", ()).await;
+    let ok = matches!(&hidden, Err(err) if err.name == "ServiceNotFoundError");
+    check("protected JS action not registered", ok, &hidden);
 
     let pong = broker.ping("js-node", Duration::from_secs(2)).await;
     let ok = pong.as_ref().is_some_and(|p| p["nodeID"] == "js-node");

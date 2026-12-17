@@ -20,6 +20,44 @@ pub struct ActionDef {
     pub cache: Option<CacheOptions>,
     /// Params schema, if set.
     pub params: Option<serde_json::Value>,
+    /// Who may call it.
+    pub visibility: Visibility,
+}
+
+/// Who may call an action, as Moleculer's `visibility`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Visibility {
+    /// Callable from any node, and published by API gateways. The default.
+    #[default]
+    Published,
+    /// Callable from any node, but not published by API gateways.
+    Public,
+    /// Callable from this node only: other nodes do not register it.
+    Protected,
+    /// Not registered at all, so not callable through the broker.
+    Private,
+}
+
+impl Visibility {
+    /// The Moleculer name, e.g. `protected`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Published => "published",
+            Self::Public => "public",
+            Self::Protected => "protected",
+            Self::Private => "private",
+        }
+    }
+
+    /// Reads a Moleculer name; anything else is `Published`.
+    pub(crate) fn parse(name: Option<&str>) -> Self {
+        match name {
+            Some("public") => Self::Public,
+            Some("protected") => Self::Protected,
+            Some("private") => Self::Private,
+            _ => Self::Published,
+        }
+    }
 }
 
 /// Event subscription as seen by middlewares.
