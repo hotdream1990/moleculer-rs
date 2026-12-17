@@ -226,13 +226,16 @@ fn service_list(ctx: &Context) -> Value {
         let info = describe(svc);
         let mut item = json!({
             "name": info.name,
-            "version": info.version,
             "fullName": info.full_name,
             "settings": info.settings,
             "metadata": info.metadata,
             "local": local,
             "available": true,
         });
+        // An unversioned service has no `version` key, as in Moleculer's JSON answers.
+        if !info.version.is_null() {
+            item["version"] = info.version;
+        }
         match grouping {
             true => item["nodes"] = json!([node_id]),
             false => item["nodeID"] = json!(node_id),

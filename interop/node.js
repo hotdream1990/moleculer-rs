@@ -420,6 +420,7 @@ const ask = (action, params, nodeID) => broker.call(action, params, { nodeID });
 async function listChecks() {
 	await actionListChecks();
 	await eventListChecks();
+	await serviceListChecks();
 	await listFlagChecks();
 }
 
@@ -452,6 +453,26 @@ async function eventListChecks() {
 		}
 	}
 	check("$node.events answered by Rust has the keys of a JS node", diffs.length === 0, diffs);
+}
+
+async function serviceListChecks() {
+	const diffs = [];
+	const combos = [{}, { grouping: false }, { withActions: true, withEvents: true }, { withActions: true, withEvents: true, grouping: false }, { onlyAvailable: true }];
+	for (const combo of combos) {
+		const params = { onlyLocal: true, skipInternal: true, ...combo };
+		const [js, rs] = [wire(await ask("$node.services", params, "js-node")), await ask("$node.services", params, "rust-node")];
+		const [a, b] = [js.find(i => i.name === "js-eq"), rs.find(i => i.name === "rust-eq")];
+		const label = JSON.stringify(combo);
+		diffs.push(...keyDiff(`$node.services ${label} item`, a, b));
+		if (combo.withActions) {
+			const actionNames = (item, prefix) => sorted(Object.keys(item.actions).map(k => k.replace(prefix, "")));
+			if (!same(actionNames(a, "js-eq."), actionNames(b, "rust-eq."))) diffs.push(`$node.services ${label} action names differ`);
+			diffs.push(...keyDiff("$node.services action full", a.actions["js-eq.full"], b.actions["rust-eq.full"]));
+			diffs.push(...keyDiff("$node.services event ev", a.events["js-eq.ev"], b.events["rust-eq.ev"]));
+			diffs.push(...keyDiff("$node.services event ev2", a.events["js-eq.ev2"], b.events["rust-eq.ev2"]));
+		}
+	}
+	check("$node.services answered by Rust has the keys of a JS node", diffs.length === 0, diffs);
 }
 
 
