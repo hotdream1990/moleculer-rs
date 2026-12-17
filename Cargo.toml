@@ -9,7 +9,6 @@ rust-version = "1.91"
 license = "MIT"
 authors = ["moleculer-rs contributors"]
 repository = "https://github.com/hotdream1990/moleculer-rs"
-homepage = "https://github.com/hotdream1990/moleculer-rs"
 
 [workspace.dependencies]
 moleculer-rs-core = { path = "crates/moleculer-rs-core", version = "0.1.0" }
