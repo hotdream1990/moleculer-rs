@@ -36,8 +36,11 @@ impl ServiceBroker {
             }),
             service: None,
             params: p.data,
-            meta: Meta::from_map(p.meta),
-            headers: p.headers,
+            meta: {
+                let meta = Meta::from_map(p.meta);
+                meta.set_headers(p.headers);
+                meta
+            },
             level: p.level.max(1),
             parent_id: p.parent_id,
             caller: p.caller,
@@ -108,7 +111,7 @@ impl ServiceBroker {
             groups,
             broadcast,
             meta: base.meta.to_map(),
-            headers: base.headers.clone(),
+            headers: base.meta.headers(),
             level: base.level,
             tracing: base.tracing,
             parent_id: base.parent_id.clone(),

@@ -137,13 +137,13 @@ impl Greeter {
     #[action]
     async fn headers(&self, ctx: Context) -> Result<Value> {
         ctx.set_response_header("x-rust", 1);
-        Ok(json!({ "headers": ctx.headers, "local": ctx.local("seen") }))
+        Ok(json!({ "headers": ctx.headers(), "local": ctx.local("seen") }))
     }
 
     #[event("js.headers")]
     async fn js_headers(&self, ctx: Context) -> Result<()> {
-        let ok = ctx.headers.get("h") == Some(&json!("js"));
-        check("event headers from js", ok, &ctx.headers);
+        let ok = ctx.header("h") == Some(json!("js"));
+        check("event headers from js", ok, ctx.headers());
         Ok(())
     }
 

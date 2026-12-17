@@ -64,7 +64,7 @@ impl ServiceBroker {
         let node_id = ctx.node_id.clone();
         let meta = ctx.meta.clone();
         let regenerate = self.0.error_regenerator.clone();
-        let mut headers = ctx.headers;
+        let mut headers = ctx.meta.headers();
         let (stream, seq) = match &ctx.stream {
             Some(s) => streams::open(&mut headers, s),
             None => (None, None),
@@ -148,6 +148,7 @@ impl ServiceBroker {
     pub(super) fn handle_request(&self, p: RequestPacket, stream: Option<Stream>) {
         let (id, sender) = (p.id.clone(), p.sender.clone());
         let meta = Meta::from_map(p.meta);
+        meta.set_headers(streams::without_markers(p.headers));
         let answer: BoxFuture<Result<Value>> =
             match self.registry().local_action(&p.action, self.node_id()) {
                 Ok(ep) => (ep.handler)(Context {
@@ -159,7 +160,6 @@ impl ServiceBroker {
                     service: Some(ep.def.service.clone()),
                     params: p.params,
                     meta: meta.clone(),
-                    headers: streams::without_markers(p.headers),
                     level: p.level.max(1),
                     request_id: p.request_id.unwrap_or(p.id),
                     parent_id: p.parent_id,

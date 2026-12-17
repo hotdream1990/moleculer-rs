@@ -20,37 +20,22 @@ impl ServiceBroker {
         params: impl Into<Value>,
         opts: CallOptions,
     ) -> Result<Stream> {
-        let (_, stream) = self.call_full(action, params.into(), opts, None).await?;
+        let (_, stream) = self
+            .call_full(action, params.into(), opts, None, false)
+            .await?;
         stream.ok_or_else(|| Error::server(format!("'{action}' did not answer with a stream")))
     }
 
-    /// A call through the middlewares' `call` hooks, if any.
+    /// A call; `hooks` runs it through the middlewares' `call` hooks first.
     pub(crate) fn call_inner<'a>(
         &'a self,
         action: &'a str,
         params: Value,
         opts: CallOptions,
         parent: Option<&'a Context>,
+        hooks: bool,
     ) -> impl Future<Output = Result<Value>> + Send + 'a {
-        match &self.0.outgoing.call {
-            Some(call) => Either::Left(call(CallRequest {
-                action: action.to_owned(),
-                params,
-                opts,
-                parent: parent.cloned(),
-            })),
-            None => Either::Right(self.call_direct(action, params, opts, parent)),
-        }
-    }
-
-    pub(crate) fn call_direct<'a>(
-        &'a self,
-        action: &'a str,
-        params: Value,
-        opts: CallOptions,
-        parent: Option<&'a Context>,
-    ) -> impl Future<Output = Result<Value>> + Send + 'a {
-        let call = self.call_full(action, params, opts, parent);
+        let call = self.call_full(action, params, opts, parent, hooks);
         call.map(|res| res.map(|(value, _)| value))
     }
 
@@ -62,30 +47,51 @@ impl ServiceBroker {
         params: Value,
         opts: CallOptions,
         parent: Option<&'a Context>,
+        hooks: bool,
     ) -> impl Future<Output = Result<(Value, Option<Stream>)>> + Send + 'a {
+        // Through the middlewares on the boxed path, so plain calls keep their future as is.
+        if let Some(call) = self.0.outgoing.call.as_ref().filter(|_| hooks) {
+            let req = CallRequest {
+                action: action.to_owned(),
+                params,
+                opts,
+                parent: parent.cloned(),
+            };
+            let res = call(req);
+            return Either::Left(boxed(async move { Ok((res.await?, None)) }));
+        }
         // Moleculer calls without params get `{}`.
         let params = if params.is_null() {
             Value::Object(Map::new())
         } else {
             params
         };
-        if self.0.options.retry_policy.is_some_and(|p| p.enabled) || opts.fallback.is_some() {
+        if self
+            .0
+            .options
+            .retry_policy
+            .as_ref()
+            .is_some_and(|p| p.enabled)
+            || opts.fallback.is_some()
+        {
             return Either::Left(boxed(self.call_resilient(action, params, opts, parent)));
         }
         let mut ctx = Context::create(self, params, opts.meta, opts.timeout, parent);
         ctx.stream = opts.stream;
-        ctx.headers = opts.headers.unwrap_or_default();
+        if let Some(headers) = opts.headers {
+            ctx.meta.set_headers(headers);
+        }
         let ep = match self.endpoint(action, opts.node_id.as_deref(), &ctx) {
             Ok(ep) => ep,
             Err(err) => return Either::Left(boxed(async { Err(err) })),
         };
         self.bind(&mut ctx, &ep, opts.node_id.is_none());
         // The action has a retry policy of its own: go the resilient way from the start.
-        if ep.def.retry_policy.is_some_and(|p| p.enabled) {
+        if ep.def.retry_policy.as_ref().is_some_and(|p| p.enabled) {
             let params = std::mem::take(&mut ctx.params);
             let opts = CallOptions {
                 meta: Some(ctx.meta.to_map()),
-                headers: Some(std::mem::take(&mut ctx.headers)),
+                headers: Some(ctx.meta.headers()),
                 stream: ctx.stream.take(),
                 ..opts
             };
@@ -125,7 +131,9 @@ impl ServiceBroker {
             let meta = opts.meta.clone();
             let mut ctx = Context::create(self, params.clone(), meta, opts.timeout, parent);
             ctx.stream = opts.stream.clone();
-            ctx.headers = opts.headers.clone().unwrap_or_default();
+            if let Some(headers) = &opts.headers {
+                ctx.meta.set_headers(headers.clone());
+            }
             let ep = match self.endpoint(action, opts.node_id.as_deref(), &ctx) {
                 Ok(ep) => ep,
                 Err(err) => break err,

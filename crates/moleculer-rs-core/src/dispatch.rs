@@ -17,7 +17,7 @@ impl ServiceBroker {
         action: &'a str,
         params: impl Into<Value>,
     ) -> impl Future<Output = Result<Value>> + Send + 'a {
-        self.call_inner(action, params.into(), CallOptions::default(), None)
+        self.call_inner(action, params.into(), CallOptions::default(), None, true)
     }
 
     /// Calls an action with options.
@@ -27,7 +27,7 @@ impl ServiceBroker {
         params: impl Into<Value>,
         opts: CallOptions,
     ) -> impl Future<Output = Result<Value>> + Send + 'a {
-        self.call_inner(action, params.into(), opts, None)
+        self.call_inner(action, params.into(), opts, None, true)
     }
 
     /// Calls several actions at once; fails with the first error, like Moleculer's `mcall`.
@@ -60,6 +60,7 @@ impl ServiceBroker {
             EventOptions::default(),
             EventType::Emit,
             None,
+            true,
         )
         .await
     }
@@ -71,7 +72,7 @@ impl ServiceBroker {
         data: impl Into<Value>,
         opts: EventOptions,
     ) -> Result<()> {
-        self.event_inner(event, data.into(), opts, EventType::Emit, None)
+        self.event_inner(event, data.into(), opts, EventType::Emit, None, true)
             .await
     }
 
@@ -83,6 +84,7 @@ impl ServiceBroker {
             EventOptions::default(),
             EventType::Broadcast,
             None,
+            true,
         )
         .await
     }
@@ -94,15 +96,22 @@ impl ServiceBroker {
         data: impl Into<Value>,
         opts: EventOptions,
     ) -> Result<()> {
-        self.event_inner(event, data.into(), opts, EventType::Broadcast, None)
+        self.event_inner(event, data.into(), opts, EventType::Broadcast, None, true)
             .await
     }
 
     /// Sends an event to every handler on this node only.
     pub async fn broadcast_local(&self, event: &str, data: impl Into<Value>) -> Result<()> {
         let opts = EventOptions::default();
-        self.event_inner(event, data.into(), opts, EventType::BroadcastLocal, None)
-            .await
+        self.event_inner(
+            event,
+            data.into(),
+            opts,
+            EventType::BroadcastLocal,
+            None,
+            true,
+        )
+        .await
     }
 
     /// Broadcasts a `$` event to local handlers, as Moleculer's `broadcastLocal` does.
@@ -118,7 +127,8 @@ impl ServiceBroker {
         tokio::spawn(async move { broker.emit_internal(event, payload).await });
     }
 
-    /// An event through the middlewares' `emit` or `broadcast` hooks, if any.
+    /// Sends an event; `hooks` runs it through the middlewares' `emit` or `broadcast` first.
+    /// One async fn for both: each nested async layer costs a copy of the whole future.
     pub(crate) async fn event_inner(
         &self,
         event: &str,
@@ -126,34 +136,23 @@ impl ServiceBroker {
         opts: EventOptions,
         kind: EventType,
         parent: Option<&Context>,
+        hooks: bool,
     ) -> Result<()> {
         let hooked = match kind {
-            EventType::Emit => self.0.outgoing.emit.as_ref(),
-            EventType::Broadcast => self.0.outgoing.broadcast.as_ref(),
-            EventType::BroadcastLocal => None,
+            EventType::Emit if hooks => self.0.outgoing.emit.as_ref(),
+            EventType::Broadcast if hooks => self.0.outgoing.broadcast.as_ref(),
+            _ => None,
         };
         if let Some(send) = hooked {
-            let event = event.to_owned();
-            let parent = parent.cloned();
-            return send(EventRequest {
+            let (event, parent) = (event.to_owned(), parent.cloned());
+            let req = EventRequest {
                 event,
                 data,
                 opts,
                 parent,
-            })
-            .await;
+            };
+            return send(req).await;
         }
-        self.event_direct(event, data, opts, kind, parent).await
-    }
-
-    pub(crate) async fn event_direct(
-        &self,
-        event: &str,
-        data: Value,
-        opts: EventOptions,
-        kind: EventType,
-        parent: Option<&Context>,
-    ) -> Result<()> {
         if let Some(metrics) = self.metrics() {
             metrics.core().count_event(kind, event);
             if matches!(event, "$broker.started" | "$services.changed")
@@ -165,7 +164,9 @@ impl ServiceBroker {
         let broadcast = kind != EventType::Emit;
         let local_only = kind == EventType::BroadcastLocal;
         let mut base = Context::create(self, data, opts.meta, None, parent);
-        base.headers = opts.headers.unwrap_or_default();
+        if let Some(headers) = opts.headers {
+            base.meta.set_headers(headers);
+        }
         let hint = self.hint(&base);
         let endpoints = self
             .registry()

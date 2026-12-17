@@ -21,7 +21,7 @@ impl Outgoing {
                 let broker = broker.ok_or_else(gone)?;
                 let parent = req.parent.as_ref();
                 broker
-                    .call_direct(&req.action, req.params, req.opts, parent)
+                    .call_inner(&req.action, req.params, req.opts, parent, false)
                     .await
             })
         });
@@ -33,7 +33,7 @@ impl Outgoing {
                     let broker = broker.ok_or_else(gone)?;
                     let parent = req.parent.as_ref();
                     broker
-                        .event_direct(&req.event, req.data, req.opts, kind, parent)
+                        .event_inner(&req.event, req.data, req.opts, kind, parent, false)
                         .await
                 })
             })

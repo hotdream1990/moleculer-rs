@@ -47,7 +47,7 @@ pub struct CallOptions {
     pub retries: Option<u32>,
     /// Response returned when the request fails.
     pub fallback: Option<Value>,
-    /// Request headers, read by the handler from [`Context::headers`]. Not passed on to
+    /// Request headers, read by the handler with [`Context::headers`]. Not passed on to
     /// nested calls.
     pub headers: Option<Map<String, Value>>,
 }
@@ -59,7 +59,7 @@ pub struct EventOptions {
     pub groups: Vec<String>,
     /// Meta merged over the parent meta.
     pub meta: Option<Map<String, Value>>,
-    /// Event headers, read by the handlers from [`Context::headers`].
+    /// Event headers, read by the handlers with [`Context::headers`].
     pub headers: Option<Map<String, Value>>,
 }
 
@@ -82,9 +82,6 @@ pub struct Context {
     pub params: Value,
     /// Meta, copied into nested calls and merged back when they finish.
     pub meta: Meta,
-    /// Headers of this request or event (`ctx.headers`). Unlike meta, nested calls do not
-    /// inherit them.
-    pub headers: Map<String, Value>,
     /// Depth in the call chain, starting at 1.
     pub level: u32,
     /// ID shared by the whole call chain.
@@ -113,6 +110,15 @@ impl Context {
         parent: Option<&Context>,
     ) -> Self {
         let id = broker.uid();
+        // Meta is built once: the parent's, then the call's over it.
+        let meta = match parent {
+            Some(parent) => {
+                let mut map = parent.meta.to_map();
+                map.extend(meta.unwrap_or_default());
+                map
+            }
+            None => meta.unwrap_or_default(),
+        };
         let mut ctx = Self {
             id: id.clone(),
             broker: broker.clone(),
@@ -121,8 +127,7 @@ impl Context {
             event: None,
             service: None,
             params,
-            meta: Meta::default(),
-            headers: Map::new(),
+            meta: Meta::from_map(meta),
             level: 1,
             request_id: id,
             parent_id: None,
@@ -133,18 +138,12 @@ impl Context {
             stream: None,
             deadline: None,
         };
-        match parent {
-            Some(parent) => {
-                let mut map = parent.meta.to_map();
-                map.extend(meta.unwrap_or_default());
-                ctx.meta = Meta::from_map(map);
-                ctx.level = parent.level + 1;
-                ctx.request_id = parent.request_id.clone();
-                ctx.parent_id = Some(parent.active_span_id());
-                ctx.tracing = parent.tracing;
-                ctx.caller = parent.service.clone();
-            }
-            None => ctx.meta = Meta::from_map(meta.unwrap_or_default()),
+        if let Some(parent) = parent {
+            ctx.level = parent.level + 1;
+            ctx.request_id = parent.request_id.clone();
+            ctx.parent_id = Some(parent.active_span_id());
+            ctx.tracing = parent.tracing;
+            ctx.caller = parent.service.clone();
         }
         ctx
     }
@@ -152,6 +151,17 @@ impl Context {
     /// Answers the request with a stream instead of the handler's return value.
     pub fn reply_stream(&self, stream: Stream) {
         self.meta.set_reply(stream);
+    }
+
+    /// Headers of this request or event (`ctx.headers`). Unlike meta, nested calls do not
+    /// inherit them.
+    pub fn headers(&self) -> Map<String, Value> {
+        self.meta.headers()
+    }
+
+    /// One header of this request or event.
+    pub fn header(&self, key: &str) -> Option<Value> {
+        self.meta.header(key)
     }
 
     /// A value an earlier hook stored for this context (`ctx.locals`).
@@ -235,7 +245,7 @@ impl Context {
             return Err(Error::max_call_level(self.broker.node_id(), self.level));
         }
         self.broker
-            .call_inner(action, params.into(), opts, Some(self))
+            .call_inner(action, params.into(), opts, Some(self), true)
             .await
     }
 
@@ -243,15 +253,60 @@ impl Context {
     pub async fn emit(&self, event: &str, data: impl Into<Value>) -> Result<()> {
         let opts = EventOptions::default();
         self.broker
-            .event_inner(event, data.into(), opts, EventType::Emit, Some(self))
+            .event_inner(event, data.into(), opts, EventType::Emit, Some(self), true)
             .await
+    }
+
+    /// Emits a balanced event with groups, meta or headers, as a child of this context.
+    pub async fn emit_with(
+        &self,
+        event: &str,
+        data: impl Into<Value>,
+        opts: EventOptions,
+    ) -> Result<()> {
+        let kind = EventType::Emit;
+        self.broker
+            .event_inner(event, data.into(), opts, kind, Some(self), true)
+            .await
+    }
+
+    /// Broadcasts an event with groups, meta or headers, as a child of this context.
+    pub async fn broadcast_with(
+        &self,
+        event: &str,
+        data: impl Into<Value>,
+        opts: EventOptions,
+    ) -> Result<()> {
+        let kind = EventType::Broadcast;
+        self.broker
+            .event_inner(event, data.into(), opts, kind, Some(self), true)
+            .await
+    }
+
+    /// Calls several actions at once as children of this context; fails with the first
+    /// error, like Moleculer's `ctx.mcall`.
+    pub async fn mcall<I, S>(&self, calls: I) -> Result<Vec<Value>>
+    where
+        I: IntoIterator<Item = (S, Value)>,
+        S: AsRef<str>,
+    {
+        let (names, params): (Vec<S>, Vec<Value>) = calls.into_iter().unzip();
+        let calls = names.iter().zip(params);
+        futures_util::future::try_join_all(calls.map(|(a, p)| self.call(a.as_ref(), p))).await
     }
 
     /// Broadcasts an event as a child of this context.
     pub async fn broadcast(&self, event: &str, data: impl Into<Value>) -> Result<()> {
         let opts = EventOptions::default();
         self.broker
-            .event_inner(event, data.into(), opts, EventType::Broadcast, Some(self))
+            .event_inner(
+                event,
+                data.into(),
+                opts,
+                EventType::Broadcast,
+                Some(self),
+                true,
+            )
             .await
     }
 }

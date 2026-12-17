@@ -20,11 +20,21 @@ struct Shared {
     /// Stream the handler answers with; the flag spares a lock on every call.
     reply: Mutex<Option<Stream>>,
     has_reply: AtomicBool,
-    /// `ctx.locals`: values hooks hand to the handler; never sent.
-    locals: Mutex<Map<String, Value>>,
-    /// `ctx.responseHeaders`, sent with a remote answer; the flag spares a lock per answer.
-    response_headers: Mutex<Map<String, Value>>,
+    /// Locals and response headers, allocated on first use: most calls have neither.
+    extras: Mutex<Option<Box<Extras>>>,
+    /// Request and response headers were set; each spares a lock per call.
+    has_headers: AtomicBool,
     has_response_headers: AtomicBool,
+}
+
+#[derive(Default)]
+struct Extras {
+    /// `ctx.headers`: headers of the request or event.
+    headers: Map<String, Value>,
+    /// `ctx.locals`: values hooks hand to the handler; never sent.
+    locals: Map<String, Value>,
+    /// `ctx.responseHeaders`, sent with a remote answer.
+    response_headers: Map<String, Value>,
 }
 
 impl Meta {
@@ -55,28 +65,68 @@ impl Meta {
             .take()
     }
 
+    /// Sets the request headers; nothing is allocated for none.
+    pub(crate) fn set_headers(&self, headers: Map<String, Value>) {
+        if headers.is_empty() {
+            return;
+        }
+        lock(&self.0.extras).get_or_insert_default().headers = headers;
+        self.0.has_headers.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn header(&self, key: &str) -> Option<Value> {
+        if !self.0.has_headers.load(Ordering::Acquire) {
+            return None;
+        }
+        lock(&self.0.extras).as_ref()?.headers.get(key).cloned()
+    }
+
+    pub(crate) fn headers(&self) -> Map<String, Value> {
+        if !self.0.has_headers.load(Ordering::Acquire) {
+            return Map::new();
+        }
+        let extras = lock(&self.0.extras);
+        extras
+            .as_ref()
+            .map(|e| e.headers.clone())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn local(&self, key: &str) -> Option<Value> {
-        lock(&self.0.locals).get(key).cloned()
+        lock(&self.0.extras).as_ref()?.locals.get(key).cloned()
     }
 
     pub(crate) fn set_local(&self, key: String, value: Value) {
-        lock(&self.0.locals).insert(key, value);
+        let mut extras = lock(&self.0.extras);
+        extras.get_or_insert_default().locals.insert(key, value);
     }
 
     pub(crate) fn set_response_header(&self, key: String, value: Value) {
-        lock(&self.0.response_headers).insert(key, value);
+        let mut extras = lock(&self.0.extras);
+        extras
+            .get_or_insert_default()
+            .response_headers
+            .insert(key, value);
         self.0.has_response_headers.store(true, Ordering::Release);
     }
 
     pub(crate) fn response_headers(&self) -> Map<String, Value> {
-        lock(&self.0.response_headers).clone()
+        let extras = lock(&self.0.extras);
+        extras
+            .as_ref()
+            .map(|e| e.response_headers.clone())
+            .unwrap_or_default()
     }
 
     pub(crate) fn take_response_headers(&self) -> Map<String, Value> {
         if !self.0.has_response_headers.swap(false, Ordering::Acquire) {
             return Map::new();
         }
-        std::mem::take(&mut *lock(&self.0.response_headers))
+        let mut extras = lock(&self.0.extras);
+        extras
+            .as_mut()
+            .map(|e| std::mem::take(&mut e.response_headers))
+            .unwrap_or_default()
     }
 
     /// Returns a copy of the value.
