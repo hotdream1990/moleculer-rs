@@ -5,7 +5,11 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::{Error, Result, Serializer, error::or_default, wire::any_value};
+use crate::{
+    Error, Result, Serializer,
+    error::or_default,
+    wire::{any_value, arc_str, opt_arc_str},
+};
 
 pub(crate) const PROTOCOL_VERSION: &str = "5";
 
@@ -53,15 +57,21 @@ type Obj = Map<String, Value>;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Header {
+    #[serde(deserialize_with = "arc_str")]
     pub ver: Arc<str>,
+    #[serde(deserialize_with = "arc_str")]
     pub sender: Arc<str>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct RequestPacket {
+    #[serde(deserialize_with = "arc_str")]
     pub ver: Arc<str>,
+    #[serde(deserialize_with = "arc_str")]
     pub sender: Arc<str>,
+    #[serde(deserialize_with = "arc_str")]
     pub id: Arc<str>,
+    #[serde(deserialize_with = "arc_str")]
     pub action: Arc<str>,
     #[serde(default, deserialize_with = "any_value")]
     pub params: Value,
@@ -73,10 +83,11 @@ pub(crate) struct RequestPacket {
     #[serde(default, deserialize_with = "or_default")]
     pub level: u32,
     pub tracing: Option<bool>,
-    #[serde(rename = "parentID")]
+    #[serde(rename = "parentID", default, deserialize_with = "opt_arc_str")]
     pub parent_id: Option<Arc<str>>,
-    #[serde(rename = "requestID")]
+    #[serde(rename = "requestID", default, deserialize_with = "opt_arc_str")]
     pub request_id: Option<Arc<str>>,
+    #[serde(default, deserialize_with = "opt_arc_str")]
     pub caller: Option<Arc<str>>,
     /// `true` on stream chunks, `false` on the last packet of a stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,8 +99,11 @@ pub(crate) struct RequestPacket {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct ResponsePacket {
+    #[serde(deserialize_with = "arc_str")]
     pub ver: Arc<str>,
+    #[serde(deserialize_with = "arc_str")]
     pub sender: Arc<str>,
+    #[serde(deserialize_with = "arc_str")]
     pub id: Arc<str>,
     pub success: bool,
     #[serde(default, deserialize_with = "any_value")]
@@ -108,9 +122,13 @@ pub(crate) struct ResponsePacket {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct EventPacket {
+    #[serde(deserialize_with = "arc_str")]
     pub ver: Arc<str>,
+    #[serde(deserialize_with = "arc_str")]
     pub sender: Arc<str>,
+    #[serde(deserialize_with = "arc_str")]
     pub id: Arc<str>,
+    #[serde(deserialize_with = "arc_str")]
     pub event: Arc<str>,
     #[serde(default, deserialize_with = "any_value")]
     pub data: Value,
@@ -124,10 +142,11 @@ pub(crate) struct EventPacket {
     #[serde(default, deserialize_with = "or_default")]
     pub level: u32,
     pub tracing: Option<bool>,
-    #[serde(rename = "parentID")]
+    #[serde(rename = "parentID", default, deserialize_with = "opt_arc_str")]
     pub parent_id: Option<Arc<str>>,
-    #[serde(rename = "requestID")]
+    #[serde(rename = "requestID", default, deserialize_with = "opt_arc_str")]
     pub request_id: Option<Arc<str>>,
+    #[serde(default, deserialize_with = "opt_arc_str")]
     pub caller: Option<Arc<str>>,
     #[serde(rename = "needAck")]
     pub need_ack: Option<bool>,
@@ -145,10 +164,11 @@ pub(crate) struct ClientInfo {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct ServiceInfo {
+    #[serde(deserialize_with = "arc_str")]
     pub name: Arc<str>,
     #[serde(default)]
     pub version: Value,
-    #[serde(rename = "fullName")]
+    #[serde(rename = "fullName", default, deserialize_with = "opt_arc_str")]
     pub full_name: Option<Arc<str>>,
     #[serde(default)]
     pub settings: Value,
@@ -164,7 +184,9 @@ pub(crate) struct ServiceInfo {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct InfoPacket {
+    #[serde(deserialize_with = "arc_str")]
     pub ver: Arc<str>,
+    #[serde(deserialize_with = "arc_str")]
     pub sender: Arc<str>,
     #[serde(default, deserialize_with = "or_default")]
     pub services: Vec<ServiceInfo>,
@@ -189,7 +211,9 @@ pub(crate) struct InfoPacket {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct HeartbeatPacket {
+    #[serde(deserialize_with = "arc_str")]
     pub ver: Arc<str>,
+    #[serde(deserialize_with = "arc_str")]
     pub sender: Arc<str>,
     /// CPU usage in percent; `null` when not measured.
     #[serde(default)]
@@ -198,8 +222,11 @@ pub(crate) struct HeartbeatPacket {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct PingPacket {
+    #[serde(deserialize_with = "arc_str")]
     pub ver: Arc<str>,
+    #[serde(deserialize_with = "arc_str")]
     pub sender: Arc<str>,
+    #[serde(deserialize_with = "arc_str")]
     pub id: Arc<str>,
     pub time: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
