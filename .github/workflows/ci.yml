@@ -24,7 +24,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install --profile minimal
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features
@@ -39,7 +39,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install --profile minimal
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --workspace --all-features
 
@@ -50,7 +50,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.91 --profile minimal
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
       - run: cargo +1.91 check --workspace --all-features
 
   interop:
@@ -76,7 +76,7 @@ jobs:
         with:
           node-version: 22
       - run: rustup toolchain install --profile minimal
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: npm ci --no-audit --no-fund
         working-directory: interop
