@@ -45,6 +45,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - `Fake` transporter: brokers in one process talk without a server, for tests.
 - NestJS microservices as a third benchmark subject.
 - Releases with release-plz and crates.io Trusted Publishing.
+- `CACHER` and `SKIPPROCESSEVENTREGISTRATION` environment variables, and `CacheOptions::enabled_if`, the function form of `cache.enabled`.
+- Client certificates for the MQTT, AMQP and AMQP 1.0 transporters, and several cluster URLs for AMQP.
+- `INFO` of services added or removed is debounced as in Moleculer.
+- `interop/chaos.sh`: a mixed Rust and Moleculer cluster under node restarts, for every wire format.
 
 ### Changed
 
@@ -52,7 +56,17 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - Minimum Rust version is 1.91.
 - Services start as in Moleculer: each waits for its dependencies, runs `started`, then registers. `stop` unregisters services last.
 - Service `on_started` and `on_stopped` can be called more than once; hooks run in order.
+- Faster metrics (series cached per handler), event routing and node discovery in large clusters, and cheaper NATS publishes.
+- The gateway parses query strings and urlencoded bodies as qs 6.17 does.
 
 ### Fixed
 
 - Sub-second heartbeat intervals no longer fire every millisecond or miss the timeout.
+- Packets from other nodes with deep, huge, dated or oddly typed values, lone surrogates or JS-truthy flags no longer drop the packet or panic; a panic in an action answers an error, not a timeout.
+- Rust nodes survive broker loss: the Redis and etcd discoverers, NATS, AMQP, AMQP 1.0 and Kafka reconnect or rebuild, and the TCP transporter never leaves half a packet on a connection.
+- The params validator compiles and matches like fastest-validator and JS regexes; event patterns, aliases and CORS origins match in bounded time.
+- Cache keys for dotted meta keys, big numbers and array shard keys match Moleculer; the memory cacher deletes by key and sweeps by size.
+- Tracing: spans of cancelled calls finish, an event is never sampled when its sender did not trace it, Datadog traces group by map.
+- Metrics reporters keep the label order of the metric; StatsD reaches `localhost` over IPv4.
+- Mixins merge hooks and events in Moleculer's order; `start` and `stop` are idempotent.
+- Gateway: static files, folder redirects, multipart names, repeated `X-Forwarded-For` and rate-limit keys behave as in moleculer-web.
