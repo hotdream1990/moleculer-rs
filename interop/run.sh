@@ -47,7 +47,7 @@ run() { # serializer transporter url [namespace] [disable-balancer] [redis-disco
 
 TRANSMIT=1 run JSON NATS "$nats_url" # deflate + aes-256-cbc transmit middlewares
 [ -z "${ONLY_TRANSMIT:-}" ] || exit $failed
-for serializer in ${SERIALIZERS:-JSON MsgPack Notepack CBOR}; do
+for serializer in ${SERIALIZERS:-JSON JSONExt MsgPack Notepack CBOR}; do
 	run "$serializer" NATS "$nats_url"
 done
 run JSON NATS "$nats_url" proj-a # a node in namespace proj-a-other on the same server must stay unseen

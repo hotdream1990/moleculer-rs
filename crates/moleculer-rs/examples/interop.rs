@@ -82,6 +82,12 @@ impl Greeter {
         Ok(ctx.params["name"].clone())
     }
 
+    /// Answers with its params: the JSONExt pass checks how JS types arrive.
+    #[action]
+    async fn echo(&self, ctx: Context) -> Result<Value> {
+        Ok(ctx.params)
+    }
+
     #[action]
     async fn status(&self, ctx: Context) -> Result<Value> {
         ctx.meta.insert("$statusCode", 201);
@@ -236,6 +242,7 @@ async fn main() -> Result<()> {
     let serializer = match std::env::var("SERIALIZER").as_deref() {
         Ok("MsgPack" | "Notepack") => Serializer::MsgPack,
         Ok("CBOR") => Serializer::Cbor,
+        Ok("JSONExt") => Serializer::JsonExt,
         _ => Serializer::Json,
     };
     let done = Arc::new(Notify::new());

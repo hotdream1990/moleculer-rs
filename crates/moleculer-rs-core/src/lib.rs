@@ -17,6 +17,7 @@ mod fxhash;
 mod health;
 mod hooks;
 mod internal;
+mod jsonext;
 mod lifecycle;
 mod meta;
 pub mod metrics;

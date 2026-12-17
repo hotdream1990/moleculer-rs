@@ -12,6 +12,9 @@ pub enum Serializer {
     /// JSON, the Moleculer default.
     #[default]
     Json,
+    /// Moleculer's `JSONExt`: JSON with JS dates, buffers, maps, sets and big integers. They
+    /// are read as plain JSON, as a JS node sends them with `Json`.
+    JsonExt,
     /// MessagePack, `serializer: "MsgPack"` (or `"Notepack"`) in Moleculer.
     #[cfg(feature = "msgpack")]
     MsgPack,
@@ -36,6 +39,12 @@ impl Serializer {
                     any(target_arch = "x86_64", target_arch = "aarch64")
                 )))]
                 serde_json::to_writer(&mut out, value)?;
+                Ok(out)
+            }
+            Self::JsonExt => {
+                let value = crate::jsonext::for_js(serde_json::to_value(value)?);
+                let mut out = Vec::with_capacity(PACKET_CAPACITY);
+                serde_json::to_writer(&mut out, &value)?;
                 Ok(out)
             }
             // Named: structs become maps, as msgpack5 expects.
@@ -67,6 +76,10 @@ impl Serializer {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             )))]
             Self::Json => serde_json::from_slice(data).map_err(|err| err.to_string()),
+            Self::JsonExt => serde_json::from_slice(data)
+                .map(crate::jsonext::to_json)
+                .and_then(serde_json::from_value)
+                .map_err(|err| err.to_string()),
             #[cfg(feature = "msgpack")]
             Self::MsgPack => rmp_serde::from_slice(data).map_err(|err| err.to_string()),
             #[cfg(feature = "cbor")]

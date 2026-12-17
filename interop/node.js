@@ -136,6 +136,29 @@ broker.createService({ name: "js-bare", settings: { $noServiceNamePrefix: true }
 	check("call rust-greeter.hello", hello === "Hello from Rust, called by js-node", hello);
 	check("call rust-greeter.add", (await broker.call("rust-greeter.add", { a: 2, b: 3 })) === 5);
 
+	if (process.env.SERIALIZER === "JSONExt") {
+		const sent = {
+			when: new Date(0),
+			big: 42n,
+			buf: Buffer.from("hi"),
+			tags: new Set(["a"]),
+			map: new Map([["k", 1]]),
+			text: "[[not a type]]"
+		};
+		const got = await broker.call("rust-greeter.echo", sent);
+		check(
+			"JSONExt types read by rust",
+			got.when === "1970-01-01T00:00:00.000Z" &&
+				got.big === 42 &&
+				got.buf.type === "Buffer" &&
+				got.buf.data.join() === "104,105" &&
+				got.tags[0] === "a" &&
+				got.map.k === 1 &&
+				got.text === "[[not a type]]",
+			got
+		);
+	}
+
 	const echoed = await broker.call("rust-greeter.headers", {}, { headers: { h: "js" } });
 	check("headers to rust, locals from a hook", echoed.headers.h === "js" && echoed.local === true, echoed);
 	await broker.waitForServices(["rust-typed"], 5000);
