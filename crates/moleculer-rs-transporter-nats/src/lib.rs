@@ -20,6 +20,9 @@ use moleculer_rs_core::{
 };
 use tokio::task::JoinHandle;
 
+/// How long `disconnect` waits for the server to take the pending messages.
+const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// NATS transporter, wire-compatible with the Moleculer JS `NatsTransporter`.
 ///
 /// `user:pass@` in the URL authenticates, as in JS; [`auth`](Self::auth) and
@@ -270,11 +273,15 @@ impl Transporter for Nats {
         let state = self.state().take();
         Box::pin(async move {
             let Some(state) = state else { return Ok(()) };
-            state.client.flush().await.map_err(nats_error)?;
+            // While the server is down the flush would wait for it forever.
+            let flushed = tokio::time::timeout(FLUSH_TIMEOUT, state.client.flush()).await;
             for reader in state.readers.into_iter().chain(state.balanced) {
                 reader.abort();
             }
-            Ok(())
+            match flushed {
+                Ok(result) => result.map_err(nats_error),
+                Err(_) => Err(nats_error("flush timed out, the server is not reachable")),
+            }
         })
     }
 }
