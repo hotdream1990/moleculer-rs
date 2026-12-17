@@ -14,7 +14,7 @@ use moleculer_rs_core::{
 };
 use redis::{
     Client, Cmd, RedisFuture,
-    aio::{ConnectionLike, ConnectionManager},
+    aio::{ConnectionLike, ConnectionManager, ConnectionManagerConfig},
     cluster::ClusterClient,
     cluster_async::ClusterConnection,
     cluster_routing::{RoutingInfo, SingleNodeRoutingInfo},
@@ -25,6 +25,9 @@ use state::State;
 const SCAN_COUNT: usize = 100;
 const LOCK_TTL: Duration = Duration::from_secs(15);
 const LOCK_POLL: Duration = Duration::from_millis(50);
+const RECONNECT_RETRIES: usize = 2;
+const RECONNECT_MAX_DELAY: Duration = Duration::from_millis(500);
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Deletes the lock only if it still holds our token.
 const UNLOCK: &str = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 
@@ -51,7 +54,14 @@ impl RedisCacher {
     /// Connects to Redis, e.g. `redis://127.0.0.1:6379`. Reconnects by itself later.
     pub async fn connect(url: &str) -> Result<Self> {
         let client = Client::open(url).map_err(fail)?;
-        let conn = ConnectionManager::new(client).await.map_err(fail)?;
+        // A lost server fails a command after a few quick attempts, not after the library
+        // default of several seconds: until then every cached call would wait.
+        let config = ConnectionManagerConfig::new()
+            .set_number_of_retries(RECONNECT_RETRIES)
+            .set_max_delay(RECONNECT_MAX_DELAY)
+            .set_response_timeout(Some(RESPONSE_TIMEOUT));
+        let conn = ConnectionManager::new_with_config(client, config);
+        let conn = conn.await.map_err(fail)?;
         Ok(Self::with_conn(Conn::Single(conn)))
     }
 
