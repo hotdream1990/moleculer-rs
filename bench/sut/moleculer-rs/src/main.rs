@@ -14,7 +14,9 @@ use std::{
 use moleculer_rs::{nats::Nats, prelude::*};
 use tokio::task::JoinSet;
 
-/// mimalloc, as recommended for production; the system allocator is slow on macOS.
+/// mimalloc on macOS, whose system allocator is several times slower. On Linux, glibc's allocator
+/// measured faster than mimalloc for this load, so it is kept.
+#[cfg(target_os = "macos")]
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

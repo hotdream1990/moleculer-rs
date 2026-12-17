@@ -8,9 +8,11 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-mimalloc = { version = "0.1", default-features = false }
 moleculer-rs = { path = "../../../crates/moleculer-rs", default-features = false, features = ["nats"] }
 tokio = { workspace = true, features = ["rt"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }
 
 [lints]
 workspace = true

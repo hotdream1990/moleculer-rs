@@ -30,7 +30,7 @@ NestJS uses its NATS transport (`ClientProxy.send` to a `@MessagePattern` handle
 
 - All run on one thread: Node.js by nature, Rust on Tokio's current-thread runtime.
 - All use the JSON serializer, NATS on localhost, and the code each framework's docs would suggest. The subjects are in `bench/sut/`.
-- The Rust subject uses mimalloc, which is common in production; the macOS system allocator is several times slower.
+- The Rust subject uses the allocator a production build would pick: mimalloc on macOS, whose system allocator is several times slower, and glibc's on Linux, which measured faster than mimalloc here.
 - Results vary with load: run on an idle machine, or with `bench/docker.sh` to keep every subject on the same few CPUs, and compare runs from the same setup only. On macOS and Windows, Docker's CPUs still share the host's cores, so a busy host still adds noise.
 
 ## Sample results
