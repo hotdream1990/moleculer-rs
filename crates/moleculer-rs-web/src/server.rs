@@ -307,7 +307,7 @@ async fn handle(
             .extensions
             .insert(Deadline(Instant::now() + server.request_timeout));
     }
-    let headers = parts.headers.clone();
+    let correlation: Option<std::sync::Arc<str>> = request_id(&parts.headers).map(Into::into);
     let id = server.next.fetch_add(1, Ordering::Relaxed);
     let (reply, wait) = oneshot::channel();
     // A client that goes away drops this future: the job must not stay behind.
@@ -327,7 +327,7 @@ async fn handle(
         );
     let mut opts = server.gateway.root_call_options();
     if opts.request_id.is_none() {
-        opts.request_id = request_id(&headers).map(Into::into);
+        opts.request_id = correlation;
     }
     let outcome = match broker
         .call_with(&server.action, json!({ "id": id }), opts)
