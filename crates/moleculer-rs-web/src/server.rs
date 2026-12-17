@@ -220,6 +220,8 @@ async fn accept(
                     tokio::time::sleep(ACCEPT_RETRY).await;
                     continue;
                 };
+                // As Node's HTTP server: a small response is not held back waiting for an ACK.
+                let _ = stream.set_nodelay(true);
                 let conn = Conn { server: server.clone(), broker: broker.clone(), peer };
                 let (acceptor, stop) = (acceptor.clone(), stop.clone());
                 conns.spawn(async move {
