@@ -17,7 +17,7 @@ use crate::{
     request::log_opt,
     settings::{
         AfterCall, Authenticate, Authorize, BeforeCall, BodyParsers, Cors, MappingPolicy,
-        RouteConfig, Settings,
+        Middleware, RouteConfig, Settings,
     },
 };
 
@@ -40,6 +40,7 @@ pub(crate) struct Route {
     pub busboy: BusboyConfig,
     pub camel_case_names: bool,
     pub etag: Etag,
+    pub middlewares: Vec<Middleware>,
     pub on_error: Option<OnError>,
     pub logging: bool,
 }
@@ -201,6 +202,12 @@ fn compile(cfg: &RouteConfig, settings: &Settings, path: &str) -> Route {
         busboy: cfg.busboy_config.clone(),
         camel_case_names: cfg.camel_case_names,
         etag: cfg.etag.clone().unwrap_or_else(|| settings.etag.clone()),
+        middlewares: settings
+            .middlewares
+            .iter()
+            .chain(&cfg.middlewares)
+            .cloned()
+            .collect(),
         on_error: cfg.on_error.clone(),
         logging: cfg.logging,
     }

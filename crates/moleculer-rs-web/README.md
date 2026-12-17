@@ -23,4 +23,6 @@ Also: ETag and 304 answers (`Settings::etag`, `RouteConfig::etag`), gzip, deflat
 request bodies, HTTPS (`Settings::https(Https::new(cert, key))`), HTTP/2 (`Settings::http2`, over TLS
 through ALPN, or h2c) and `Settings::request_timeout`.
 
+Also: middlewares (`Settings::use_fn`, `RouteConfig::use_fn`; an async `MiddlewareCall -> Flow` that runs after the body parsers, global ones first, and may change the query, body, request and response headers and `ctx.meta`, answer with `reply(..)`, or fail with an `Error`), CORS `origin` as a function (`Cors::origin_fn`), and client certificates for HTTPS (`Https::client_ca`, `client_cert_optional`); encrypted private keys (`passphrase`) are not supported.
+
 Not supported: WebSockets (moleculer-web has none either; that is moleculer-io).

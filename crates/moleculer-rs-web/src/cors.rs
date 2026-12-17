@@ -90,6 +90,7 @@ pub(crate) fn is_preflight(method: &str, req: &HeaderMap) -> bool {
 
 fn check_origin(origin: &str, setting: &Origin) -> bool {
     match setting {
+        Origin::Fn(f) => (f.0)(origin),
         Origin::Single(s) => single(origin, s),
         Origin::List(list) => list.iter().any(|s| single(origin, s)),
     }

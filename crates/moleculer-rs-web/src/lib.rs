@@ -38,9 +38,9 @@ use std::{net::SocketAddr, sync::Arc};
 use moleculer_rs_core::Service;
 
 pub use settings::{
-    AfterCall, AliasFn, Authenticate, Authorize, BeforeCall, BodyParsers, Cors, JsonOptions,
-    MappingPolicy, Origin, RateLimit, RateLimitKey, RawOptions, Request, RouteConfig, Settings,
-    TextOptions, UrlencodedOptions,
+    AfterCall, AliasFn, Authenticate, Authorize, BeforeCall, BodyParsers, Cors, Flow, JsonOptions,
+    MappingPolicy, Middleware, MiddlewareCall, Origin, OriginFn, RateLimit, RateLimitKey,
+    RawOptions, Request, RouteConfig, Settings, TextOptions, UrlencodedOptions,
 };
 
 pub use assets::{Assets, AssetsOptions, Dotfiles, SetHeaders};

@@ -48,6 +48,7 @@ pub struct RouteConfig {
     /// Log the requests and responses of this route. Default: true.
     pub logging: bool,
     pub(crate) fn_aliases: Vec<(usize, String, AliasFn)>,
+    pub(crate) middlewares: Vec<Middleware>,
     pub(crate) on_error: Option<OnError>,
     pub(crate) before: Option<BeforeCall>,
     pub(crate) after: Option<AfterCall>,
@@ -76,12 +77,25 @@ impl RouteConfig {
             camel_case_names: false,
             logging: true,
             fn_aliases: Vec::new(),
+            middlewares: Vec::new(),
             on_error: None,
             before: None,
             after: None,
             authenticate: None,
             authorize: None,
         }
+    }
+
+    /// Adds a middleware (the route's `use`), run after the global ones, before the CORS check and
+    /// the call.
+    pub fn use_fn<F, Fut>(mut self, middleware: F) -> Self
+    where
+        F: Fn(MiddlewareCall) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Flow>> + Send + 'static,
+    {
+        self.middlewares
+            .push(Arc::new(move |c| Box::pin(middleware(c))));
+        self
     }
 
     /// Sets the `ETag` option of this route.

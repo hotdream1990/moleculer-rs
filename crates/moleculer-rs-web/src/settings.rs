@@ -69,6 +69,7 @@ pub struct Settings {
     pub http2: bool,
     /// How long receiving a request may take; zero turns it off. Default: 300 s.
     pub request_timeout: Duration,
+    pub(crate) middlewares: Vec<Middleware>,
     pub(crate) on_error: Option<OnError>,
 }
 
@@ -104,6 +105,7 @@ impl Default for Settings {
             https: None,
             http2: false,
             request_timeout: Duration::from_millis(300_000),
+            middlewares: Vec::new(),
             on_error: None,
         }
     }
@@ -149,6 +151,18 @@ impl Settings {
     /// Sets the global rate limit.
     pub fn rate_limit(mut self, limit: RateLimit) -> Self {
         self.rate_limit = Some(limit);
+        self
+    }
+
+    /// Adds a middleware (the setting `use`) run on every route, after the body parsers and
+    /// before the route's own middlewares.
+    pub fn use_fn<F, Fut>(mut self, middleware: F) -> Self
+    where
+        F: Fn(MiddlewareCall) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Flow>> + Send + 'static,
+    {
+        self.middlewares
+            .push(Arc::new(move |c| Box::pin(middleware(c))));
         self
     }
 

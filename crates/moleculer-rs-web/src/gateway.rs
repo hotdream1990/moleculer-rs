@@ -22,7 +22,7 @@ use crate::{
     request::{State, log_at, log_opt, request_of, split_url},
     response::{Reply, Resp, Schema, error_response, response, set_header},
     router::{Register, Route, Router},
-    settings::{AliasFn, Cors, Request, RouteConfig, Settings},
+    settings::{AliasFn, Cors, Flow, MiddlewareCall, Request, RouteConfig, Settings},
     upload,
 };
 
@@ -170,7 +170,11 @@ impl Gateway {
         let logging = st.route.is_none_or(|i| router.routes[i].logging);
         let resp = match found {
             Ok(Some(resp)) => resp,
-            Ok(None) => match self.cors_step(self.cors.as_ref(), &parts, &mut st.out) {
+            Ok(None) => match self.cors_step(
+                self.cors.as_ref(),
+                (parts.method.as_str(), &parts.headers),
+                &mut st.out,
+            ) {
                 Ok(Some(resp)) => resp,
                 Ok(None) => {
                     let served = match &self.assets {
@@ -295,7 +299,34 @@ impl Gateway {
         } else {
             None
         };
-        if let Some(resp) = self.cors_step(route.cors.as_ref(), parts, &mut st.out)? {
+        let mut query = query;
+        let mut parsed = parsed;
+        let mut headers = std::borrow::Cow::Borrowed(&parts.headers);
+        if !route.middlewares.is_empty() {
+            let mut call = MiddlewareCall {
+                ctx: ctx.clone(),
+                req: request_of(parts, remote, path, query, Some(route.path.clone())),
+                body: parsed,
+                response_headers: st.out.clone(),
+            };
+            for middleware in &route.middlewares {
+                match middleware(call).await? {
+                    Flow::Next(next) => call = next,
+                    Flow::Reply(last, reply) => {
+                        return Ok(Some(reply.into_resp(last.response_headers)));
+                    }
+                }
+            }
+            st.out = call.response_headers;
+            query = call.req.query;
+            parsed = call.body;
+            headers = std::borrow::Cow::Owned(call.req.headers);
+        }
+        if let Some(resp) = self.cors_step(
+            route.cors.as_ref(),
+            (parts.method.as_str(), &headers),
+            &mut st.out,
+        )? {
             return Ok(Some(resp));
         }
         // Resolve the action name; the special char stands for `$` in internal services.
@@ -350,6 +381,9 @@ impl Gateway {
             }
         };
         let mut req = request_of(parts, remote, path, query, Some(route.path.clone()));
+        if let std::borrow::Cow::Owned(changed) = headers {
+            req.headers = changed;
+        }
         req.action = Some(action.clone()).filter(|a| !a.is_empty());
         let req = Arc::new(req);
         let head = parts.method == hyper::Method::HEAD;
@@ -372,12 +406,12 @@ impl Gateway {
     fn cors_step(
         &self,
         cors: Option<&Cors>,
-        parts: &Parts,
+        (method, headers): (&str, &HeaderMap),
         out: &mut HeaderMap,
     ) -> Result<Option<Resp>, Error> {
         let Some(cors) = cors else { return Ok(None) };
-        cors::write(cors, &parts.headers, out)?;
-        if !cors::is_preflight(parts.method.as_str(), &parts.headers) {
+        cors::write(cors, headers, out)?;
+        if !cors::is_preflight(method, headers) {
             return Ok(None);
         }
         let mut headers = std::mem::take(out);

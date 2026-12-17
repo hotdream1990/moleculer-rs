@@ -41,9 +41,60 @@ pub type Authorize = Arc<dyn Fn(Context, Arc<Request>) -> BoxFuture<Result<()>> 
 /// Rate limit key of a request; `None` skips the limit.
 pub type RateLimitKey = Arc<dyn Fn(&Request) -> Option<String> + Send + Sync>;
 
+/// A function that tells whether an origin is allowed (moleculer-web's `origin: (origin) => bool`).
+#[derive(Clone)]
+pub struct OriginFn(pub(crate) Arc<dyn Fn(&str) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for OriginFn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OriginFn")
+    }
+}
+
+/// What a middleware sees and may change: the request, the parsed body and the response headers.
+/// Changes of the query, the body and the headers reach the rest of the pipeline; the URL path
+/// is already routed.
+#[derive(Clone)]
+pub struct MiddlewareCall {
+    /// Request context; `ctx.meta` changes reach the action.
+    pub ctx: Context,
+    /// The request.
+    pub req: Request,
+    /// Parsed body, if a body parser took it.
+    pub body: Option<Value>,
+    /// Headers of the response.
+    pub response_headers: HeaderMap,
+}
+
+/// What a middleware decides.
+pub enum Flow {
+    /// Go on with the (changed) call, as `next()`.
+    Next(MiddlewareCall),
+    /// End the request with this answer, as a middleware that writes to `res`.
+    Reply(MiddlewareCall, ErrorReply),
+}
+
+impl MiddlewareCall {
+    /// Go on, as `next()`.
+    pub fn next(self) -> Flow {
+        Flow::Next(self)
+    }
+
+    /// Answer the request here.
+    pub fn reply(self, reply: ErrorReply) -> Flow {
+        Flow::Reply(self, reply)
+    }
+}
+
+/// An Express-style `(req, res, next)` function: gets the call, returns it with `next()`, or
+/// answers with `reply(..)`, or fails (like `next(err)`).
+pub type Middleware = Arc<dyn Fn(MiddlewareCall) -> BoxFuture<Result<Flow>> + Send + Sync>;
+
 /// Allowed CORS origins.
 #[derive(Debug, Clone)]
 pub enum Origin {
+    /// A function; the origin is allowed when it returns true.
+    Fn(OriginFn),
     /// `"*"`, or one string that may hold `*` and `?` wildcards.
     Single(String),
     /// Any of the listed origins, each may hold wildcards.
@@ -76,6 +127,12 @@ impl Cors {
     /// One origin string, `"*"` for any.
     pub fn origin(mut self, origin: impl Into<String>) -> Self {
         self.origin = Some(Origin::Single(origin.into()));
+        self
+    }
+
+    /// A function that decides whether an origin is allowed.
+    pub fn origin_fn<F: Fn(&str) -> bool + Send + Sync + 'static>(mut self, check: F) -> Self {
+        self.origin = Some(Origin::Fn(OriginFn(Arc::new(check))));
         self
     }
 
