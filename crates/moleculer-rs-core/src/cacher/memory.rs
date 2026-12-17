@@ -91,6 +91,7 @@ impl Store {
     }
 
     /// The entry, and whether it was found expired (and removed).
+    #[allow(clippy::type_complexity)]
     fn lookup(&self, key: &str) -> (Option<(Arc<Value>, Option<Duration>)>, bool) {
         let mut guard = self.lock();
         let inner = &mut *guard;

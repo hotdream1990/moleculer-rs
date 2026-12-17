@@ -13,7 +13,7 @@ use std::{
 
 use moleculer_rs::{
     ActionLogger, BoxFuture, Bulkhead, CallHandler, CallRequest, Chunk, EventExporter,
-    EventExporterOptions, Middleware, RetryPolicy, Serializer, Stream, TransitLogger, Tracing,
+    EventExporterOptions, Middleware, RetryPolicy, Serializer, Stream, Tracing, TransitLogger,
     amqp::Amqp,
     amqp10::Amqp10,
     etcd::EtcdDiscoverer,
@@ -271,10 +271,12 @@ async fn main() -> Result<()> {
         .metadata(Map::from_iter([("region".to_owned(), json!("test"))]))
         .metrics_reporter(EventReporter::new().interval(Duration::from_millis(300)))
         // The JS node reads these spans in its tracing check.
-        .tracing(Tracing::default().exporter(EventExporter::new(EventExporterOptions {
-            interval: Duration::from_millis(200),
-            ..Default::default()
-        })))
+        .tracing(
+            Tracing::default().exporter(EventExporter::new(EventExporterOptions {
+                interval: Duration::from_millis(200),
+                ..Default::default()
+            })),
+        )
         .middleware(ActionLogger::new().whitelist(vec!["rust-greeter.*".into()]))
         .middleware(TagCalls)
         // Context, event and ping IDs `rs-1`, `rs-2`...: the JS node checks an event ID.

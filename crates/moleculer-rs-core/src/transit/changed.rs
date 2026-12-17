@@ -39,10 +39,11 @@ impl Transit {
                 .transit()
                 .is_some_and(|t| t.changes.load(Ordering::Acquire) == change);
             // A stopping node has sent its own, empty INFO.
-            if latest && broker.is_started() {
-                if let Err(err) = broker.send_services().await {
-                    tracing::warn!(%err, "unable to send the changed services");
-                }
+            if latest
+                && broker.is_started()
+                && let Err(err) = broker.send_services().await
+            {
+                tracing::warn!(%err, "unable to send the changed services");
             }
         });
     }
