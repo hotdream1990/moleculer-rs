@@ -219,11 +219,8 @@ impl Parser {
         let negated = self.eat('^');
         let mut items = Vec::new();
         while !self.eat(']') {
-            let operator = |p: &Self| {
-                p.at(1) == p.peek() && matches!(p.peek().and_then(char::from_u32), Some('&' | '-'))
-            };
-            if self.sets && (self.peek_is('[') || operator(self)) {
-                return Err("Set notation of the 'v' flag is not supported".into());
+            if self.sets {
+                self.check_set_syntax()?;
             }
             let low = self.class_atom()?;
             let range = self.peek_is('-') && self.at(1).is_some() && self.at(1) != Some(']' as u32);
@@ -245,6 +242,20 @@ impl Parser {
             }
         }
         Ok(Class { negated, items })
+    }
+
+    /// The `v` flag reads sets: its set operators and nested classes are not supported, and
+    /// these characters must be escaped in a class.
+    fn check_set_syntax(&self) -> Res<()> {
+        let c = self.peek().and_then(char::from_u32);
+        let double = self.at(1) == self.peek();
+        match c {
+            Some('[') => Err("Set notation of the 'v' flag is not supported".into()),
+            Some('&' | '-') if double => Err("Set notation of the 'v' flag is not supported".into()),
+            Some('(' | ')' | '{' | '}' | '/' | '-' | '|') => Err("Invalid character in character class".into()),
+            Some(c) if double && "!#$%*+,.:;<=>?@^`~".contains(c) => Err("Invalid set operation in character class".into()),
+            _ => Ok(()),
+        }
     }
 
     pub(super) fn class_atom(&mut self) -> Res<Esc> {
