@@ -6,6 +6,9 @@ use serde_json::json;
 use crate::{Error, Result};
 
 const PACKET_CAPACITY: usize = 512;
+/// Nesting of arrays and maps accepted from a MessagePack packet.
+#[cfg(feature = "msgpack")]
+const MAX_DEPTH: usize = 128;
 
 /// Wire format of packets. Every node of a cluster must use the same one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -82,7 +85,13 @@ impl Serializer {
                 .and_then(serde_json::from_value)
                 .map_err(|err| err.to_string()),
             #[cfg(feature = "msgpack")]
-            Self::MsgPack => rmp_serde::from_slice(data).map_err(|err| err.to_string()),
+            Self::MsgPack => {
+                // rmp-serde allows 1024 levels, which overflows a task's stack with a few
+                // KB of nested arrays; JSON (serde_json, sonic-rs) and CBOR stop earlier.
+                let mut de = rmp_serde::Deserializer::from_read_ref(data);
+                de.set_max_depth(MAX_DEPTH);
+                T::deserialize(&mut de).map_err(|err| err.to_string())
+            }
             #[cfg(feature = "cbor")]
             Self::Cbor => ciborium::from_reader(data)
                 .map_err(|err| err.to_string())

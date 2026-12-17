@@ -86,6 +86,9 @@ impl<'de> Deserialize<'de> for Any {
 
 struct AnyVisitor;
 
+/// Most items reserved up front for an array, whatever length its sender announces.
+const MAX_PREALLOC: usize = 4096;
+
 impl<'de> Visitor<'de> for AnyVisitor {
     type Value = Value;
 
@@ -133,8 +136,30 @@ impl<'de> Visitor<'de> for AnyVisitor {
         any_value(d)
     }
 
+    // MessagePack extension, read as `[tag, bytes]`: the timestamp (tag -1) is a JS `Date`, which
+    // `toJSON` writes as an ISO string; other extensions have no JSON form.
+    fn visit_newtype_struct<D: Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+        let Value::Array(parts) = any_value(d)? else {
+            return Ok(Value::Null);
+        };
+        let timestamp = match parts.as_slice() {
+            [tag, data] if tag.as_i64() == Some(-1) => data["data"].as_array(),
+            _ => None,
+        };
+        let bytes: Vec<u8> = timestamp
+            .map(|a| {
+                a.iter()
+                    .filter_map(|b| b.as_u64())
+                    .map(|b| b as u8)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(crate::jsonext::timestamp_iso(&bytes).map_or(Value::Null, Value::String))
+    }
+
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
-        let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+        // The announced length comes from the sender: do not reserve it all.
+        let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(MAX_PREALLOC));
         while let Some(Any(item)) = seq.next_element()? {
             items.push(item);
         }
@@ -171,6 +196,16 @@ pub(crate) fn cbor_to_json(value: ciborium::Value) -> Value {
         Cbor::Bytes(bytes) => json!({ "type": "Buffer", "data": bytes }),
         Cbor::Text(text) => Value::String(text),
         Cbor::Bool(b) => Value::Bool(b),
+        // A JS `Date`: epoch seconds, as `toJSON` an ISO string.
+        Cbor::Tag(1, inner) => {
+            let seconds = match *inner {
+                Cbor::Integer(i) => Some(i128::from(i) as f64),
+                Cbor::Float(f) => Some(f),
+                _ => None,
+            };
+            let iso = seconds.and_then(|s| crate::jsonext::iso_date((s * 1000.0).round()));
+            iso.map_or(Value::Null, Value::String)
+        }
         Cbor::Tag(_, inner) => cbor_to_json(*inner),
         Cbor::Array(items) => Value::Array(items.into_iter().map(cbor_to_json).collect()),
         Cbor::Map(entries) => Value::Object(

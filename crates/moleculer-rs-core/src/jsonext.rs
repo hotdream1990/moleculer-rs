@@ -39,9 +39,11 @@ fn revive(s: String) -> Value {
     };
     match prefix {
         "[[ES]]" => Value::String(rest.to_owned()),
-        "[[BI]]" => rest
-            .parse::<i64>()
-            .map_or_else(|_| rest.into(), Value::from),
+        "[[BI]]" => match (rest.parse::<i64>(), rest.parse::<u64>()) {
+            (Ok(n), _) => n.into(),
+            (_, Ok(n)) => n.into(),
+            _ => rest.into(),
+        },
         "[[DT]]" => rest
             .parse::<f64>()
             .ok()
@@ -60,8 +62,32 @@ fn revive(s: String) -> Value {
     }
 }
 
+/// The date of a MessagePack timestamp extension (4, 8 or 12 bytes) as `toISOString` writes it.
+pub(crate) fn timestamp_iso(b: &[u8]) -> Option<String> {
+    let (seconds, nanos) = match *b {
+        [a, b, c, d] => (i64::from(u32::from_be_bytes([a, b, c, d])), 0),
+        [..] if b.len() == 8 => {
+            let v = u64::from_be_bytes(b.try_into().ok()?);
+            ((v & 0x3_ffff_ffff) as i64, v >> 34)
+        }
+        [..] if b.len() == 12 => {
+            let nanos = u32::from_be_bytes(b[..4].try_into().ok()?);
+            (
+                i64::from_be_bytes(b[4..].try_into().ok()?),
+                u64::from(nanos),
+            )
+        }
+        _ => return None,
+    };
+    iso_date(
+        seconds
+            .checked_mul(1000)?
+            .checked_add((nanos / 1_000_000) as i64)? as f64,
+    )
+}
+
 /// `Date.prototype.toISOString` of a time in milliseconds; `None` for an invalid date.
-fn iso_date(ms: f64) -> Option<String> {
+pub(crate) fn iso_date(ms: f64) -> Option<String> {
     if !ms.is_finite() || ms.abs() > 8.64e15 {
         return None;
     }

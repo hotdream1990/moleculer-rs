@@ -66,10 +66,13 @@ impl ServiceBroker {
             return;
         };
         let now = now_ms();
-        let elapsed = now - pong.time;
+        // Saturating: both times come from the other node.
+        let elapsed = now.saturating_sub(pong.time);
         let diff = pong
             .arrived
-            .map_or(0.0, |at| (now - at) as f64 - elapsed as f64 / 2.0)
+            .map_or(0.0, |at| {
+                now.saturating_sub(at) as f64 - elapsed as f64 / 2.0
+            })
             .round();
         if let Some(registry) = self.metrics() {
             registry
