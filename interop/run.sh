@@ -3,7 +3,8 @@
 # namespace next to a node of another namespace), TCP and Redis;
 # fails if they disagree. Needs Node.js 22+, npm, and nats-server / redis-server unless
 # NATS_URL / REDIS_URL point to running servers. MQTT, AMQP and Kafka passes run only when
-# MQTT_URL (mqtt://host:1883), AMQP_URL (amqp://host:5672), KAFKA_URL (kafka://host:9092) and
+# MQTT_URL (mqtt://host:1883), AMQP_URL (amqp://host:5672), AMQP10_URL (amqp10://host:5672, an
+# AMQP 1.0 broker such as ActiveMQ), KAFKA_URL (kafka://host:9092) and
 # ETCD_URL (etcd3://host:2379, for the etcd discoverer) are set,
 # and TLS passes when TLS_CA and REDIS_TLS_URL / MQTT_TLS_URL / AMQP_TLS_URL / KAFKA_TLS_URL are set.
 set -uo pipefail
@@ -13,7 +14,7 @@ cd "$(dirname "$0")"
 # TLS_CA turns TLS on in the nodes, so it is given to the TLS passes only.
 tls_ca="${TLS_CA:-}"
 unset TLS_CA
-features=(--example interop --features msgpack,cbor,etcd,tcp,redis-tls,mqtt-tls,amqp-tls,kafka-tls,compression,encryption)
+features=(--example interop --features msgpack,cbor,etcd,tcp,redis-tls,mqtt-tls,amqp-tls,amqp10,kafka-tls,compression,encryption)
 cargo build -q "${features[@]}" || exit 1
 
 servers=()
@@ -67,6 +68,8 @@ optional() { # transporter url-variable-name url
 optional MQTT MQTT_URL "${MQTT_URL:-}"
 optional AMQP AMQP_URL "${AMQP_URL:-}"
 [ -z "${AMQP_URL:-}" ] || run JSON AMQP "$AMQP_URL" "" 1 # disableBalancer over AMQP queues
+optional AMQP10 AMQP10_URL "${AMQP10_URL:-}"
+[ -z "${AMQP10_URL:-}" ] || run JSON AMQP10 "$AMQP10_URL" "" 1 # disableBalancer over AMQP 1.0 queues
 optional Kafka KAFKA_URL "${KAFKA_URL:-}"
 # TLS passes: TLS_CA is a PEM CA trusted by both sides; *_TLS_URL point to TLS-only servers.
 if [ -n "$tls_ca" ]; then

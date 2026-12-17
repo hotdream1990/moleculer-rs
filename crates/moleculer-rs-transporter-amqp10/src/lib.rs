@@ -1,0 +1,239 @@
+//! AMQP 1.0 transporter for [moleculer-rs](https://github.com/hotdream1990/moleculer-rs).
+//!
+//! Enable it with the `amqp10` feature of the `moleculer-rs` crate.
+
+// Ported from moleculerjs/moleculer src/transporters/amqp10.js
+
+mod link;
+
+use std::{
+    sync::{Arc, Mutex as StdMutex},
+    time::Duration,
+};
+
+use fe2o3_amqp::{Connection, Session};
+use link::{Consumer, Links, amqp_error};
+use moleculer_rs_core::{
+    BalancedSubscription, BoxFuture, Error, Incoming, PacketType, Result, Subscription, Transporter,
+};
+use tokio::sync::Mutex;
+
+/// AMQP 1.0 transporter, wire-compatible with the Moleculer JS `Amqp10Transporter`.
+///
+/// Targeted packets go to a queue named like the topic, broadcasts to the address
+/// `topic://<topic>`, one receiver per node. Requests are settled after they were handled.
+/// There is no TLS yet.
+pub struct Amqp10 {
+    url: String,
+    prefetch: u32,
+    topic_prefix: String,
+    event_ttl: Option<u32>,
+    heartbeat_ttl: Option<u32>,
+    state: Arc<StdMutex<Option<State>>>,
+}
+
+struct State {
+    links: Arc<Links>,
+    connection: Arc<Mutex<fe2o3_amqp::connection::ConnectionHandle<()>>>,
+    incoming: Incoming,
+    consumers: Vec<Consumer>,
+    /// Receivers of the `disable_balancer` queues.
+    balanced: Vec<Consumer>,
+}
+
+impl Amqp10 {
+    /// Creates a transporter for `url`, e.g. `amqp10://guest:guest@localhost:5672`
+    /// (`amqp://` works too).
+    pub fn new(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            prefetch: 1,
+            topic_prefix: "topic://".into(),
+            event_ttl: None,
+            heartbeat_ttl: None,
+            state: Arc::default(),
+        }
+    }
+
+    /// Requests a node handles at once (JS `prefetch`, default 1; 0: library default credit).
+    #[must_use]
+    pub fn prefetch(mut self, prefetch: u32) -> Self {
+        self.prefetch = prefetch;
+        self
+    }
+
+    /// Prefix of the addresses of broadcast topics (JS `topicPrefix`, default `topic://`).
+    #[must_use]
+    pub fn topic_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.topic_prefix = prefix.into();
+        self
+    }
+
+    /// Time to live of event messages (JS `eventTimeToLive`).
+    #[must_use]
+    pub fn event_time_to_live(mut self, ttl: Duration) -> Self {
+        self.event_ttl = Some(millis(ttl));
+        self
+    }
+
+    /// Time to live of heartbeat messages (JS `heartbeatTimeToLive`).
+    #[must_use]
+    pub fn heartbeat_time_to_live(mut self, ttl: Duration) -> Self {
+        self.heartbeat_ttl = Some(millis(ttl));
+        self
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, Option<State>> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn millis(ttl: Duration) -> u32 {
+    u32::try_from(ttl.as_millis()).unwrap_or(u32::MAX)
+}
+
+/// Topics are `PREFIX.CMD` (broadcast) or `PREFIX.CMD.rest` (targeted or balanced).
+fn targeted(topic: &str) -> bool {
+    topic.splitn(3, '.').count() == 3
+}
+
+/// `amqp10://` is the Moleculer name of the plain `amqp://` scheme.
+fn plain_url(url: &str) -> String {
+    match url.strip_prefix("amqp10://") {
+        Some(rest) => format!("amqp://{rest}"),
+        None => url.to_owned(),
+    }
+}
+
+impl Transporter for Amqp10 {
+    fn balances(&self) -> bool {
+        true
+    }
+
+    fn connect(
+        &self,
+        subscriptions: Vec<Subscription>,
+        incoming: Incoming,
+    ) -> BoxFuture<Result<()>> {
+        let slot = self.state.clone();
+        let (url, prefix, prefetch) = (
+            plain_url(&self.url),
+            self.topic_prefix.clone(),
+            self.prefetch,
+        );
+        Box::pin(async move {
+            // The node id is the tail of the REQ topic.
+            let node = subscriptions
+                .iter()
+                .find(|s| s.kind == PacketType::Request)
+                .and_then(|s| s.topic.splitn(3, '.').nth(2))
+                .unwrap_or_default()
+                .to_owned();
+            let mut connection = Connection::builder()
+                .container_id(format!("moleculer-{node}"))
+                .open(url.as_str())
+                .await
+                .map_err(amqp_error)?;
+            let session = Session::begin(&mut connection).await.map_err(amqp_error)?;
+            let links = Arc::new(Links::new(Arc::new(Mutex::new(session)), node.clone()));
+            let mut consumers = Vec::with_capacity(subscriptions.len());
+            for Subscription { topic, kind } in subscriptions {
+                let ack = kind == PacketType::Request;
+                let (address, credit) = if targeted(&topic) {
+                    (topic, prefetch)
+                } else {
+                    (format!("{prefix}{topic}"), 0)
+                };
+                consumers.push(
+                    links
+                        .consume(address, kind, ack, credit, incoming.clone())
+                        .await?,
+                );
+            }
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(State {
+                links,
+                connection: Arc::new(Mutex::new(connection)),
+                incoming,
+                consumers,
+                balanced: Vec::new(),
+            });
+            Ok(())
+        })
+    }
+
+    /// One settling receiver per queue, as the JS `subscribeBalancedRequest` /
+    /// `subscribeBalancedEvent`. Balanced packets are published straight to these queues.
+    fn subscribe_balanced(
+        &self,
+        subscriptions: Vec<BalancedSubscription>,
+    ) -> BoxFuture<Result<()>> {
+        let slot = self.state.clone();
+        let prefetch = self.prefetch;
+        let current = self.state().as_mut().map(|s| {
+            (
+                s.links.clone(),
+                s.incoming.clone(),
+                std::mem::take(&mut s.balanced),
+            )
+        });
+        Box::pin(async move {
+            let Some((links, incoming, old)) = current else {
+                return Ok(());
+            };
+            for consumer in old {
+                consumer.stop().await;
+            }
+            let mut consumers = Vec::with_capacity(subscriptions.len());
+            for BalancedSubscription { topic, kind, .. } in subscriptions {
+                let credit = if kind == PacketType::Request {
+                    prefetch
+                } else {
+                    0
+                };
+                consumers.push(
+                    links
+                        .consume(topic, kind, true, credit, incoming.clone())
+                        .await?,
+                );
+            }
+            if let Some(state) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                state.balanced = consumers;
+            }
+            Ok(())
+        })
+    }
+
+    fn publish(&self, topic: String, data: Vec<u8>) -> BoxFuture<Result<()>> {
+        let links = self.state().as_ref().map(|s| s.links.clone());
+        let ttl = match topic.split('.').nth(1) {
+            Some("EVENT" | "EVENTB") => self.event_ttl,
+            Some("HEARTBEAT") => self.heartbeat_ttl,
+            _ => None,
+        };
+        let address = if targeted(&topic) {
+            topic
+        } else {
+            format!("{}{topic}", self.topic_prefix)
+        };
+        Box::pin(async move {
+            let links =
+                links.ok_or_else(|| Error::server("AMQP 1.0 transporter is not connected"))?;
+            links.send(address, data, ttl).await
+        })
+    }
+
+    fn disconnect(&self) -> BoxFuture<Result<()>> {
+        let state = self.state().take();
+        Box::pin(async move {
+            if let Some(state) = state {
+                for consumer in state.consumers.into_iter().chain(state.balanced) {
+                    consumer.stop().await;
+                }
+                state.links.close_senders().await;
+                let _ = state.links.session.lock().await.end().await;
+                let _ = state.connection.lock().await.close().await;
+            }
+            Ok(())
+        })
+    }
+}

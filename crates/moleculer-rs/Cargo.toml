@@ -17,6 +17,8 @@ macros = ["dep:moleculer-rs-macros"]
 nats = ["dep:moleculer-rs-transporter-nats"]
 mqtt = ["dep:moleculer-rs-transporter-mqtt"]
 amqp = ["dep:moleculer-rs-transporter-amqp"]
+# AMQP 1.0 (ActiveMQ, Artemis), Moleculer's `amqp10` transporter.
+amqp10 = ["dep:moleculer-rs-transporter-amqp10"]
 kafka = ["dep:moleculer-rs-transporter-kafka"]
 redis = ["dep:moleculer-rs-transporter-redis"]
 redis-tls = ["redis", "moleculer-rs-transporter-redis/tls"]
@@ -52,6 +54,7 @@ moleculer-rs-transmit = { workspace = true, optional = true, default-features = 
 moleculer-rs-transporter-nats = { workspace = true, optional = true }
 moleculer-rs-transporter-mqtt = { workspace = true, optional = true }
 moleculer-rs-transporter-amqp = { workspace = true, optional = true }
+moleculer-rs-transporter-amqp10 = { workspace = true, optional = true }
 moleculer-rs-transporter-kafka = { workspace = true, optional = true }
 moleculer-rs-transporter-redis = { workspace = true, optional = true }
 moleculer-rs-transporter-tcp = { workspace = true, optional = true }
@@ -87,7 +90,7 @@ required-features = ["macros"]
 
 [[example]]
 name = "interop"
-required-features = ["nats", "redis-tls", "tcp", "mqtt-tls", "amqp-tls", "kafka-tls", "macros", "msgpack", "cbor", "compression", "encryption", "etcd"]
+required-features = ["nats", "redis-tls", "tcp", "mqtt-tls", "amqp-tls", "amqp10", "kafka-tls", "macros", "msgpack", "cbor", "compression", "encryption", "etcd"]
 
 [package.metadata.docs.rs]
 all-features = true

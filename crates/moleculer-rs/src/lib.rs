@@ -16,6 +16,8 @@ pub use moleculer_rs_transporter_mqtt as mqtt;
 /// AMQP 0-9-1 (RabbitMQ) transporter.
 #[cfg(feature = "amqp")]
 pub use moleculer_rs_transporter_amqp as amqp;
+#[cfg(feature = "amqp10")]
+pub use moleculer_rs_transporter_amqp10 as amqp10;
 
 /// Kafka transporter.
 #[cfg(feature = "kafka")]

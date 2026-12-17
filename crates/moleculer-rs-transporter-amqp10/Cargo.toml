@@ -1,0 +1,21 @@
+[package]
+name = "moleculer-rs-transporter-amqp10"
+description = "AMQP 1.0 transporter for moleculer-rs."
+readme = "README.md"
+keywords = ["microservices", "moleculer", "amqp", "transporter"]
+categories = ["network-programming", "asynchronous"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+moleculer-rs-core.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+fe2o3-amqp = "0.18"
+
+[lints]
+workspace = true
