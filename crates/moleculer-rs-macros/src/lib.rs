@@ -21,6 +21,9 @@ use parse::{CacheSpec, Kind, handler_shape, service_args, take_kind};
 /// by those params (and `#meta` paths) with a TTL in seconds. Both need a broker cacher.
 /// `#[action(visibility = "protected")]` sets who may call it: `published` (default), `public`,
 /// `protected` (this node only) or `private` (not registered).
+/// `retry_policy`, `bulkhead`, `circuit_breaker` and `tracing` take an expression, as the
+/// `Action` methods of the same names; `tracing = false` records no span. `#[event]` takes
+/// `params` (JSON), `bulkhead` and `tracing` the same way.
 ///
 /// ```ignore
 /// #[service(name = "math", version = 1)]
@@ -85,6 +88,7 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                 cache,
                 params,
                 visibility,
+                options,
             } => {
                 let call = invoke(ident, handler_shape(method)?);
                 let name = name.map_or_else(|| ident.to_string(), |n| n.value());
@@ -108,13 +112,14 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                             ::moleculer_rs::serde_json::to_value(res).map_err(::moleculer_rs::Error::from)
                         }
                     }
-                }) #timeout #fallback #cache #params #visibility))
+                }) #timeout #fallback #cache #params #visibility #(#options)*))
             }
             Kind::Event {
                 name,
                 group,
                 debounce,
                 throttle,
+                options,
             } => {
                 let call = invoke(ident, handler_shape(method)?);
                 let group = group.map(|g| quote!(.group(#g)));
@@ -128,7 +133,7 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                         let this = this.clone();
                         async move { #call }
                     }
-                }) #group #debounce #throttle))
+                }) #group #debounce #throttle #(#options)*))
             }
         });
     }

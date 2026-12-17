@@ -1,5 +1,7 @@
+use proc_macro2::TokenStream as Tokens;
+use quote::quote;
 use syn::{
-    Attribute, FnArg, ImplItemFn, Lit, LitBool, LitInt, LitStr, Token, Type, bracketed,
+    Attribute, Expr, FnArg, ImplItemFn, Lit, LitBool, LitInt, LitStr, Token, Type, bracketed,
     parse::{ParseStream, Parser},
     punctuated::Punctuated,
 };
@@ -57,12 +59,16 @@ pub enum Kind {
         cache: Option<CacheSpec>,
         params: Option<LitStr>,
         visibility: Option<syn::Ident>,
+        /// Builder calls for `retry_policy`, `bulkhead`, `circuit_breaker` and `tracing`.
+        options: Vec<Tokens>,
     },
     Event {
         name: LitStr,
         group: Option<LitStr>,
         debounce: Option<LitInt>,
         throttle: Option<LitInt>,
+        /// Builder calls for `params`, `bulkhead` and `tracing`.
+        options: Vec<Tokens>,
     },
     /// `#[before("pattern")]`, `#[after(..)]` or `#[error(..)]`.
     Hook {
@@ -100,7 +106,7 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
         return Ok(Some(Kind::Hook { which, pattern }));
     }
     let (mut name, mut timeout, mut fallback, mut cache) = (None, None, None, None);
-    let (mut params, mut visibility) = (None, None);
+    let (mut params, mut visibility, mut options) = (None, None, Vec::new());
     if !matches!(attr.meta, syn::Meta::Path(_)) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("name") {
@@ -113,6 +119,8 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
                 cache = cache_spec(&meta)?;
             } else if meta.path.is_ident("params") {
                 params = Some(meta.value()?.parse()?);
+            } else if is_option(&meta.path, ACTION_OPTIONS) {
+                options.extend(option_call(&meta.path, meta.value()?)?);
             } else if meta.path.is_ident("visibility") {
                 let value: LitStr = meta.value()?.parse()?;
                 let variant = match value.value().as_str() {
@@ -125,7 +133,8 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
                 visibility = Some(syn::Ident::new(variant, value.span()));
             } else {
                 return Err(meta.error(
-                    "expected `name`, `timeout` (ms), `fallback`, `cache`, `params` (JSON) or `visibility`",
+                    "expected `name`, `timeout` (ms), `fallback`, `cache`, `params` (JSON), `visibility`, \
+                     `retry_policy`, `bulkhead`, `circuit_breaker` or `tracing`",
                 ));
             }
             Ok(())
@@ -138,7 +147,31 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
         cache,
         params,
         visibility,
+        options,
     }))
+}
+
+const ACTION_OPTIONS: &[&str] = &["retry_policy", "bulkhead", "circuit_breaker", "tracing"];
+const EVENT_OPTIONS: &[&str] = &["bulkhead", "tracing"];
+
+fn is_option(path: &syn::Path, allowed: &[&str]) -> bool {
+    path.get_ident()
+        .is_some_and(|k| allowed.iter().any(|a| k == a))
+}
+
+/// `.retry_policy(expr)` and the like for `key = expr`; `tracing = false` turns spans off,
+/// `tracing = true` keeps the broker's.
+fn option_call(path: &syn::Path, input: ParseStream) -> syn::Result<Option<Tokens>> {
+    let key = path.get_ident();
+    let value: Expr = input.parse()?;
+    if let Expr::Lit(syn::ExprLit {
+        lit: Lit::Bool(on), ..
+    }) = &value
+        && key.is_some_and(|k| k == "tracing")
+    {
+        return Ok((!on.value).then(|| quote!(.tracing(::moleculer_rs::HandlerTracing::Off))));
+    }
+    Ok(Some(quote!(.#key(#value))))
 }
 
 /// `None` for `cache = false`.
@@ -170,18 +203,28 @@ fn cache_spec(meta: &syn::meta::ParseNestedMeta) -> syn::Result<Option<CacheSpec
 fn event_args(input: ParseStream) -> syn::Result<Kind> {
     let name: LitStr = input.parse()?;
     let (mut group, mut debounce, mut throttle) = (None, None, None);
+    let mut options = Vec::new();
     while !input.is_empty() {
         input.parse::<Token![,]>()?;
         let key: syn::Ident = input.parse()?;
         input.parse::<Token![=]>()?;
-        if key == "group" {
+        let path = syn::Path::from(key.clone());
+        if key == "params" {
+            let p: LitStr = input.parse()?;
+            options.push(quote!(.params(
+                ::moleculer_rs::serde_json::from_str(#p).expect("params must be JSON")
+            )));
+        } else if is_option(&path, EVENT_OPTIONS) {
+            options.extend(option_call(&path, input)?);
+        } else if key == "group" {
             group = Some(input.parse()?);
         } else if key == "debounce" {
             debounce = Some(input.parse()?);
         } else if key == "throttle" {
             throttle = Some(input.parse()?);
         } else {
-            let message = "expected `group`, `debounce` (ms) or `throttle` (ms)";
+            let message = "expected `group`, `debounce` (ms), `throttle` (ms), `params` (JSON), \
+                           `bulkhead` or `tracing`";
             return Err(syn::Error::new(key.span(), message));
         }
     }
@@ -190,6 +233,7 @@ fn event_args(input: ParseStream) -> syn::Result<Kind> {
         group,
         debounce,
         throttle,
+        options,
     })
 }
 

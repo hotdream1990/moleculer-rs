@@ -12,8 +12,8 @@ use std::{
 };
 
 use moleculer_rs::{
-    ActionLogger, BoxFuture, CallHandler, CallRequest, Chunk, Middleware, RetryPolicy, Serializer,
-    Stream, TransitLogger,
+    ActionLogger, BoxFuture, Bulkhead, CallHandler, CallRequest, Chunk, Middleware, RetryPolicy,
+    Serializer, Stream, TransitLogger,
     amqp::Amqp,
     etcd::EtcdDiscoverer,
     kafka::Kafka,
@@ -147,6 +147,29 @@ impl Greeter {
         Ok(())
     }
 
+    /// Fails once with a retryable error; its own retry policy makes callers try again.
+    #[action(
+        retry_policy = RetryPolicy { retries: 3, delay: Duration::from_millis(10), ..Default::default() },
+        tracing = false
+    )]
+    async fn once(&self, _ctx: Context) -> Result<Value> {
+        match FLAKY_CALLS.fetch_add(1, Ordering::Relaxed) {
+            0 => Err(Error::server("flaky")),
+            n => Ok(json!(n + 1)),
+        }
+    }
+
+    /// Payloads that fail the schema never reach the handler.
+    #[event(
+        "js.checked",
+        params = r#"{ "n": "number" }"#,
+        bulkhead = Bulkhead { concurrency: 1, ..Default::default() }
+    )]
+    async fn js_checked(&self, _ctx: Context) -> Result<()> {
+        CHECKED_EVENTS.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
     #[event("js.done")]
     async fn js_done(&self, _ctx: Context) -> Result<()> {
         self.done.notify_one();
@@ -154,25 +177,7 @@ impl Greeter {
     }
 }
 
-/// Fails once with a retryable error; its own retry policy makes callers try again.
-fn flaky_service() -> Service {
-    let once = Action::new("once", |_ctx: Context| async {
-        match FLAKY_CALLS.fetch_add(1, Ordering::Relaxed) {
-            0 => Err(Error::server("flaky")),
-            n => Ok(json!(n + 1)),
-        }
-    })
-    .retry_policy(RetryPolicy {
-        retries: 3,
-        delay: Duration::from_millis(10),
-        ..Default::default()
-    });
-    // Payloads that fail the schema never reach the handler.
-    let checked = Event::new("js.checked", |_ctx: Context| async {
-        CHECKED_EVENTS.fetch_add(1, Ordering::Relaxed);
-        Ok(())
-    })
-    .params(json!({ "n": "number" }));
+fn typed_service() -> Service {
     // The same schema as `typedSchema` in node.js: its errors must match fastest-validator's.
     let typed = Action::new("typed", |_ctx: Context| async { Ok(true) }).params(json!({
         "tags": { "type": "record", "value": "number" },
@@ -181,10 +186,7 @@ fn flaky_service() -> Service {
         "card": "luhn",
         "price": "currency",
     }));
-    Service::new("rust-flaky")
-        .action(once)
-        .action(typed)
-        .event(checked)
+    Service::new("rust-typed").action(typed)
 }
 
 /// Named as Moleculer names them: `rust-plain` despite version 2, and a bare `rust-bare-hi`.
@@ -267,7 +269,7 @@ async fn main() -> Result<()> {
                     Ok(ctx)
                 }),
         )
-        .service(flaky_service());
+        .service(typed_service());
     let builder = naming_services()
         .into_iter()
         .fold(builder, |b, svc| b.service(svc));

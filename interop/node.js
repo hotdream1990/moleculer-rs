@@ -138,8 +138,8 @@ broker.createService({ name: "js-bare", settings: { $noServiceNamePrefix: true }
 
 	const echoed = await broker.call("rust-greeter.headers", {}, { headers: { h: "js" } });
 	check("headers to rust, locals from a hook", echoed.headers.h === "js" && echoed.local === true, echoed);
-	await broker.waitForServices(["rust-flaky"], 5000);
-	check("retry by the Rust action's policy", (await broker.call("rust-flaky.once")) === 2);
+	await broker.waitForServices(["rust-typed"], 5000);
+	check("retry by the Rust action's policy", (await broker.call("rust-greeter.once")) === 2);
 
 	// The Rust validator must report what fastest-validator reports for the same schema.
 	const typedSchema = {
@@ -151,11 +151,11 @@ broker.createService({ name: "js-bare", settings: { $noServiceNamePrefix: true }
 	};
 	const bad = { tags: { a: "x" }, pair: ["a"], mac: "zz", card: "1234", price: "abc" };
 	const wanted = new Validator().validate(bad, typedSchema).map(e => `${e.type}:${e.field}`).sort();
-	await expectError("record, tuple, mac, luhn, currency as fastest-validator", () => broker.call("rust-flaky.typed", bad), err =>
+	await expectError("record, tuple, mac, luhn, currency as fastest-validator", () => broker.call("rust-typed.typed", bad), err =>
 		err.name === "ValidationError" && JSON.stringify(err.data.map(e => `${e.type}:${e.field}`).sort()) === JSON.stringify(wanted)
 	);
 	const good = { tags: { a: 1 }, pair: ["a", 1], mac: "01:23:45:67:89:ab", card: "4532015112830366", price: "12.50" };
-	check("valid typed params on rust", (await broker.call("rust-flaky.typed", good)) === true);
+	check("valid typed params on rust", (await broker.call("rust-typed.typed", good)) === true);
 
 	const p = broker.call("rust-greeter.status", {}, { meta: { user: "js" } });
 	const status = await p;
