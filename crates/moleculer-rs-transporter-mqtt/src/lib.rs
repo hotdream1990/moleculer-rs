@@ -4,6 +4,9 @@
 
 // Ported from moleculerjs/moleculer src/transporters/mqtt.js
 
+#[cfg(feature = "tls")]
+mod tls;
+
 use std::{
     collections::HashMap,
     fmt,
@@ -29,7 +32,7 @@ pub struct Mqtt {
     separator: String,
     credentials: Option<(String, String)>,
     #[cfg(feature = "tls")]
-    ca_file: Option<std::path::PathBuf>,
+    tls: tls::Tls,
     state: Arc<Mutex<Option<State>>>,
     cluster: Arc<Mutex<Option<Cluster>>>,
 }
@@ -80,17 +83,34 @@ impl Mqtt {
             separator: ".".into(),
             credentials: None,
             #[cfg(feature = "tls")]
-            ca_file: None,
+            tls: tls::Tls::default(),
             state: Arc::default(),
             cluster: Arc::default(),
         }
     }
 
-    /// Trusts the PEM certificates in `path` instead of the native roots (`mqtts://` only).
+    /// Trusts the PEM certificates in `path` instead of the native roots (JS `ca`;
+    /// `mqtts://` only).
     #[cfg(feature = "tls")]
     #[must_use]
     pub fn tls_ca_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
-        self.ca_file = Some(path.into());
+        self.tls.ca = Some(path.into());
+        self
+    }
+
+    /// PEM client certificate (JS `cert`); needs [`tls_client_key`](Self::tls_client_key).
+    #[cfg(feature = "tls")]
+    #[must_use]
+    pub fn tls_client_cert(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.tls.cert = Some(path.into());
+        self
+    }
+
+    /// PEM private key of the client certificate (JS `key`).
+    #[cfg(feature = "tls")]
+    #[must_use]
+    pub fn tls_client_key(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.tls.key = Some(path.into());
         self
     }
 
@@ -153,11 +173,14 @@ impl Mqtt {
         if let Some((user, pass)) = &self.credentials {
             options.set_credentials(user.clone(), pass.clone());
         }
+        // Only a TLS URL (`mqtts://`, `ssl://`) takes the options.
         #[cfg(feature = "tls")]
-        if let Some(path) = &self.ca_file {
-            let ca = std::fs::read(path)
-                .map_err(|e| Error::server(format!("MQTT: read {}: {e}", path.display())))?;
-            options.set_transport(rumqttc::Transport::tls(ca, None, None));
+        if matches!(options.transport(), rumqttc::Transport::Tls(_))
+            && let Some(config) = self.tls.client_config()?
+        {
+            options.set_transport(rumqttc::Transport::tls_with_config(
+                rumqttc::TlsConfiguration::Rustls(config),
+            ));
         }
         options.set_max_packet_size(MAX_PACKET_SIZE, MAX_PACKET_SIZE);
         Ok(options)
