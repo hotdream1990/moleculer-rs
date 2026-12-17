@@ -48,7 +48,8 @@ impl ServiceBroker {
             level: p.level.max(1),
             parent_id: p.parent_id,
             caller: p.caller,
-            tracing: p.tracing,
+            // `!!payload.tracing`: an event its sender did not trace is never sampled here.
+            tracing: Some(p.tracing == Some(true)),
             span: None,
             timeout: None,
             stream: None,
