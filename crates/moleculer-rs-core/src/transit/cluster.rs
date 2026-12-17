@@ -99,6 +99,21 @@ impl Cluster {
         });
     }
 
+    /// The transporter failed: `$transporter.error` goes to the local handlers, with type
+    /// `clientError` as the JS NATS and MQTT transporters send it.
+    pub fn transporter_error(&self, err: &dyn std::fmt::Display) {
+        self.transporter_error_of("clientError", err);
+    }
+
+    /// [`transporter_error`](Self::transporter_error) with the JS error `type` of the
+    /// failure, e.g. `failedConnection`, `failedChannel` or `failedDisconnection`.
+    pub fn transporter_error_of(&self, kind: &str, err: &dyn std::fmt::Display) {
+        let Some(broker) = self.broker() else { return };
+        let error = serde_json::json!({ "name": "Error", "message": err.to_string() });
+        let payload = serde_json::json!({ "error": error, "module": "transporter", "type": kind });
+        broker.spawn_internal("$transporter.error", payload);
+    }
+
     /// Local node ID.
     pub fn node_id(&self) -> String {
         self.broker()
