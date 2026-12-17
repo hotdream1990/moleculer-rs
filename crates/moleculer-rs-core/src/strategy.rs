@@ -116,6 +116,10 @@ impl Strategy {
         let Self::Shard(o) = self else {
             return None;
         };
+        // No `shardKey`: Moleculer picks a random node.
+        if o.key.is_empty() {
+            return None;
+        }
         let value = match o.key.strip_prefix('#') {
             Some(path) => {
                 let (first, rest) = path.split_once('.').unwrap_or((path, ""));
