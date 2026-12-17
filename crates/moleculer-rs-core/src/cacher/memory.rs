@@ -16,7 +16,8 @@ use crate::{
     pattern::matches,
 };
 
-/// Expired entries are swept from the map every this many writes.
+/// Expired entries are swept from the map after this many writes, or as many as there are
+/// entries if that is more, so a sweep costs a constant per write.
 const SWEEP_EVERY: u64 = 256;
 
 struct Entry {
@@ -32,7 +33,10 @@ struct Inner {
     /// Entries by last use, oldest first. Kept only when `max` is set.
     order: BTreeMap<u64, String>,
     tick: u64,
+    /// Writes since the last sweep.
     writes: u64,
+    /// Whether an entry with an expiry was ever stored; there is nothing to sweep otherwise.
+    expiring: bool,
 }
 
 /// Entries with TTL and optional LRU eviction.
@@ -126,6 +130,7 @@ impl Store {
         let inner = &mut *guard;
         inner.tick += 1;
         inner.writes += 1;
+        inner.expiring |= ttl.is_some();
         let entry = Entry {
             value,
             ttl,
@@ -144,7 +149,8 @@ impl Store {
                 inner.map.remove(&oldest);
             }
         }
-        if inner.writes.is_multiple_of(SWEEP_EVERY) {
+        if inner.expiring && inner.writes >= SWEEP_EVERY.max(inner.map.len() as u64) {
+            inner.writes = 0;
             let now = Instant::now();
             let expired: Vec<_> = (inner.map.iter())
                 .filter(|(_, e)| e.expire.is_some_and(|x| x <= now))
@@ -159,6 +165,20 @@ impl Store {
                 inner.map.remove(&key);
                 inner.order.remove(&tick);
             }
+        }
+    }
+
+    fn remove_keys(&self, timer: Option<CacherTimer>, keys: &[&str]) {
+        let mut guard = self.lock();
+        let Inner { map, order, .. } = &mut *guard;
+        for key in keys {
+            if let Some(entry) = map.remove(*key) {
+                order.remove(&entry.tick);
+            }
+        }
+        drop(guard);
+        if let Some(timer) = timer {
+            timer.end();
         }
     }
 
@@ -258,7 +278,7 @@ macro_rules! memory_cacher {
 
             fn del(&self, keys: &[&str]) -> BoxFuture<Result<()>> {
                 let timer = self.store.metrics.get().map(|m| m.del());
-                self.store.remove_where(timer, |key| keys.contains(&key));
+                self.store.remove_keys(timer, keys);
                 Box::pin(ready(Ok(())))
             }
 

@@ -57,6 +57,26 @@ impl Drop for Unlock {
     }
 }
 
+/// A waiter for a lock. If its future is dropped after the lock was handed over but before it
+/// ran, the lock goes to the next waiter instead of staying held for ever.
+struct Waiting<'a> {
+    rx: Option<oneshot::Receiver<()>>,
+    locks: &'a Arc<KeyLock>,
+    key: &'a str,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        let Some(mut rx) = self.rx.take() else {
+            return;
+        };
+        rx.close();
+        if rx.try_recv().is_ok() {
+            self.locks.release(self.key);
+        }
+    }
+}
+
 /// In-process lock by key. Waiters are served in order, like the JS `Lock`.
 #[derive(Default)]
 pub(crate) struct KeyLock {
@@ -87,7 +107,14 @@ impl KeyLock {
         };
         if let Some(rx) = wait {
             // the releasing side hands the lock over before it signals
-            rx.await.ok()?;
+            let mut waiting = Waiting {
+                rx: Some(rx),
+                locks: self,
+                key,
+            };
+            let handed = waiting.rx.as_mut()?.await;
+            waiting.rx = None;
+            handed.ok()?;
         }
         let (this, key) = (self.clone(), key.to_string());
         Some(Unlock::new(move || this.release(&key)))
