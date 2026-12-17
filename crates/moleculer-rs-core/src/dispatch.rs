@@ -1,14 +1,154 @@
 // Ported from moleculerjs/moleculer src/service-broker.js (call, emit, broadcast)
 
-use std::{future::Future, sync::Arc};
+use std::{
+    any::Any,
+    future::Future,
+    panic::{self, AssertUnwindSafe},
+    pin::Pin,
+    sync::Arc,
+    task::{Context as TaskContext, Poll},
+};
 
 use futures_util::future::{join_all, try_join_all};
-use serde_json::Value;
+use serde_json::{Map, Value};
+use tokio::task::JoinHandle;
 
 use crate::{
-    CallOptions, Context, EventInfo, EventOptions, EventRequest, EventType, Result, ServiceBroker,
-    registry::EventEndpoint,
+    BoxFuture, CallOptions, Context, Error, EventHandler, EventInfo, EventOptions, EventRequest,
+    EventType, Result, ServiceBroker, registry::EventEndpoint,
 };
+
+/// One call of an `mcall`: the action, its params and the options of this call. Without
+/// options, the common options of the `mcall` apply, as Moleculer's `item.options || options`.
+#[derive(Debug, Clone)]
+pub struct McallDef {
+    /// Action name.
+    pub action: String,
+    /// Action params.
+    pub params: Value,
+    /// Options of this call, replacing the common ones.
+    pub options: Option<CallOptions>,
+}
+
+impl McallDef {
+    /// A call without options of its own.
+    pub fn new(action: impl Into<String>, params: impl Into<Value>) -> Self {
+        Self {
+            action: action.into(),
+            params: params.into(),
+            options: None,
+        }
+    }
+
+    /// Sets the options of this call.
+    pub fn options(mut self, options: CallOptions) -> Self {
+        self.options = Some(options);
+        self
+    }
+}
+
+impl<S: AsRef<str>> From<(S, Value)> for McallDef {
+    fn from((action, params): (S, Value)) -> Self {
+        Self::new(action.as_ref(), params)
+    }
+}
+
+impl<S: AsRef<str>> From<(S, Value, CallOptions)> for McallDef {
+    fn from((action, params, options): (S, Value, CallOptions)) -> Self {
+        Self::new(action.as_ref(), params).options(options)
+    }
+}
+
+/// An `mcall` call: action, params and options.
+pub(crate) type Call = (String, Value, CallOptions);
+
+/// What an `mcall` calls with: the broker, or a context for child calls.
+pub(crate) trait Caller: Clone + Send + Sync + 'static {
+    fn call_def(
+        &self,
+        action: String,
+        params: Value,
+        opts: CallOptions,
+    ) -> impl Future<Output = Result<Value>> + Send;
+}
+
+impl Caller for ServiceBroker {
+    async fn call_def(&self, action: String, params: Value, opts: CallOptions) -> Result<Value> {
+        self.call_with(&action, params, opts).await
+    }
+}
+
+impl Caller for Context {
+    async fn call_def(&self, action: String, params: Value, opts: CallOptions) -> Result<Value> {
+        self.call_with(&action, params, opts).await
+    }
+}
+
+/// Calls with per-call options.
+pub(crate) fn with_options<I, S>(calls: I) -> Vec<Call>
+where
+    I: IntoIterator<Item = (S, Value, CallOptions)>,
+    S: AsRef<str>,
+{
+    let calls = calls.into_iter();
+    calls
+        .map(|(a, p, o)| (a.as_ref().to_owned(), p, o))
+        .collect()
+}
+
+/// Calls of the keyed form: the keys, and the calls with the common options filled in.
+pub(crate) fn keyed_calls<I, K, D>(calls: I, common: &CallOptions) -> (Vec<String>, Vec<Call>)
+where
+    I: IntoIterator<Item = (K, D)>,
+    K: Into<String>,
+    D: Into<McallDef>,
+{
+    let def = |(key, def): (K, D)| {
+        let def = def.into();
+        let opts = def.options.unwrap_or_else(|| common.clone());
+        (key.into(), (def.action, def.params, opts))
+    };
+    calls.into_iter().map(def).unzip()
+}
+
+/// Starts the calls as tasks, so the others keep running after the first failure.
+pub(crate) fn spawn_calls<C: Caller>(
+    caller: &C,
+    calls: Vec<Call>,
+) -> Vec<JoinHandle<Result<Value>>> {
+    let start = |(action, params, opts): Call| {
+        let caller = caller.clone();
+        tokio::spawn(async move { caller.call_def(action, params, opts).await })
+    };
+    calls.into_iter().map(start).collect()
+}
+
+/// Runs the calls together and returns every outcome, in order.
+pub(crate) async fn settle<C: Caller>(caller: &C, calls: Vec<Call>) -> Vec<Result<Value>> {
+    let start = |(action, params, opts): Call| caller.call_def(action, params, opts);
+    join_all(calls.into_iter().map(start)).await
+}
+
+/// The keyed form: results by key, or the first error.
+pub(crate) async fn keyed<C: Caller>(
+    caller: &C,
+    keys: Vec<String>,
+    calls: Vec<Call>,
+) -> Result<Map<String, Value>> {
+    let values = all_or_first_error(spawn_calls(caller, calls)).await?;
+    Ok(keys.into_iter().zip(values).collect())
+}
+
+/// The keyed form with `settled`: only the calls that succeeded, as in Moleculer.
+pub(crate) async fn keyed_settled<C: Caller>(
+    caller: &C,
+    keys: Vec<String>,
+    calls: Vec<Call>,
+) -> Map<String, Value> {
+    let outcomes = settle(caller, calls).await;
+    let ok = |(key, outcome): (String, Result<Value>)| outcome.ok().map(|value| (key, value));
+    keys.into_iter().zip(outcomes).filter_map(ok).collect()
+}
 
 impl ServiceBroker {
     /// Calls an action. The endpoint is picked right away; await the result.
@@ -49,11 +189,7 @@ impl ServiceBroker {
         I: IntoIterator<Item = (S, Value, CallOptions)>,
         S: AsRef<str>,
     {
-        let tasks = calls.into_iter().map(|(action, params, opts)| {
-            let (broker, action) = (self.clone(), action.as_ref().to_owned());
-            tokio::spawn(async move { broker.call_with(&action, params, opts).await })
-        });
-        all_or_first_error(tasks.collect()).await
+        all_or_first_error(spawn_calls(self, with_options(calls))).await
     }
 
     /// Calls several actions at once and returns every outcome (`mcall` with `settled`).
@@ -62,9 +198,52 @@ impl ServiceBroker {
         I: IntoIterator<Item = (S, Value)>,
         S: AsRef<str>,
     {
-        let (names, params): (Vec<S>, Vec<Value>) = calls.into_iter().unzip();
-        let calls = names.iter().zip(params);
-        join_all(calls.map(|(a, p)| self.call(a.as_ref(), p))).await
+        let calls = calls
+            .into_iter()
+            .map(|(a, p)| (a, p, CallOptions::default()));
+        self.mcall_settled_with(calls).await
+    }
+
+    /// [`mcall_settled`](Self::mcall_settled) with options for each call.
+    pub async fn mcall_settled_with<I, S>(&self, calls: I) -> Vec<Result<Value>>
+    where
+        I: IntoIterator<Item = (S, Value, CallOptions)>,
+        S: AsRef<str>,
+    {
+        settle(self, with_options(calls)).await
+    }
+
+    /// The keyed form of Moleculer's `mcall` (`{ key: { action, params, options } }`): the
+    /// results by key, or the first error. A call without options uses `common`. Each call is
+    /// a [`McallDef`] or a tuple of action, params and optionally options.
+    pub async fn mcall_keyed<I, K, D>(
+        &self,
+        calls: I,
+        common: CallOptions,
+    ) -> Result<Map<String, Value>>
+    where
+        I: IntoIterator<Item = (K, D)>,
+        K: Into<String>,
+        D: Into<McallDef>,
+    {
+        let (keys, calls) = keyed_calls(calls, &common);
+        keyed(self, keys, calls).await
+    }
+
+    /// [`mcall_keyed`](Self::mcall_keyed) with `settled`: only the results of the calls that
+    /// succeeded, as in Moleculer.
+    pub async fn mcall_keyed_settled<I, K, D>(
+        &self,
+        calls: I,
+        common: CallOptions,
+    ) -> Map<String, Value>
+    where
+        I: IntoIterator<Item = (K, D)>,
+        K: Into<String>,
+        D: Into<McallDef>,
+    {
+        let (keys, calls) = keyed_calls(calls, &common);
+        keyed_settled(self, keys, calls).await
     }
 
     /// Emits a balanced event: one handler per group receives it.
@@ -117,16 +296,21 @@ impl ServiceBroker {
 
     /// Sends an event to every handler on this node only.
     pub async fn broadcast_local(&self, event: &str, data: impl Into<Value>) -> Result<()> {
-        let opts = EventOptions::default();
-        self.event_inner(
-            event,
-            data.into(),
-            opts,
-            EventType::BroadcastLocal,
-            None,
-            true,
-        )
-        .await
+        self.broadcast_local_with(event, data, EventOptions::default())
+            .await
+    }
+
+    /// Sends an event to every handler on this node only, with groups, meta, headers or
+    /// `throw_error`.
+    pub async fn broadcast_local_with(
+        &self,
+        event: &str,
+        data: impl Into<Value>,
+        opts: EventOptions,
+    ) -> Result<()> {
+        let kind = EventType::BroadcastLocal;
+        self.event_inner(event, data.into(), opts, kind, None, true)
+            .await
     }
 
     /// Broadcasts a `$` event to local handlers, as Moleculer's `broadcastLocal` does.
@@ -213,13 +397,20 @@ impl ServiceBroker {
             true => self.send_remote_events(&base, &endpoints, broadcast).await,
             false => Ok(()),
         };
+        // Remote nodes got `broadcast`; as in Moleculer, the handlers here see `broadcastLocal`.
+        if kind == EventType::Broadcast
+            && !self.options().disable_balancer
+            && let Some(event) = base.event.as_mut()
+        {
+            event.kind = EventType::BroadcastLocal;
+        }
         let handled = deliver_local(base, &endpoints, false).await;
         sent.and(handled).or_else(|err| swallow(err, throw))
     }
 }
 
 /// An event error is only logged, unless the emitter asked for it (`throwError`).
-fn swallow(err: crate::Error, throw: bool) -> Result<()> {
+fn swallow(err: Error, throw: bool) -> Result<()> {
     if throw {
         return Err(err);
     }
@@ -228,25 +419,25 @@ fn swallow(err: crate::Error, throw: bool) -> Result<()> {
 }
 
 /// Calls the local handlers of `endpoints`, each with its own copy of `base`, and logs their
-/// errors; returns the first one. `fresh_id` gives even a lone handler a new context ID, as
-/// for events that came from another node.
+/// errors; returns the first one. `remote` is for events that came from another node: even a
+/// lone handler gets a new context ID, and a handler that panics fails alone.
 pub(crate) async fn deliver_local(
     base: Context,
     endpoints: &[Arc<EventEndpoint>],
-    fresh_id: bool,
+    remote: bool,
 ) -> Result<()> {
     // One local handler and nothing sent away: the base context is not used after, so it is
-    // handed over as is, keeping its ID unless asked otherwise.
+    // handed over as is, keeping its ID unless it came from another node.
     if let [ep] = endpoints
         && let Some(handler) = &ep.handler
     {
         let mut ctx = base;
-        if fresh_id {
+        if remote {
             ctx.id = ctx.broker.uid();
         }
         ctx.service = Some(ep.def.service.clone());
         let event = ctx.event.as_ref().map(|e| e.name.clone());
-        let res = handler(ctx).await;
+        let res = start_event(handler, ctx, remote).await;
         if let Err(err) = &res {
             tracing::error!(event = event.as_deref(), %err, "event handler failed");
         }
@@ -257,7 +448,7 @@ pub(crate) async fn deliver_local(
         let mut ctx = base.clone();
         ctx.id = ctx.broker.uid();
         ctx.service = Some(ep.def.service.clone());
-        Some(handler(ctx))
+        Some(start_event(handler, ctx, remote))
     });
     let mut first = Ok(());
     for err in join_all(deliveries)
@@ -274,13 +465,57 @@ pub(crate) async fn deliver_local(
     first
 }
 
+/// Starts an event handler. One from another node is guarded: a panic, while it starts or
+/// later, ends it with an error, as a throw does in Moleculer. Local ones run as they are.
+fn start_event(handler: &EventHandler, ctx: Context, remote: bool) -> BoxFuture<Result<()>> {
+    if !remote {
+        return handler(ctx);
+    }
+    match panic::catch_unwind(AssertUnwindSafe(|| handler(ctx))) {
+        Ok(fut) => Box::pin(async move {
+            CatchPanic(fut)
+                .await
+                .unwrap_or_else(|payload| Err(panicked(payload)))
+        }),
+        Err(payload) => {
+            let err = panicked(payload);
+            Box::pin(async move { Err(err) })
+        }
+    }
+}
+
+/// Polls a future so that a panic in it ends it with the panic payload.
+pub(crate) struct CatchPanic<F>(pub F);
+
+impl<F: Future + Unpin> Future for CatchPanic<F> {
+    type Output = std::result::Result<F::Output, Box<dyn Any + Send>>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        let fut = &mut self.0;
+        match panic::catch_unwind(AssertUnwindSafe(|| Pin::new(fut).poll(cx))) {
+            Ok(poll) => poll.map(Ok),
+            Err(payload) => Poll::Ready(Err(payload)),
+        }
+    }
+}
+
+/// The error a panicking handler answers with.
+pub(crate) fn panicked(payload: Box<dyn Any + Send>) -> Error {
+    let text = payload.downcast_ref::<String>().map(String::as_str);
+    let reason = text
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("unknown reason");
+    tracing::error!(reason, "handler panicked");
+    Error::server(format!("The handler panicked: {reason}"))
+}
+
 /// Results of calls started as tasks, or the first error; the other tasks keep running.
 pub(crate) async fn all_or_first_error(
-    tasks: Vec<tokio::task::JoinHandle<Result<Value>>>,
+    tasks: Vec<JoinHandle<Result<Value>>>,
 ) -> Result<Vec<Value>> {
     let joined = tasks.into_iter().map(|task| async move {
         task.await
-            .unwrap_or_else(|err| Err(crate::Error::server(format!("call panicked: {err}"))))
+            .unwrap_or_else(|err| Err(Error::server(format!("call panicked: {err}"))))
     });
     try_join_all(joined).await
 }

@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     CallOptions, CallRequest, CircuitBreaker, Context, Error, Meta, Result, ServiceBroker, Stream,
+    context::Fallback,
     fault::{Change, FaultMetrics},
     metrics::Metric,
     registry::ActionEndpoint,
@@ -34,7 +35,8 @@ impl ServiceBroker {
         stream.ok_or_else(|| Error::server(format!("'{action}' did not answer with a stream")))
     }
 
-    /// A call; `hooks` runs it through the middlewares' `call` hooks first.
+    /// A call; `hooks` runs it through the middlewares' `call` hooks first. An action that
+    /// answered with a stream fails the call: [`call_stream`](Self::call_stream) returns it.
     #[inline(always)]
     pub(crate) fn call_inner<'a>(
         &'a self,
@@ -45,7 +47,11 @@ impl ServiceBroker {
         hooks: bool,
     ) -> impl Future<Output = Result<Value>> + Send + 'a {
         let call = self.call_full(action, params, opts, parent, hooks);
-        call.map(|res| res.map(|(value, _)| value))
+        call.map(|res| match res {
+            Ok((value, None)) => Ok(value),
+            Ok(_) => Err(answered_with_stream()),
+            Err(err) => Err(err),
+        })
     }
 
     /// Picks the endpoint right away, as Moleculer does, and returns the request. The common
@@ -83,7 +89,7 @@ impl ServiceBroker {
             .retry_policy
             .as_ref()
             .is_some_and(|p| p.enabled)
-            || opts.fallback.is_some()
+            || opts.fallback.as_ref().is_some_and(Fallback::applies)
         {
             return Either::Left(boxed(self.call_resilient(action, params, opts, parent)));
         }
@@ -136,9 +142,11 @@ impl ServiceBroker {
         &self,
         action: &str,
         params: Value,
-        opts: CallOptions,
+        mut opts: CallOptions,
         parent: Option<&Context>,
     ) -> Result<(Value, Option<Stream>)> {
+        // As in Moleculer, a falsy `fallbackResponse` is none.
+        let fallback = opts.fallback.take().filter(Fallback::applies);
         let mut policy = self.0.options.retry_policy.filter(|p| p.enabled);
         let mut attempt = 0;
         // Last endpoint that failed, with a copy of the context for its fallback.
@@ -162,7 +170,8 @@ impl ServiceBroker {
                 policy = own.enabled.then_some(own);
             }
             self.bind(&mut ctx, &ep, opts.node_id.is_none());
-            let copy = ep.fallback.as_ref().map(|_| ctx.clone());
+            let wanted = ep.fallback.is_some() || matches!(fallback, Some(Fallback::Handler(_)));
+            let copy = wanted.then(|| ctx.clone());
             let err = match self.invoke(ep.clone(), ctx, parent).await {
                 Ok(res) => return Ok(res),
                 Err(err) => err,
@@ -188,9 +197,14 @@ impl ServiceBroker {
         let Some((ep, copy)) = failed else {
             return Err(err);
         };
-        if let Some(value) = opts.fallback {
+        if let Some(fallback) = fallback {
             tracing::warn!(action, %err, "call failed, returning fallback response");
             self.count_fault(|f| &f.fallback, &[("action", &ep.def.name)]);
+            let value = match (fallback, copy) {
+                (Fallback::Value(value), _) => value,
+                (Fallback::Handler(handler), Some(ctx)) => handler(ctx, err).await?,
+                (Fallback::Handler(_), None) => return Err(err),
+            };
             return Ok((value, None));
         }
         match (&ep.fallback, copy) {
@@ -361,6 +375,12 @@ impl ServiceBroker {
             }
         });
     }
+}
+
+/// A plain call cannot carry the stream an action answered with.
+#[cold]
+fn answered_with_stream() -> Error {
+    Error::server("The action answered with a stream; use call_stream to get it")
 }
 
 type Boxed<'a> = Pin<Box<dyn Future<Output = Result<(Value, Option<Stream>)>> + Send + 'a>>;
