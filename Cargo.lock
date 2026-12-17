@@ -2278,6 +2278,7 @@ dependencies = [
  "fastrand",
  "moleculer-rs-core",
  "rumqttc",
+ "rustls-native-certs",
  "tokio",
  "tokio-rustls",
  "tracing",
