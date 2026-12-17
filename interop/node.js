@@ -419,6 +419,7 @@ const ask = (action, params, nodeID) => broker.call(action, params, { nodeID });
 
 async function listChecks() {
 	await actionListChecks();
+	await eventListChecks();
 	await listFlagChecks();
 }
 
@@ -436,6 +437,21 @@ async function actionListChecks() {
 		}
 	}
 	check("$node.actions answered by Rust has the keys of a JS node", diffs.length === 0, diffs);
+}
+
+async function eventListChecks() {
+	const diffs = [];
+	for (const withEndpoints of [false, true]) {
+		const params = { onlyLocal: true, skipInternal: true, withEndpoints };
+		const [js, rs] = [wire(await ask("$node.events", params, "js-node")), await ask("$node.events", params, "rust-node")];
+		for (const name of ["ev", "ev2"]) {
+			const [a, b] = [js.find(i => i.name === `js-eq.${name}`), rs.find(i => i.name === `rust-eq.${name}`)];
+			diffs.push(...keyDiff(`$node.events ${name} item (withEndpoints ${withEndpoints})`, a, b));
+			diffs.push(...keyDiff(`$node.events ${name} event`, a.event, b.event));
+			if (withEndpoints) diffs.push(...keyDiff(`$node.events ${name} endpoint`, a.endpoints[0], b.endpoints[0]));
+		}
+	}
+	check("$node.events answered by Rust has the keys of a JS node", diffs.length === 0, diffs);
 }
 
 

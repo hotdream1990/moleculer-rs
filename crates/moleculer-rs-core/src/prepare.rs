@@ -19,6 +19,13 @@ use crate::{
     validator,
 };
 
+/// The options a handler declares, as they are published: the ones it sets.
+fn declared<const N: usize>(options: [(&str, Option<Value>); N]) -> Map<String, Value> {
+    let set = options.into_iter();
+    set.filter_map(|(key, info)| Some((key.to_owned(), info?)))
+        .collect()
+}
+
 /// A service ready to publish, with its lifecycle hooks.
 pub(crate) struct Prepared {
     pub entry: ServiceEntry,
@@ -80,7 +87,7 @@ pub(crate) fn prepare_with(
     let dependency_interval = millis("$dependencyInterval");
     let shutdown_timeout = millis("$shutdownTimeout");
     let endpoints = svc.actions.into_iter().map(|action| {
-        let declared = [
+        let declared = declared([
             ("bulkhead", action.bulkhead.map(BulkheadOptions::to_info)),
             (
                 "retryPolicy",
@@ -90,7 +97,7 @@ pub(crate) fn prepare_with(
                 "circuitBreaker",
                 action.circuit_breaker.map(CircuitBreakerOptions::to_info),
             ),
-        ];
+        ]);
         let def = ActionDef {
             name: format!("{prefix}{}", action.name).into(),
             service: name.clone(),
@@ -105,10 +112,7 @@ pub(crate) fn prepare_with(
             rest: action.rest,
             props: action.props,
             strategy: action.strategy,
-            published: declared
-                .into_iter()
-                .filter_map(|(key, info)| Some((key.to_owned(), info?)))
-                .collect(),
+            published: declared,
         };
         let handler = inner
             .iter()
@@ -128,6 +132,11 @@ pub(crate) fn prepare_with(
     let (private, actions): (Vec<_>, Vec<_>) =
         endpoints.partition(|ep| ep.def.visibility == Visibility::Private);
     let events = svc.events.into_iter().map(|event| {
+        // Only a group that was set is published; the default is the service name.
+        let declared = declared([
+            ("group", event.group.clone().map(Value::from)),
+            ("bulkhead", event.bulkhead.map(BulkheadOptions::to_info)),
+        ]);
         let def = EventDef {
             name: event.name.into(),
             group: event.group.map_or_else(|| group.clone(), Into::into),
@@ -136,11 +145,7 @@ pub(crate) fn prepare_with(
             bulkhead: event.bulkhead.map(|o| o.merged(options)),
             tracing: event.tracing,
             strategy: event.strategy,
-            published: event
-                .bulkhead
-                .map(|o| ("bulkhead".to_owned(), o.to_info()))
-                .into_iter()
-                .collect(),
+            published: declared,
         };
         // The user's middlewares see the payload after the validator, as in Moleculer.
         let handler = inner

@@ -180,7 +180,7 @@ impl ServiceBroker {
                     bulkhead: None,
                     tracing: None,
                     strategy: Strategy::from_info(def.get("strategy"), def.get("strategyOptions")),
-                    published: as_published(def, &["bulkhead"]),
+                    published: as_published(def, &["group", "bulkhead"]),
                 };
                 Arc::new(EventEndpoint {
                     node_id: node_id.clone(),
@@ -296,7 +296,7 @@ fn action_info(service: &str, a: &ActionEndpoint) -> Value {
 
 /// An event as published.
 fn event_info(e: &EventEndpoint) -> Value {
-    let mut info = json!({ "name": e.def.name, "group": e.def.group });
+    let mut info = json!({ "name": e.def.name });
     if let Some(params) = &e.def.params {
         info["params"] = params.clone();
     }
