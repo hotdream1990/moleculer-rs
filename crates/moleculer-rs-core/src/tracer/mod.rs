@@ -44,6 +44,8 @@ struct Inner {
     limiter: Option<Mutex<RateLimiter>>,
     /// Tags from `default_tags_fn`, computed when the broker starts.
     computed_tags: OnceLock<Map<String, Value>>,
+    /// The broker's `uid_generator`, taken when it starts.
+    uid: OnceLock<crate::builder::UidGenerator>,
 }
 
 impl Tracer {
@@ -62,6 +64,7 @@ impl Tracer {
             counter: AtomicU64::new(0),
             limiter,
             computed_tags: OnceLock::new(),
+            uid: OnceLock::new(),
         }))
     }
 
@@ -69,7 +72,18 @@ impl Tracer {
         &self.0.opts
     }
 
+    /// A span ID: from the broker's `uid_generator`, or a random UUID.
+    pub(crate) fn uid(&self) -> Arc<str> {
+        match self.0.uid.get() {
+            Some(generate) => generate().into(),
+            None => crate::context::uid(),
+        }
+    }
+
     pub(crate) fn init(&self, broker: &ServiceBroker) {
+        if let Some(generate) = &broker.0.uid_generator {
+            let _ = self.0.uid.set(generate.clone());
+        }
         if let Some(tags) = &self.0.opts.default_tags_fn {
             let _ = self.0.computed_tags.set(tags(self));
         }

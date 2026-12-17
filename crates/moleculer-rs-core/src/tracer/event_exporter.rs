@@ -87,7 +87,13 @@ impl Shared {
         if span.tags.get("eventName").and_then(Value::as_str) == Some(&self.opts.event_name) {
             return;
         }
-        self.state().queue.push(span.clone());
+        let mut state = self.state();
+        // Before `init` and after `stop` nothing would ever send the span.
+        if state.broker.is_none() {
+            return;
+        }
+        state.queue.push(span.clone());
+        drop(state);
         if self.opts.interval.is_zero() {
             self.flush();
         }

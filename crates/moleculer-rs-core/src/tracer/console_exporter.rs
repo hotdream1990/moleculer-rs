@@ -287,12 +287,21 @@ fn gauge_parts(
     )
 }
 
+/// `humanize` of Moleculer: whole units, the largest one that fits.
 fn humanize(ms: f64) -> String {
-    if ms < 1.0 {
-        format!("{:.0}µs", ms * 1000.0)
-    } else if ms < 1000.0 {
-        format!("{ms:.0}ms")
-    } else {
-        format!("{:.2}s", ms / 1000.0)
-    }
+    const UNITS: [(&str, f64); 6] = [
+        ("h", 3_600_000.0),
+        ("m", 60_000.0),
+        ("s", 1000.0),
+        ("ms", 1.0),
+        ("\u{3bc}s", 1e-3),
+        ("ns", 1e-6),
+    ];
+    UNITS
+        .iter()
+        .find(|(_, divisor)| ms / divisor >= 1.0)
+        .map_or_else(
+            || "now".into(),
+            |(unit, divisor)| format!("{}{unit}", (ms / divisor).floor()),
+        )
 }

@@ -16,12 +16,26 @@ use crate::Error;
 pub struct SpanService {
     /// Service name without the version.
     pub name: String,
-    /// Service version.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Service version; a number in the payload, as `version: 2` is in Moleculer.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "version_number"
+    )]
     pub version: Option<String>,
     /// Name with the version prefix.
     #[serde(rename = "fullName")]
     pub full_name: String,
+}
+
+fn version_number<S: serde::Serializer>(
+    version: &Option<String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match version.as_deref().map(|v| (v, v.parse::<u64>())) {
+        Some((_, Ok(n))) => serializer.serialize_u64(n),
+        Some((v, Err(_))) => serializer.serialize_str(v),
+        None => serializer.serialize_none(),
+    }
 }
 
 impl SpanService {
@@ -64,8 +78,8 @@ pub struct SpanData {
     /// ID of the trace; the request ID of the call chain.
     #[serde(rename = "traceID")]
     pub trace_id: Arc<str>,
-    /// ID of the parent span.
-    #[serde(rename = "parentID", skip_serializing_if = "Option::is_none")]
+    /// ID of the parent span; `null` for the first span of a trace, as Moleculer sends it.
+    #[serde(rename = "parentID")]
     pub parent_id: Option<Arc<str>>,
     /// Owning service.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -167,7 +181,7 @@ impl Span {
     }
 
     pub(crate) fn start(tracer: &Tracer, name: String, opts: SpanOptions, sampled: bool) -> Self {
-        let id = opts.id.unwrap_or_else(crate::context::uid);
+        let id = opts.id.unwrap_or_else(|| tracer.uid());
         let start = Instant::now();
         let mut tags = tracer.default_tags();
         tags.extend(opts.tags);
@@ -188,16 +202,14 @@ impl Span {
             logs: Vec::new(),
             tags,
         };
-        let inner = Arc::new(Inner {
+        if sampled {
+            tracer.span_started(&data);
+        }
+        Self(Some(Arc::new(Inner {
             tracer: tracer.clone(),
             start,
             data: Mutex::new(data),
-        });
-        let span = Self(Some(inner));
-        if sampled && let Some(snapshot) = span.data() {
-            tracer.span_started(&snapshot);
-        }
-        span
+        })))
     }
 
     fn with<R>(&self, f: impl FnOnce(&Inner, &mut SpanData) -> R) -> Option<R> {
@@ -268,18 +280,18 @@ impl Span {
 
     /// Finishes the span and exports it. Does nothing when it already finished.
     pub fn finish(&self) {
-        let done = self.with(|i, d| {
+        // The exporters get the span while it is locked: they cannot reach it, and need no copy.
+        self.with(|i, d| {
             if d.finish_time.is_some() {
-                return None;
+                return;
             }
             let elapsed = i.start.elapsed().as_secs_f64() * 1000.0;
             d.finish_time = Some(d.start_time + elapsed);
             d.duration = Some(elapsed);
-            d.sampled.then(|| (i.tracer.clone(), d.clone()))
+            if d.sampled {
+                i.tracer.span_finished(d);
+            }
         });
-        if let Some(Some((tracer, data))) = done {
-            tracer.span_finished(&data);
-        }
     }
 
     /// Starts a child span in the same trace.

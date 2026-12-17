@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
-use super::{HandlerTracing, Span, SpanOptions, SpanService, Tracer, options::Picks};
+use super::{Fields, HandlerTracing, Span, SpanOptions, SpanService, Tracer, options::Picks};
 use crate::{ActionDef, ActionHandler, Context, EventDef, EventHandler, EventType, Middleware};
 
 use crate::cacher::CACHED_RESULT;
@@ -57,20 +57,20 @@ impl Middleware for TracingMiddleware {
             let meta = ctx.meta.clone();
             let (fut, picks) = (next(ctx), fields.clone());
             Box::pin(async move {
+                let span = Finish(span);
                 let res = fut.await;
                 match &res {
                     Ok(value) => {
                         let cached = meta.local(CACHED_RESULT) == Some(Value::Bool(true));
-                        span.add_tag("fromCache", cached);
+                        span.0.add_tag("fromCache", cached);
                         if let Some(r) = picks.response.pick(value) {
-                            span.add_tag("response", r);
+                            span.0.add_tag("response", r);
                         }
                     }
                     Err(err) => {
-                        span.set_error(err);
+                        span.0.set_error(err);
                     }
                 }
-                span.finish();
                 res
             })
         })
@@ -107,14 +107,24 @@ impl Middleware for TracingMiddleware {
             };
             let fut = next(ctx);
             Box::pin(async move {
+                let span = Finish(span);
                 let res = fut.await;
                 if let Err(err) = &res {
-                    span.set_error(err);
+                    span.0.set_error(err);
                 }
-                span.finish();
                 res
             })
         })
+    }
+}
+
+/// Finishes the span when dropped: after the handler, and also when a timeout or a panic ends the
+/// call before the handler returns, so the trace still reaches the exporters.
+struct Finish(Span);
+
+impl Drop for Finish {
+    fn drop(&mut self) {
+        self.0.finish();
     }
 }
 
@@ -142,7 +152,9 @@ fn begin(
     if let Some(params) = fields.params.pick(&ctx.params) {
         tags.insert("params".into(), params);
     }
-    if let Some(meta) = fields.meta.pick(&Value::Object(ctx.meta.to_map())) {
+    if fields.meta != Fields::None
+        && let Some(meta) = fields.meta.pick(&Value::Object(ctx.meta.to_map()))
+    {
         tags.insert("meta".into(), meta);
     }
     let span = tracer.start_span(
