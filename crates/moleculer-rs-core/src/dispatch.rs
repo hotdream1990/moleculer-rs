@@ -355,8 +355,10 @@ impl ServiceBroker {
         }
         if let Some(metrics) = self.metrics() {
             metrics.core().count_event(kind, event);
-            if matches!(event, "$broker.started" | "$services.changed")
-                || event.starts_with("$node.")
+            if matches!(
+                event,
+                "$broker.started" | "$broker.stopped" | "$services.changed"
+            ) || event.starts_with("$node.")
             {
                 metrics.broker().update(self);
             }
