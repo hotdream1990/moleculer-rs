@@ -139,6 +139,7 @@ async fn main() -> Result<()> {
     };
     let done = Arc::new(Notify::new());
     let builder = ServiceBroker::builder()
+        .namespace(std::env::var("NAMESPACE").unwrap_or_default())
         .node_id("rust-node")
         .serializer(serializer)
         .request_timeout(Duration::from_secs(5))

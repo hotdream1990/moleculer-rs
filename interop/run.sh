@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs a Rust node and a Moleculer (Node.js) node over NATS (once per serializer), TCP and Redis;
+# Runs a Rust node and a Moleculer (Node.js) node over NATS (once per serializer, once in a
+# namespace next to a node of another namespace), TCP and Redis;
 # fails if they disagree. Needs Node.js 22+, npm, and nats-server / redis-server unless
 # NATS_URL / REDIS_URL point to running servers. MQTT, AMQP and Kafka passes run only when
 # MQTT_URL (mqtt://host:1883), AMQP_URL (amqp://host:5672) and KAFKA_URL (kafka://host:9092) are set,
@@ -27,9 +28,9 @@ fi
 sleep 0.5
 
 failed=0
-run() { # serializer transporter url
-	echo "== serializer: $1, transporter: $2"
-	export SERIALIZER="$1" TRANSPORTER="$2"
+run() { # serializer transporter url [namespace]
+	echo "== serializer: $1, transporter: $2${4:+, namespace: $4}"
+	export SERIALIZER="$1" TRANSPORTER="$2" NAMESPACE="${4:-}"
 	cargo run -q "${features[@]}" -- "$3" &
 	rust=$!
 	node node.js "$3"
@@ -45,6 +46,7 @@ TRANSMIT=1 run JSON NATS "$nats_url" # deflate + aes-256-cbc transmit middleware
 for serializer in ${SERIALIZERS:-JSON MsgPack}; do
 	run "$serializer" NATS "$nats_url"
 done
+run JSON NATS "$nats_url" proj-a # a node in namespace proj-a-other on the same server must stay unseen
 run JSON TCP "$nats_url"
 run JSON TCP-UDP "$nats_url" # discovery over UDP multicast
 run JSON Redis "$redis_url"

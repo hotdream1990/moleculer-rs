@@ -8,7 +8,9 @@ const tcp = process.env.TRANSPORTER === "TCP";
 const udp = process.env.TRANSPORTER === "TCP-UDP";
 // With TLS_CA (also given to Node.js as NODE_EXTRA_CA_CERTS) Kafka needs TLS turned on per client.
 const kafkaTls = process.env.TRANSPORTER === "Kafka" && process.env.TLS_CA;
+const namespace = process.env.NAMESPACE || "";
 const broker = new ServiceBroker({
+	namespace,
 	nodeID: "js-node",
 	transporter: tcp
 		? { type: "TCP", options: { udpDiscovery: false, port: 6101, urls: ["127.0.0.1:6100/rust-node"] } }
@@ -35,6 +37,12 @@ const broker = new ServiceBroker({
 	logLevel: "warn",
 	requestTimeout: 5000
 });
+
+// With a namespace, a node in another namespace on the same server: both nodes must never see it.
+const decoy =
+	namespace &&
+	new ServiceBroker({ namespace: `${namespace}-other`, nodeID: "decoy-node", transporter: url, logLevel: "warn" });
+if (decoy) decoy.createService({ name: "js-math", actions: { add: () => "wrong namespace" } });
 
 let failures = 0;
 function check(name, ok, detail) {
@@ -81,6 +89,7 @@ broker.createService({
 });
 
 (async () => {
+	if (decoy) await decoy.start();
 	await broker.start();
 	await broker.waitForServices(["rust-greeter"], 10000);
 
@@ -136,7 +145,15 @@ broker.createService({
 	check("nested calls rust -> js", chain.sum === 42 && chain.user === "chain" && chain.fromJs === true, chain);
 
 	const nodes = await broker.call("$node.list", {}, { nodeID: "rust-node" });
-	check("$node.list on rust", nodes.some(n => n.id === "rust-node" && n.local) && nodes.some(n => n.id === "js-node"), nodes);
+	check(
+		"$node.list on rust",
+		nodes.some(n => n.id === "rust-node" && n.local) && nodes.some(n => n.id === "js-node") && !nodes.some(n => n.id === "decoy-node"),
+		nodes
+	);
+	if (decoy) {
+		const leaked = [broker.registry.nodes.get("decoy-node"), decoy.registry.nodes.get("rust-node"), decoy.registry.nodes.get("js-node")];
+		check("namespaces kept apart", leaked.every(n => !n), leaked.map(n => n && n.id));
+	}
 	const services = await broker.call("$node.services", { skipInternal: true, withActions: true }, { nodeID: "rust-node" });
 	check("$node.services on rust", services.some(s => s.name === "rust-greeter" && s.actions["rust-greeter.add"]), services);
 
@@ -148,6 +165,7 @@ broker.createService({
 	await broker.emit("js.done", {});
 	await delay(500);
 	await broker.stop();
+	if (decoy) await decoy.stop();
 	process.exit(failures ? 1 : 0);
 })().catch(err => {
 	console.log("FAIL [js]", err);
