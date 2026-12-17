@@ -38,6 +38,13 @@ pub fn pretty(value: &Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
 }
 
+/// Writes pretty JSON to a file and says so on stderr, so stdout stays clean.
+pub fn save_json(path: &str, value: &Value) -> Result<(), String> {
+    std::fs::write(path, pretty(value)).map_err(|e| format!("cannot write {path}: {e}"))?;
+    eprintln!("Saved to {path}");
+    Ok(())
+}
+
 /// Parses an optional JSON argument; missing means `{}`.
 pub fn parse_json(text: Option<&str>) -> Result<Value, String> {
     match text {

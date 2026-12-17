@@ -13,6 +13,20 @@ mol                      # interactive prompt: mol $
 mol init my-service      # new Cargo project with a sample service
 ```
 
-Commands: `call`, `dcall`, `emit`, `broadcast`, `nodes`, `services`, `actions`, `events` (`--json` for raw output), `info`, `ping`, `bench`, `repl`, `init`.
+Commands: `call`, `dcall`, `emit`, `broadcast`, `nodes`, `services`, `actions`, `events`, `metrics`, `info`, `ping`, `bench`, `repl`, `init`.
 
-Global options: `--transporter` (default `nats://127.0.0.1:4222`; schemes nats, redis, mqtt, amqp, amqp10, kafka, tcp), `--namespace`, `--serializer json|jsonext|msgpack|notepack|cbor`, `--node-id`, `--wait <ms>` (discovery time, default 1000).
+Params are JSON, flags as in moleculer-repl, or both:
+
+```sh
+mol call math.add --a 5 --b 3                       # {"a":5,"b":3}
+mol call users.create --name Bob --no-admin --address.city Hanoi
+mol call math.add '{"a":1}' --b 2 --#user bob --$timeout 1000   # --# is meta, --$ is a call option
+mol call math.add --load params.json --save result.json
+mol emit user.created --id 3 --group mail --broadcast
+```
+
+The lists take `-a/--all` (offline ones too), `-d/--details`, `-f/--filter <pattern>`, `-i/--skip-internal`, `-l/--local`, `--json` and `--save [file]`. `metrics [-f <pattern>] [--node <id>]` reads `$node.metrics` of the other nodes. `bench <action> [params]` runs for 5 seconds, or `--time <s>` / `--num <n>`.
+
+In the prompt, `listener add <event> [--group g]`, `listener remove <event>` and `listener list` print the events this node receives; `cls`, `env`, `help [command]` and `exit`, `quit`, `q` work as in moleculer-repl. For history and line editing, run it under `rlwrap mol`.
+
+Global options (before the command, or last): `--transporter` / `-t` (a URL, or a type name: NATS, Redis, MQTT, AMQP, AMQP10, Kafka, TCP; default `nats://127.0.0.1:4222`; env `TRANSPORTER`), `--namespace` (env `NAMESPACE`), `--serializer json|jsonext|msgpack|notepack|cbor` (env `SERIALIZER`), `--node-id` (env `NODEID`), `--wait <ms>` (discovery time, default 1000).

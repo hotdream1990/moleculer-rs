@@ -1,11 +1,18 @@
 //! `mol`: a REPL and one-shot commands for a Moleculer cluster, and `mol init`.
 
+mod bench;
+mod calls;
 mod commands;
 mod connect;
+mod flags;
+mod info;
 mod init;
+mod listener;
 mod lists;
+mod metrics;
 mod repl;
 mod tables;
+mod words;
 
 use clap::Parser;
 use commands::Command;
@@ -23,7 +30,7 @@ struct Cli {
 
 #[tokio::main]
 async fn main() {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(connect::hoist_options(std::env::args()));
     if let Err(message) = run(cli).await {
         if !message.is_empty() {
             eprintln!("error: {message}");

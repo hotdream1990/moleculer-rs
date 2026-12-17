@@ -2,99 +2,70 @@
 
 use std::io::Write;
 
-use clap::{CommandFactory, Parser};
+use clap::{CommandFactory, Parser, Subcommand};
 use moleculer_rs::ServiceBroker;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::{
     commands::{self, Command},
     connect::ConnectOpts,
+    listener::{ListenerCmd, Listeners},
+    words::split,
 };
 
-/// One REPL line: the same commands as the command line.
+/// What the prompt shows; listeners print it again after an event.
+pub const PROMPT: &str = "mol $ ";
+
+/// One REPL line: the commands of the command line, and the ones that need the session.
 #[derive(Parser)]
 #[command(name = "", no_binary_name = true, disable_help_subcommand = true)]
 struct Line {
     #[command(subcommand)]
-    command: Command,
+    command: ReplCommand,
 }
 
-/// Splits a line like a shell: whitespace separates, quotes group, `\` escapes.
-pub fn split(line: &str) -> Result<Vec<String>, String> {
-    let (mut words, mut word, mut quote) = (Vec::new(), String::new(), None);
-    let mut started = false;
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        match (c, quote) {
-            // A word starting with `{` or `[` is JSON: taken as is, quotes included.
-            ('{' | '[', None) if !started => {
-                word.push_str(&json_word(c, &mut chars)?);
-                started = true;
-            }
-            ('\'' | '"', None) => (quote, started) = (Some(c), true),
-            (q, Some(open)) if q == open => quote = None,
-            ('\\', Some('"') | None) => {
-                word.push(chars.next().ok_or("dangling backslash")?);
-                started = true;
-            }
-            (c, None) if c.is_whitespace() => {
-                if started {
-                    words.push(std::mem::take(&mut word));
-                    started = false;
-                }
-            }
-            (c, _) => {
-                word.push(c);
-                started = true;
-            }
-        }
-    }
-    if quote.is_some() {
-        return Err("unclosed quote".into());
-    }
-    if started {
-        words.push(word);
-    }
-    Ok(words)
+#[derive(Subcommand)]
+enum ReplCommand {
+    /// Print the events this node receives: `listener add|remove|list`.
+    Listener {
+        #[command(subcommand)]
+        action: ListenerCmd,
+    },
+    #[command(flatten)]
+    Shared(Command),
 }
 
-/// The rest of a JSON object or array opened by `open`, up to its closing bracket.
-fn json_word(open: char, chars: &mut std::str::Chars) -> Result<String, String> {
-    let (mut out, mut depth, mut in_str, mut escaped) = (String::from(open), 1, false, false);
-    for c in chars.by_ref() {
-        out.push(c);
-        match c {
-            _ if escaped => escaped = false,
-            '\\' if in_str => escaped = true,
-            '"' => in_str = !in_str,
-            '{' | '[' if !in_str => depth += 1,
-            '}' | ']' if !in_str => {
-                depth -= 1;
-                if depth == 0 {
-                    return Ok(out);
-                }
-            }
-            _ => {}
-        }
+fn help(command: Option<&String>) {
+    let Some(name) = command else {
+        let _ = Line::command().print_help();
+        println!("\n  cls         clear the screen");
+        println!("  env         list the environment variables");
+        println!("  exit, quit, q  leave the REPL");
+        return;
+    };
+    if let Err(e) = Line::try_parse_from([name.as_str(), "--help"]) {
+        let _ = e.print();
     }
-    Err("unclosed JSON".into())
 }
 
-fn help() {
-    let mut cmd = Line::command();
-    let _ = cmd.print_help();
-    println!("\n  exit, quit  leave the REPL");
+fn env() {
+    let mut vars: Vec<(String, String)> = std::env::vars().collect();
+    vars.sort();
+    for (name, value) in vars {
+        println!("{name}={value}");
+    }
 }
 
-/// Reads lines until `exit`, `quit` or the end of input.
+/// Reads lines until `exit`, `quit`, `q` or the end of input.
 pub async fn run(broker: &ServiceBroker, opts: &ConnectOpts) -> Result<(), String> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut listeners = Listeners::default();
     println!(
         "Connected as {}. Type `help` for the commands.",
         broker.node_id()
     );
     loop {
-        print!("mol $ ");
+        print!("{PROMPT}");
         let _ = std::io::stdout().flush();
         let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? else {
             println!();
@@ -108,21 +79,37 @@ pub async fn run(broker: &ServiceBroker, opts: &ConnectOpts) -> Result<(), Strin
                 continue;
             }
         };
-        match words[0].as_str() {
-            "exit" | "quit" => return Ok(()),
-            "help" => help(),
+        let result = match words[0].as_str() {
+            "exit" | "quit" | "q" => return Ok(()),
+            "help" => {
+                help(words.get(1));
+                continue;
+            }
+            "cls" => {
+                print!("\x1b[2J\x1b[H");
+                continue;
+            }
+            "env" => {
+                env();
+                continue;
+            }
             _ => match Line::try_parse_from(&words) {
-                Ok(Line { command }) => {
-                    if let Err(e) = commands::run(broker, command, opts).await
-                        && !e.is_empty()
-                    {
-                        eprintln!("error: {e}");
-                    }
-                }
+                Ok(Line {
+                    command: ReplCommand::Listener { action },
+                }) => listeners.run(broker, action).await,
+                Ok(Line {
+                    command: ReplCommand::Shared(command),
+                }) => commands::run(broker, command, opts).await,
                 Err(e) => {
                     let _ = e.print();
+                    continue;
                 }
             },
+        };
+        if let Err(e) = result
+            && !e.is_empty()
+        {
+            eprintln!("error: {e}");
         }
     }
 }
