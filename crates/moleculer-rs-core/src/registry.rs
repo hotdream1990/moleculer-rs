@@ -377,10 +377,7 @@ impl Registry {
     ) -> EventTargets {
         let catalog = self.catalog.load();
         let mut out = EventTargets::None;
-        let lists = catalog
-            .matching(name)
-            .filter(|l| groups.is_empty() || groups.iter().any(|g| **g == *l.group));
-        for list in lists {
+        let mut collect = |list: &EventList| {
             let eps = &list.endpoints;
             let all = if local_only { &eps.local } else { &eps.all };
             if broadcast {
@@ -392,10 +389,26 @@ impl Registry {
             } {
                 out.push(ep);
             }
+        };
+        let wanted = |l: &EventList| groups.is_empty() || groups.iter().any(|g| **g == *l.group);
+        if catalog.events.len() <= SCAN_LISTS {
+            // A hash lookup costs more than testing a few names.
+            let lists = catalog.events.iter();
+            lists
+                .filter(|l| matches(name, &l.name) && wanted(l))
+                .for_each(&mut collect);
+        } else {
+            catalog
+                .matching(name)
+                .filter(|l| wanted(l))
+                .for_each(collect);
         }
         out
     }
 }
+
+/// Up to this many event lists, an event is matched against each one's name.
+const SCAN_LISTS: usize = 12;
 
 /// The endpoints an event goes to. The common case, one handler, needs no allocation.
 pub(crate) enum EventTargets {
