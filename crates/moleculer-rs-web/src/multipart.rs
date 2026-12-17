@@ -17,6 +17,8 @@ use crate::{
 };
 
 const FIELD_SIZE: usize = 1024 * 1024;
+/// busboy's default `headerPairs`.
+const HEADER_PAIRS: usize = 2000;
 /// busboy's default `fieldNameSize`, for urlencoded forms.
 const FIELD_NAME_SIZE: usize = 100;
 
@@ -36,6 +38,8 @@ pub struct BusboyLimits {
     /// Bytes of a field name in an urlencoded form; more is cut off. Default 100. As in
     /// busboy, multipart field names are not cut.
     pub field_name_size: Option<usize>,
+    /// Headers read per part; later ones are ignored. Default 2000.
+    pub header_pairs: Option<usize>,
 }
 
 /// moleculer-web's `busboyConfig`.
@@ -129,7 +133,8 @@ impl Run {
         if limits.parts.is_some_and(|n| self.parts > n) {
             return Ok(());
         }
-        let Some(part) = Part::of(&field) else {
+        let pairs = limits.header_pairs.unwrap_or(HEADER_PAIRS);
+        let Some(part) = Part::of(&field, pairs) else {
             return Ok(());
         };
         if part.mime == "application/octet-stream" || part.filename.is_some() {
@@ -258,12 +263,12 @@ impl Run {
 }
 
 impl Part {
-    fn of(field: &Field<'_>) -> Option<Self> {
+    /// The part's details from its first `pairs` headers, as busboy reads no more.
+    fn of(field: &Field<'_>, pairs: usize) -> Option<Self> {
         let header = |name: &str| {
-            field
-                .headers()
-                .get(name)
-                .and_then(|v| v.to_str().ok())
+            let mut seen = field.headers().iter().take(pairs);
+            seen.find(|(key, _)| key.as_str().eq_ignore_ascii_case(name))
+                .and_then(|(_, v)| v.to_str().ok())
                 .map(str::to_owned)
         };
         // Parts without a `form-data` disposition are skipped.

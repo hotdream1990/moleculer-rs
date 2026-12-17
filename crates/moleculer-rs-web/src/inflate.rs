@@ -1,4 +1,5 @@
-// Ported from body-parser 2: decompressing `gzip` and `deflate` request bodies, with zlib's errors.
+// Ported from body-parser 2: decompressing `gzip`, `deflate`, `br` and `zstd` request bodies,
+// with zlib's errors.
 
 use std::io::{ErrorKind, Read};
 
@@ -7,13 +8,25 @@ use moleculer_rs_core::Error;
 
 use crate::errors::{body_error, zlib_error};
 
-/// Content codings the gateway can inflate. `br` and `zstd` are not supported.
+/// Content codings the gateway can inflate, as body-parser on a Node with zstd.
 pub(crate) fn supported(encoding: &str) -> bool {
-    matches!(encoding, "gzip" | "deflate")
+    matches!(encoding, "gzip" | "deflate" | "br" | "zstd")
 }
 
 /// Inflates `data`; more than `limit` bytes of output is a 413, as in raw-body.
 pub(crate) fn inflate(encoding: &str, data: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
+    match encoding {
+        "br" => {
+            return decoded(
+                brotli(data, limit),
+                limit,
+                "Decompression failed",
+                BROTLI_CODE,
+            );
+        }
+        "zstd" => return decoded(zstd(data, limit), limit, ZSTD_MESSAGE, ZSTD_CODE),
+        _ => {}
+    }
     let gzip = encoding == "gzip";
     check_header(gzip, data)?;
     let mut out = Vec::new();
@@ -40,6 +53,51 @@ pub(crate) fn inflate(encoding: &str, data: &[u8], limit: usize) -> Result<Vec<u
             };
             Err(zlib_error(reason, "Z_DATA_ERROR"))
         }
+    }
+}
+
+// What Node reports for a body that is not Brotli or zstd data at all.
+const BROTLI_CODE: &str = "ERR__ERROR_FORMAT_PADDING_2";
+const ZSTD_MESSAGE: &str = "Unknown frame descriptor";
+const ZSTD_CODE: &str = "ZSTD_error_prefix_unknown";
+
+fn brotli(data: &[u8], limit: usize) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    brotli_decompressor::Decompressor::new(data, 4096)
+        .take(max_read(limit))
+        .read_to_end(&mut out)?;
+    Ok(out)
+}
+
+fn zstd(data: &[u8], limit: usize) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    ruzstd::decoding::StreamingDecoder::new(data)
+        .map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e.to_string()))?
+        .take(max_read(limit))
+        .read_to_end(&mut out)?;
+    Ok(out)
+}
+
+/// One byte past `limit`, to tell a body at the limit from one over it.
+fn max_read(limit: usize) -> u64 {
+    u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1)
+}
+
+/// The result of a Brotli or zstd decoder, with body-parser's 413 and Node's error.
+fn decoded(
+    res: std::io::Result<Vec<u8>>,
+    limit: usize,
+    message: &str,
+    code: &str,
+) -> Result<Vec<u8>, Error> {
+    match res {
+        Ok(out) if out.len() > limit => Err(body_error(
+            "request entity too large",
+            413,
+            "entity.too.large",
+        )),
+        Ok(out) => Ok(out),
+        Err(_) => Err(zlib_error(message, code)),
     }
 }
 

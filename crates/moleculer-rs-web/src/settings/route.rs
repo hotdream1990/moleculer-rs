@@ -1,0 +1,159 @@
+//! One route of the gateway.
+
+use super::*;
+
+/// Which actions a route exposes without an alias.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MappingPolicy {
+    /// `/route/svc/act` calls `svc.act`.
+    All,
+    /// Only aliases are reachable.
+    Restrict,
+}
+
+/// A route.
+#[derive(Clone)]
+pub struct RouteConfig {
+    /// Route name, to tell routes with the same path apart.
+    pub name: Option<String>,
+    /// Path prefix, below the global path.
+    pub path: String,
+    /// `("GET users/:id", "users.get")`, `("users", "users.list")` or `("REST users", "users")`.
+    pub aliases: Vec<(String, String)>,
+    /// Allowed action names, with `*` and `**` wildcards.
+    pub whitelist: Option<Vec<String>>,
+    /// Blocked action names, with `*` and `**` wildcards.
+    pub blacklist: Option<Vec<String>>,
+    /// Defaults to `Restrict` when the route has aliases, else `All`.
+    pub mapping_policy: Option<MappingPolicy>,
+    /// Merge body, query and path params into one object. Default: true.
+    pub merge_params: bool,
+    /// Body parsers.
+    pub body_parsers: BodyParsers,
+    /// Options of the action calls.
+    pub call_options: Option<CallOptions>,
+    /// Route CORS, over the global one.
+    pub cors: Option<Cors>,
+    /// Route rate limit, over the global one.
+    pub rate_limit: Option<RateLimit>,
+    /// Limits of `multipart:` aliases (moleculer-web's `busboyConfig`).
+    pub busboy_config: BusboyConfig,
+    /// `ETag` of the responses of this route; `None` takes the global setting.
+    pub etag: Option<Etag>,
+    /// Alias the actions with a `rest` property (moleculer-web's `autoAliases`); the mapping
+    /// policy defaults to `Restrict`.
+    pub auto_aliases: bool,
+    /// Camel-case the parts of action names taken from the URL (`user-profile/get-all`).
+    pub camel_case_names: bool,
+    pub(crate) fn_aliases: Vec<(usize, String, AliasFn)>,
+    pub(crate) on_error: Option<OnError>,
+    pub(crate) before: Option<BeforeCall>,
+    pub(crate) after: Option<AfterCall>,
+    pub(crate) authenticate: Option<Authenticate>,
+    pub(crate) authorize: Option<Authorize>,
+}
+
+impl RouteConfig {
+    /// A route under `path`.
+    pub fn new(path: impl Into<String>) -> Self {
+        Self {
+            name: None,
+            path: path.into(),
+            aliases: Vec::new(),
+            whitelist: None,
+            blacklist: None,
+            mapping_policy: None,
+            merge_params: true,
+            body_parsers: BodyParsers::default(),
+            call_options: None,
+            cors: None,
+            rate_limit: None,
+            busboy_config: BusboyConfig::default(),
+            etag: None,
+            auto_aliases: false,
+            camel_case_names: false,
+            fn_aliases: Vec::new(),
+            on_error: None,
+            before: None,
+            after: None,
+            authenticate: None,
+            authorize: None,
+        }
+    }
+
+    /// Sets the `ETag` option of this route.
+    pub fn etag(mut self, etag: Etag) -> Self {
+        self.etag = Some(etag);
+        self
+    }
+
+    /// Adds an alias.
+    pub fn alias(mut self, path: impl Into<String>, action: impl Into<String>) -> Self {
+        self.aliases.push((path.into(), action.into()));
+        self
+    }
+
+    /// Adds a function alias, `"GET custom"`, handled by a closure in place of an action: it gets
+    /// the params an action would get and returns the response data, which is sent like an action
+    /// result. Rate limit, `onBeforeCall`, authentication and authorization run before it;
+    /// whitelist, blacklist and `onAfterCall` do not apply.
+    pub fn alias_fn<F, Fut>(mut self, path: impl Into<String>, handler: F) -> Self
+    where
+        F: Fn(Context, Arc<Request>, Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value>> + Send + 'static,
+    {
+        let at = self.aliases.len();
+        let handler: AliasFn = Arc::new(move |c, r, p| Box::pin(handler(c, r, p)));
+        self.fn_aliases.push((at, path.into(), handler));
+        self
+    }
+
+    /// Builds the error response of this route, over the settings' `on_error`.
+    pub fn on_error<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(&Request, &Error) -> Option<ErrorReply> + Send + Sync + 'static,
+    {
+        self.on_error = Some(Arc::new(hook));
+        self
+    }
+
+    /// Runs before the call; may change `ctx.meta` and return other params.
+    pub fn on_before_call<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(Context, Arc<Request>, Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value>> + Send + 'static,
+    {
+        self.before = Some(Arc::new(move |c, r, p| Box::pin(hook(c, r, p))));
+        self
+    }
+
+    /// Runs after the call; returns the response to send.
+    pub fn on_after_call<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(Context, Arc<Request>, Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value>> + Send + 'static,
+    {
+        self.after = Some(Arc::new(move |c, r, d| Box::pin(hook(c, r, d))));
+        self
+    }
+
+    /// Authentication; the user lands in `ctx.meta.user`.
+    pub fn authentication<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(Context, Arc<Request>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Option<Value>>> + Send + 'static,
+    {
+        self.authenticate = Some(Arc::new(move |c, r| Box::pin(hook(c, r))));
+        self
+    }
+
+    /// Authorization, after authentication.
+    pub fn authorization<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(Context, Arc<Request>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        self.authorize = Some(Arc::new(move |c, r| Box::pin(hook(c, r))));
+        self
+    }
+}

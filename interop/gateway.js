@@ -172,7 +172,11 @@ const cases = [
 	["GET", "/tagged/gw/hello"],
 	["GET", "/tagged/gw/hello", { revalidate: true }],
 	["POST", "/api/gw/echo", { raw: zlib.gzipSync(JSON.stringify({ zipped: "gzip" })), type: "application/json", headers: { "Content-Encoding": "gzip" } }],
-	["POST", "/api/gw/echo", { raw: zlib.deflateSync(JSON.stringify({ zipped: "deflate" })), type: "application/json", headers: { "Content-Encoding": "deflate" } }]
+	["POST", "/api/gw/echo", { raw: zlib.deflateSync(JSON.stringify({ zipped: "deflate" })), type: "application/json", headers: { "Content-Encoding": "deflate" } }],
+	["POST", "/api/gw/echo", { raw: zlib.brotliCompressSync(JSON.stringify({ zipped: "br" })), type: "application/json", headers: { "Content-Encoding": "br" } }],
+	["POST", "/api/gw/echo", { raw: zlib.zstdCompressSync(JSON.stringify({ zipped: "zstd" })), type: "application/json", headers: { "Content-Encoding": "zstd" } }],
+	["POST", "/api/gw/echo", { raw: "not brotli", type: "application/json", headers: { "Content-Encoding": "br" } }],
+	["POST", "/api/gw/echo", { raw: "not zstd", type: "application/json", headers: { "Content-Encoding": "zstd" } }]
 ];
 
 const kept = ["content-type", "location", "x-custom", "x-rate-limit-limit", "x-rate-limit-remaining", "etag"];

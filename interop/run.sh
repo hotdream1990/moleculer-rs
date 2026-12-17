@@ -61,6 +61,8 @@ run JSON NATS "$nats_url" "" "" "$redis_url" # discovery through Redis keys
 [ -z "${ETCD_URL:-}" ] || run JSON NATS "$nats_url" "" "" "$ETCD_URL" # discovery through etcd keys (etcd3://host:2379)
 # The HTTP gateway next to moleculer-web: same routes, so every answer must match.
 echo "== gateway: moleculer-rs-web next to moleculer-web"
+# Built first, so gateway.js does not wait for a compile.
+cargo build -q --example gateway --features web || exit 1
 cargo run -q --example gateway --features web -- "$nats_url" 3101 &
 gw=$!
 node gateway.js "$nats_url" 3100 3101
