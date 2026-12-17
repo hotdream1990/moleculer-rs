@@ -16,11 +16,23 @@ use crate::{
 /// Anything a strategy can balance between.
 trait Endpoint {
     fn node_id(&self) -> &str;
+
+    /// Whether the endpoint has a circuit breaker of its own, which may take it out of turn.
+    fn has_breaker(&self) -> bool {
+        false
+    }
 }
 
 impl Endpoint for ActionEndpoint {
     fn node_id(&self) -> &str {
         &self.node_id
+    }
+
+    fn has_breaker(&self) -> bool {
+        self.def
+            .circuit_breaker
+            .as_ref()
+            .is_some_and(|cb| cb.enabled)
     }
 }
 
@@ -85,6 +97,9 @@ struct EndpointList<T> {
     internal: bool,
     /// Strategy of the action or event itself, in place of the broker's.
     strategy: Option<Strategy>,
+    /// Some endpoint has a circuit breaker of its own: without one here or in the broker, every
+    /// endpoint is usable and none needs a look.
+    watched: bool,
 }
 
 impl<T: Endpoint> EndpointList<T> {
@@ -98,6 +113,7 @@ impl<T: Endpoint> EndpointList<T> {
             counter: AtomicUsize::new(0),
             internal: name.starts_with('$'),
             strategy,
+            watched: false,
         }
     }
 
@@ -107,6 +123,7 @@ impl<T: Endpoint> EndpointList<T> {
     }
 
     fn push(&mut self, ep: Arc<T>, local: bool) {
+        self.watched |= ep.has_breaker();
         if local {
             self.local.push(ep.clone());
         }
@@ -175,6 +192,41 @@ struct EventList {
 struct Catalog {
     actions: FxHashMap<Arc<str>, EndpointList<ActionEndpoint>>,
     events: Vec<EventList>,
+    /// Positions in `events` of the lists named without `*` or `?`, by name: such a name
+    /// matches only itself.
+    exact: FxHashMap<Arc<str>, Vec<usize>>,
+    /// Positions in `events` of the lists named with a wildcard, each tested on its own.
+    wild: Vec<usize>,
+}
+
+impl Catalog {
+    /// The event lists that match `name`, in the order of `events`.
+    fn matching<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a EventList> {
+        let mut exact = self.exact.get(name).map_or(&[][..], Vec::as_slice).iter();
+        let mut wild = self
+            .wild
+            .iter()
+            .filter(move |&&at| matches(name, &self.events[at].name));
+        let (mut next_exact, mut next_wild) = (exact.next(), wild.next());
+        std::iter::from_fn(move || {
+            let at = match (next_exact, next_wild) {
+                (Some(e), Some(w)) if e < w => {
+                    next_exact = exact.next();
+                    e
+                }
+                (Some(e), None) => {
+                    next_exact = exact.next();
+                    e
+                }
+                (_, Some(w)) => {
+                    next_wild = wild.next();
+                    w
+                }
+                (None, None) => return None,
+            };
+            Some(&self.events[*at])
+        })
+    }
 }
 
 pub(crate) struct Registry {
@@ -211,9 +263,11 @@ impl Registry {
                 }
             }
         }
+        let new_lists: FxHashMap<_, _> = (catalog.events.iter())
+            .map(|l| ((&*l.name, &*l.group), l))
+            .collect();
         for old in &old.events {
-            let same = |l: &&EventList| l.name == old.name && l.group == old.group;
-            if let Some(new) = catalog.events.iter().find(same) {
+            if let Some(new) = new_lists.get(&(&*old.name, &*old.group)) {
                 new.endpoints.keep_position(&old.endpoints);
             }
         }
@@ -262,12 +316,15 @@ impl Registry {
         self.lock().clone()
     }
 
-    /// Next usable endpoint of an action, or the one on `node_id`.
+    /// Next usable endpoint of an action, or the one on `node_id`. `breaker`: the broker has a
+    /// circuit breaker, so any endpoint may be unusable; without one, only the endpoints that
+    /// have a breaker of their own are looked at.
     pub fn action(
         &self,
         name: &str,
         node_id: Option<&str>,
         hint: &Hint,
+        breaker: bool,
         usable: impl Fn(&ActionEndpoint) -> bool,
     ) -> Result<Arc<ActionEndpoint>> {
         let catalog = self.catalog.load();
@@ -281,7 +338,10 @@ impl Registry {
                 .iter()
                 .find(|ep| &*ep.node_id == node && usable(ep))
                 .cloned(),
-            None => list.next(&self.strategy, self.prefer_local, hint, usable),
+            None if breaker || list.watched => {
+                list.next(&self.strategy, self.prefer_local, hint, usable)
+            }
+            None => list.next(&self.strategy, self.prefer_local, hint, |_| true),
         };
         ep.ok_or_else(|| match node_id {
             Some(node) => Error::service_not_found(name, Some(node)),
@@ -317,9 +377,9 @@ impl Registry {
     ) -> EventTargets {
         let catalog = self.catalog.load();
         let mut out = EventTargets::None;
-        let lists = catalog.events.iter().filter(|l| {
-            matches(name, &l.name) && (groups.is_empty() || groups.iter().any(|g| **g == *l.group))
-        });
+        let lists = catalog
+            .matching(name)
+            .filter(|l| groups.is_empty() || groups.iter().any(|g| **g == *l.group));
         for list in lists {
             let eps = &list.endpoints;
             let all = if local_only { &eps.local } else { &eps.all };
@@ -371,27 +431,39 @@ impl std::ops::Deref for EventTargets {
 
 fn build(services: &[ServiceEntry]) -> Catalog {
     let mut catalog = Catalog::default();
+    // Where each event name and group went, so a rebuild does not search the lists per endpoint.
+    let mut event_at: FxHashMap<(&str, &str), usize> = FxHashMap::default();
     for svc in services {
         for ep in &svc.actions {
-            let list = catalog
-                .actions
-                .entry(ep.def.name.clone())
-                .or_insert_with(|| EndpointList::new(&ep.def.name, ep.def.strategy.clone()));
+            let list = match catalog.actions.get_mut(&*ep.def.name) {
+                Some(list) => list,
+                None => catalog
+                    .actions
+                    .entry(ep.def.name.clone())
+                    .or_insert_with(|| EndpointList::new(&ep.def.name, ep.def.strategy.clone())),
+            };
             list.push(ep.clone(), ep.local);
         }
         for ep in &svc.events {
-            let pos = catalog
-                .events
-                .iter()
-                .position(|l| l.name == ep.def.name && l.group == ep.def.group);
-            let index = pos.unwrap_or_else(|| {
-                catalog.events.push(EventList {
-                    name: ep.def.name.clone(),
-                    group: ep.def.group.clone(),
-                    endpoints: EndpointList::new(&ep.def.name, ep.def.strategy.clone()),
+            let index = *event_at
+                .entry((&ep.def.name, &ep.def.group))
+                .or_insert_with(|| {
+                    let at = catalog.events.len();
+                    match ep.def.name.contains(['*', '?']) {
+                        true => catalog.wild.push(at),
+                        false => catalog
+                            .exact
+                            .entry(ep.def.name.clone())
+                            .or_default()
+                            .push(at),
+                    }
+                    catalog.events.push(EventList {
+                        name: ep.def.name.clone(),
+                        group: ep.def.group.clone(),
+                        endpoints: EndpointList::new(&ep.def.name, ep.def.strategy.clone()),
+                    });
+                    at
                 });
-                catalog.events.len() - 1
-            });
             catalog.events[index]
                 .endpoints
                 .push(ep.clone(), ep.handler.is_some());

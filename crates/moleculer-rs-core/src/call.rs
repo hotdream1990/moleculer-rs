@@ -225,8 +225,9 @@ impl ServiceBroker {
         ctx: &Context,
     ) -> Result<Arc<ActionEndpoint>> {
         let usable = |ep: &ActionEndpoint| self.breaker(ep).is_none_or(|_| ep.circuit.available());
+        let breaker = self.0.options.circuit_breaker.is_some_and(|cb| cb.enabled);
         self.registry()
-            .action(action, node_id, &self.hint(ctx), usable)
+            .action(action, node_id, &self.hint(ctx), breaker, usable)
             .inspect_err(|err| tracing::warn!("{}", err.message))
     }
 
