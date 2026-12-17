@@ -5,6 +5,8 @@ The same scenarios run against Moleculer (Node.js), NestJS microservices (Node.j
 ```sh
 ./bench/run.sh                 # needs Rust, Node.js 22+, npm and nats-server
 BENCH_SECS=10 ./bench/run.sh   # longer runs (default 5 s)
+BENCH_ONLY=moleculer-rs ./bench/run.sh   # measure one subject; the others reuse the newest saved numbers taken
+                                         # under the same machine, versions and run length (they run if none)
 NATS_URL=nats://host:4222 ./bench/run.sh
 ./bench/docker.sh              # the same run in Docker: Linux, 4 CPUs, 2 GB of memory
 BENCH_CPUS=0-1 ./bench/docker.sh   # two CPUs

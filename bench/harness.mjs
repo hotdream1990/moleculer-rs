@@ -1,9 +1,12 @@
 // Runs the same scenarios against each subject (bench/sut/*) and prints a Markdown table.
 // Usage: node harness.mjs <nats-url>   (bench/run.sh builds the subjects and starts NATS)
 // BENCH_SECS sets the length of each measured run (default 5).
+// BENCH_ONLY=moleculer-rs measures only the listed subjects (comma separated) and takes the others from
+// the newest saved result with the same machine, Node.js, Moleculer, NestJS and run length, so a change to
+// moleculer-rs does not re-run Node.js subjects that cannot have changed. Without such a result they run.
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -77,8 +80,35 @@ function size(sut) {
 	return Number(kb.split(/\s/)[0]) / 1024;
 }
 
+const moleculer = JSON.parse(readFileSync(join(here, "sut", "moleculer-js", "node_modules", "moleculer", "package.json"))).version;
+const nest = JSON.parse(readFileSync(join(here, "sut", "nestjs", "node_modules", "@nestjs", "core", "package.json"))).version;
+const docker = existsSync("/.dockerenv") ? `, in Docker on ${os.availableParallelism()} CPUs` : "";
+const machine = `${os.cpus()[0].model || os.arch()}, ${os.cpus().length} cores, ${os.platform()} ${os.release()}${docker}`;
+
+const only = process.env.BENCH_ONLY ? process.env.BENCH_ONLY.split(",").map(name => name.trim()) : null;
+/** The saved numbers of a subject measured under the same conditions, newest first. */
+function reuse(sut) {
+	const dir = join(here, "results");
+	if (!existsSync(dir)) return null;
+	const files = readdirSync(dir).filter(name => name.endsWith(".json")).sort().reverse();
+	for (const name of files) {
+		const saved = JSON.parse(readFileSync(join(dir, name)));
+		const same = saved.machine === machine && saved.node === process.version && saved.moleculer === moleculer && saved.nestjs === nest && saved.secs === secs;
+		if (same && saved.results?.[sut]) return { name, numbers: saved.results[sut] };
+	}
+	return null;
+}
+
 const results = {};
+const reused = {};
 for (const sut of Object.keys(subjects)) {
+	const saved = only && !only.includes(sut) ? reuse(sut) : null;
+	if (saved) {
+		console.error(`== ${sut} (numbers of ${saved.name})`);
+		results[sut] = saved.numbers;
+		reused[sut] = saved.name;
+		continue;
+	}
 	console.error(`== ${sut}`);
 	const call = await json(start(sut, "local-call", secs));
 	const emit = await json(start(sut, "local-emit", secs));
@@ -92,10 +122,6 @@ for (const sut of Object.keys(subjects)) {
 }
 
 const rustc = execFileSync("rustc", ["--version"]).toString().trim();
-const moleculer = JSON.parse(readFileSync(join(here, "sut", "moleculer-js", "node_modules", "moleculer", "package.json"))).version;
-const nest = JSON.parse(readFileSync(join(here, "sut", "nestjs", "node_modules", "@nestjs", "core", "package.json"))).version;
-const docker = existsSync("/.dockerenv") ? `, in Docker on ${os.availableParallelism()} CPUs` : "";
-const machine = `${os.cpus()[0].model || os.arch()}, ${os.cpus().length} cores, ${os.platform()} ${os.release()}${docker}`;
 
 const fmt = (n, digits = 0) => n.toLocaleString("en-US", { maximumFractionDigits: digits, minimumFractionDigits: digits });
 const rows = [
@@ -133,5 +159,5 @@ console.log(lines.join("\n"));
 
 mkdirSync(join(here, "results"), { recursive: true });
 const file = join(here, "results", `${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
-writeFileSync(file, JSON.stringify({ machine, node: process.version, moleculer, nestjs: nest, rustc, secs, results }, null, 2));
+writeFileSync(file, JSON.stringify({ machine, node: process.version, moleculer, nestjs: nest, rustc, secs, reused, results }, null, 2));
 console.error(`saved ${file}`);

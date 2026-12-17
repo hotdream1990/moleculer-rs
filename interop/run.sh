@@ -34,8 +34,13 @@ fi
 sleep 0.5
 
 failed=0
+# INTEROP_ONLY is an extended regex over the step names ("serializer: JSON, transporter: NATS", "gateway"...):
+# only the matching steps run, e.g. INTEROP_ONLY='transporter: (NATS|Redis)$|gateway' ./interop/run.sh
+wanted() { [ -z "${INTEROP_ONLY:-}" ] || grep -qE "$INTEROP_ONLY" <<<"$1"; }
 run() { # serializer transporter url [namespace] [disable-balancer] [redis-discoverer-url]
-	echo "== serializer: $1, transporter: $2${4:+, namespace: $4}${5:+, balancing: transporter}${6:+, discoverer: ${6%%:*}}"
+	label="serializer: $1, transporter: $2${4:+, namespace: $4}${5:+, balancing: transporter}${6:+, discoverer: ${6%%:*}}"
+	wanted "$label" || { echo "== skipped: $label"; return; }
+	echo "== $label"
 	export SERIALIZER="$1" TRANSPORTER="$2" NAMESPACE="${4:-}" DISABLE_BALANCER="${5:-}" DISCOVERER="${6:-}"
 	cargo run -q "${features[@]}" -- "$3" &
 	rust=$!
@@ -60,16 +65,18 @@ run JSON Redis "$redis_url"
 run JSON NATS "$nats_url" "" "" "$redis_url" # discovery through Redis keys
 [ -z "${ETCD_URL:-}" ] || run JSON NATS "$nats_url" "" "" "$ETCD_URL" # discovery through etcd keys (etcd3://host:2379)
 # The HTTP gateway next to moleculer-web: same routes, so every answer must match.
-echo "== gateway: moleculer-rs-web next to moleculer-web"
-# Built first, so gateway.js does not wait for a compile.
-cargo build -q --example gateway --features web || exit 1
-cargo run -q --example gateway --features web -- "$nats_url" 3101 &
-gw=$!
-node gateway.js "$nats_url" 3100 3101
-js=$?
-wait $gw
-echo "node.js exit: $js, rust exit: $?"
-[ "$js" -eq 0 ] || failed=1
+if wanted "gateway"; then
+	echo "== gateway: moleculer-rs-web next to moleculer-web"
+	# Built first, so gateway.js does not wait for a compile.
+	cargo build -q --example gateway --features web || exit 1
+	cargo run -q --example gateway --features web -- "$nats_url" 3101 &
+	gw=$!
+	node gateway.js "$nats_url" 3100 3101
+	js=$?
+	wait $gw
+	echo "node.js exit: $js, rust exit: $?"
+	[ "$js" -eq 0 ] || failed=1
+fi
 optional() { # transporter url-variable-name url
 	if [ -n "$3" ]; then
 		run JSON "$1" "$3"
