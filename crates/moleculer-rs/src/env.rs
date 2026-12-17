@@ -7,8 +7,8 @@ use std::{
 };
 
 use moleculer_rs_core::{
-    BrokerBuilder, Bulkhead, CircuitBreaker, CpuUsageOptions, Error, LatencyOptions, Result,
-    RetryPolicy, Serializer, ShardOptions, Strategy, Tracing,
+    BrokerBuilder, Bulkhead, CircuitBreaker, CpuUsageOptions, Error, LatencyOptions, MemoryCacher,
+    MemoryLruCacher, Result, RetryPolicy, Serializer, ShardOptions, Strategy, Tracing,
 };
 
 use crate::transporter_from_url;
@@ -207,6 +207,13 @@ fn general(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
     if let Some((var, name)) = env.find("serializer") {
         b = b.serializer(serializer(&var, &name)?);
     }
+    if let Some((var, name)) = env.find("cacher") {
+        b = match name.to_ascii_lowercase().as_str() {
+            "memory" => b.cacher(MemoryCacher::new()),
+            "memorylru" => b.cacher(MemoryLruCacher::default()),
+            _ => return Err(invalid(&var, &name, "Memory or MemoryLRU")),
+        };
+    }
     if let Some(level) = env.number("maxCallLevel")? {
         b = b.max_call_level(level);
     }
@@ -215,6 +222,9 @@ fn general(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
     }
     if let Some(on) = env.flag("internalServices")? {
         b = b.internal_services(on);
+    }
+    if let Some(on) = env.flag("skipProcessEventRegistration")? {
+        b = b.skip_process_event_registration(on);
     }
     if let Some(on) = env.flag("validator")? {
         b = b.validator(on);

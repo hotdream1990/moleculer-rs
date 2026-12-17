@@ -19,11 +19,22 @@ pub struct ServiceStatus {
 }
 
 impl ServiceBroker {
-    /// Connects the transporter, starts the services, then publishes them.
+    /// Connects the transporter, starts the services, then publishes them. Does nothing when
+    /// the broker is already started.
     ///
     /// Without `disable_reconnect`, a transporter that does not connect is tried again every
     /// 5 s, so `start` waits until it does or [`stop`](Self::stop) is called.
     pub async fn start(&self) -> Result<()> {
+        if self.is_started() {
+            tracing::warn!("the broker is already started");
+            return Ok(());
+        }
+        let result = self.start_all().await;
+        self.0.starting.store(false, Ordering::Release);
+        result
+    }
+
+    async fn start_all(&self) -> Result<()> {
         tracing::info!(node_id = self.node_id(), "starting broker");
         *self.0.fatal.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.0.stopped.send_replace(false);
@@ -43,7 +54,7 @@ impl ServiceBroker {
         if let Some(transit) = self.transit() {
             transit.connect(self).await?;
         }
-        let services = self.local_services();
+        let services = self.begin_starting();
         try_join_all(services.iter().map(|svc| self.start_service(svc))).await?;
         // Without the balancer, join the queues before any INFO lists the services.
         if let Some(transit) = self.transit().filter(|_| self.options().disable_balancer) {
@@ -95,9 +106,14 @@ impl ServiceBroker {
     ///
     /// As in Moleculer, it always finishes the stop and resolves: a failing `stopped` hook
     /// is logged and sent as `$broker.error` (type `failedServicesStop`), other failures are
-    /// logged. A `start` still trying to connect to the transporter ends with an error.
+    /// logged. A `start` still trying to connect to the transporter ends with an error. Does
+    /// nothing when the broker is already stopped.
     pub async fn stop(&self) -> Result<()> {
+        if *self.0.stopped.borrow() {
+            return Ok(());
+        }
         self.0.started.store(false, Ordering::Release);
+        self.0.starting.store(false, Ordering::Release);
         if let Some(transit) = self.transit() {
             transit.interrupt_connect();
             if let Err(err) = self.unpublish().await {
@@ -263,9 +279,12 @@ impl ServiceBroker {
     /// Starts, waits for Ctrl+C or SIGTERM, then stops. It also returns when the broker
     /// stops itself: with an error when another node has the same node ID, which Moleculer
     /// answers by exiting the process.
+    ///
+    /// With [`skip_process_event_registration`](crate::BrokerBuilder::skip_process_event_registration)
+    /// the signals are left to the application, and `run` returns once the broker stops.
     pub async fn run(&self) -> Result<()> {
         let mut stopped = self.0.stopped.subscribe();
-        let signal = shutdown_signal();
+        let signal = shutdown_signal(self.options().skip_process_event_registration);
         tokio::pin!(signal);
         // A signal while starting (e.g. the transporter does not connect) also stops.
         tokio::select! {
@@ -282,7 +301,10 @@ impl ServiceBroker {
     }
 }
 
-async fn shutdown_signal() {
+async fn shutdown_signal(skip: bool) {
+    if skip {
+        return std::future::pending().await;
+    }
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};

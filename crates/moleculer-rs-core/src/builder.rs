@@ -278,6 +278,14 @@ impl BrokerBuilder {
         self
     }
 
+    /// Makes [`run`](ServiceBroker::run) skip Ctrl+C and SIGTERM, so the application handles
+    /// signals and calls [`stop`](ServiceBroker::stop) itself. Moleculer's
+    /// `skipProcessEventRegistration`. Default: `false`.
+    pub fn skip_process_event_registration(mut self, skip: bool) -> Self {
+        self.options.skip_process_event_registration = skip;
+        self
+    }
+
     /// Most remote requests waiting for an answer; `0` means no limit. Default 50 000.
     pub fn max_queue_size(mut self, size: usize) -> Self {
         self.options.max_queue_size = size;
@@ -399,6 +407,7 @@ impl BrokerBuilder {
             transit,
             instance_id,
             started: AtomicBool::new(false),
+            starting: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             stopped: watch::channel(false).0,
             fatal: Mutex::new(None),

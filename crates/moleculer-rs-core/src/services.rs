@@ -1,6 +1,6 @@
 // Ported from moleculerjs/moleculer src/service-broker.js (createService, destroyService)
 
-use std::sync::{Arc, MutexGuard};
+use std::sync::{Arc, MutexGuard, atomic::Ordering};
 
 use serde_json::{Map, Value, json};
 
@@ -33,10 +33,28 @@ impl ServiceBroker {
             user,
             &inner.options,
         ));
-        self.services().push(svc.clone());
-        if self.is_started() {
-            self.start_service(&svc).await?;
-            self.republish().await?;
+        // Atomic with the snapshot `start` takes of the services, so none is started twice
+        // or missed.
+        let running = {
+            let mut services = self.services();
+            services.push(svc.clone());
+            self.is_started() || inner.starting.load(Ordering::Acquire)
+        };
+        if running {
+            if let Err(err) = self.start_service(&svc).await {
+                tracing::error!(service = %svc.entry.name, %err, "unable to start the service");
+                let payload = json!({
+                    "error": err.to_string(),
+                    "module": "broker",
+                    "type": "failedServiceRestart",
+                });
+                self.emit_internal("$broker.error", payload).await;
+                return Err(err);
+            }
+            // While `start` runs, its INFO comes at the end and has this service.
+            if self.is_started() {
+                self.republish().await?;
+            }
         }
         Ok(())
     }
@@ -198,6 +216,13 @@ impl ServiceBroker {
     /// The local services, internal ones included.
     pub(crate) fn local_services(&self) -> Vec<Arc<Prepared>> {
         self.services().clone()
+    }
+
+    /// The local services `start` is about to start; services added from now on start at once.
+    pub(crate) fn begin_starting(&self) -> Vec<Arc<Prepared>> {
+        let services = self.services();
+        self.0.starting.store(true, Ordering::Release);
+        services.clone()
     }
 
     fn services(&self) -> MutexGuard<'_, Vec<Arc<Prepared>>> {

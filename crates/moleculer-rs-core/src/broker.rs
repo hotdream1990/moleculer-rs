@@ -91,6 +91,9 @@ pub struct BrokerOptions {
     pub internal_services: bool,
     /// Validates action and event params against their schemas. Moleculer's `validator`.
     pub validator: bool,
+    /// [`run`](ServiceBroker::run) leaves Ctrl+C and SIGTERM to the application, as Moleculer's
+    /// `skipProcessEventRegistration` does for its process events.
+    pub skip_process_event_registration: bool,
 }
 
 impl Default for BrokerOptions {
@@ -124,6 +127,7 @@ impl Default for BrokerOptions {
             dependency_interval: Duration::from_secs(1),
             internal_services: true,
             validator: true,
+            skip_process_event_registration: false,
         }
     }
 }
@@ -150,6 +154,8 @@ pub(crate) struct Inner {
     /// Identifies this run of the broker; published in INFO packets.
     pub instance_id: Arc<str>,
     pub started: AtomicBool,
+    /// Set while `start` starts the services: a service added then is started at once.
+    pub starting: AtomicBool,
     /// Set once services are unpublished on `stop`: requests from other nodes are refused and
     /// their events dropped, as Moleculer's `broker.stopping`.
     pub stopping: AtomicBool,

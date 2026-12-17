@@ -152,8 +152,7 @@ fn options(broker: &ServiceBroker) -> Value {
             "maxChunkSize": o.max_chunk_size,
             "disableReconnect": o.disable_reconnect,
             "disableVersionCheck": o.disable_version_check,
-            // Changed services are sent at once, never debounced.
-            "serviceChangedDebounceTime": 0,
+            "serviceChangedDebounceTime": ms(o.service_changed_debounce_time),
         },
         "validator": o.validator,
         "metrics": { "enabled": broker.metrics().is_some() },
@@ -164,6 +163,13 @@ fn options(broker: &ServiceBroker) -> Value {
         "dependencyTimeout": ms(o.dependency_timeout),
         "hotReload": false,
         "metadata": o.metadata,
+        "skipProcessEventRegistration": o.skip_process_event_registration,
+        // Moleculer's hooks and factories, as the JSON of an unset one
+        "logLevel": null,
+        "errorRegenerator": null,
+        "uidGenerator": null,
+        "errorHandler": null,
+        "maxSafeObjectSize": null,
     })
 }
 
@@ -220,6 +226,18 @@ fn service_list(ctx: &Context) -> Value {
             if let Some(nodes) = item["nodes"].as_array_mut() {
                 nodes.push(json!(svc.node_id));
             }
+            // The list shows the actions and events of all the nodes that run the service.
+            if with_actions || with_events {
+                let info = describe(svc);
+                if with_actions {
+                    add_missing(&mut item["actions"], info.actions, |_| true);
+                }
+                if with_events {
+                    add_missing(&mut item["events"], info.events, |name| {
+                        !name.starts_with('$')
+                    });
+                }
+            }
             continue;
         }
         let (local, node_id) = (svc.local, svc.node_id.clone());
@@ -254,6 +272,22 @@ fn service_list(ctx: &Context) -> Value {
         list.push(item);
     }
     Value::Array(list)
+}
+
+/// Adds the entries `item` lacks, as Moleculer merges the actions of a service on many nodes.
+fn add_missing(
+    item: &mut Value,
+    more: serde_json::Map<String, Value>,
+    keep: impl Fn(&str) -> bool,
+) {
+    let Some(map) = item.as_object_mut() else {
+        return;
+    };
+    for (name, def) in more {
+        if keep(&name) && !map.contains_key(&name) {
+            map.insert(name, def);
+        }
+    }
 }
 
 /// One action, or one event of a group, with the nodes that have it.
