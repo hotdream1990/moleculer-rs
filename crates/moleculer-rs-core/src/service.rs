@@ -6,10 +6,15 @@ use serde_json::{Map, Value};
 
 use crate::{
     Action, BoxFuture, Context, Error, Event, EventHandler, Result, ServiceBroker, hooks::Hooks,
+    middleware::ServiceDef,
 };
 
 /// Lifecycle hook, called with the broker.
 pub type Hook = Arc<dyn Fn(ServiceBroker) -> BoxFuture<Result<()>> + Send + Sync>;
+/// Called once the mixins are merged, with the merged service.
+type MergedHook = Arc<dyn Fn(&mut Service) + Send + Sync>;
+/// Called when the service is created, with the service as middlewares see it.
+type CreatedHook = Arc<dyn Fn(&ServiceDef) + Send + Sync>;
 
 /// Service version: `2` gives `v2.name`, `"staging"` gives `staging.name`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +57,11 @@ pub struct Service {
     pub(crate) hooks: Hooks,
     pub(crate) started: Vec<Hook>,
     pub(crate) stopped: Vec<Hook>,
+    pub(crate) merged: Vec<MergedHook>,
+    pub(crate) created: Vec<CreatedHook>,
+    /// Merged when the service is prepared, so own actions, events, settings, metadata and
+    /// hooks win in any order of builder calls.
+    mixins: Vec<Service>,
 }
 
 impl Service {
@@ -69,6 +79,9 @@ impl Service {
             hooks: Hooks::default(),
             started: Vec::new(),
             stopped: Vec::new(),
+            merged: Vec::new(),
+            created: Vec::new(),
+            mixins: Vec::new(),
         }
     }
 
@@ -180,9 +193,60 @@ impl Service {
         self
     }
 
+    /// Runs once the mixins are merged, with the merged service, as the `merged` hook of
+    /// Moleculer; use [`apply`](Self::apply) to change it. Hooks of mixins run first.
+    pub fn merged<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(&mut Service) + Send + Sync + 'static,
+    {
+        self.merged.push(Arc::new(hook));
+        self
+    }
+
+    /// Runs when the service is created, before it starts, as the `created` hook of
+    /// Moleculer. Hooks of mixins run first.
+    pub fn on_created<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(&ServiceDef) + Send + Sync + 'static,
+    {
+        self.created.push(Arc::new(hook));
+        self
+    }
+
+    /// Changes this service in place with the builder methods, e.g. inside a
+    /// [`merged`](Self::merged) hook.
+    pub fn apply(&mut self, change: impl FnOnce(Service) -> Service) {
+        let own = std::mem::replace(self, Service::new(""));
+        *self = change(own);
+    }
+
     /// Merges a reusable service into this one, as Moleculer mixins do: this service's
-    /// actions and settings win, events and lifecycle hooks of both run (mixin first).
+    /// actions and settings win, events and lifecycle hooks of both run (mixin first). The
+    /// merge happens when the service is added to a broker, so the order of the builder
+    /// calls does not matter. With several mixins, earlier ones win over later ones.
     pub fn mixin(mut self, mixin: Service) -> Self {
+        self.mixins.push(mixin);
+        self
+    }
+
+    /// The service with its mixins merged and the `merged` hooks run.
+    pub(crate) fn resolve(self) -> Self {
+        let mut svc = self.flatten();
+        for hook in std::mem::take(&mut svc.merged) {
+            hook(&mut svc);
+        }
+        svc
+    }
+
+    /// Merges the mixins, nested ones first; the `merged` hooks are kept to run once.
+    fn flatten(mut self) -> Self {
+        for mixin in std::mem::take(&mut self.mixins) {
+            self = self.merge(mixin.flatten());
+        }
+        self
+    }
+
+    fn merge(mut self, mixin: Service) -> Self {
         let mut settings = mixin.settings;
         let secure = merge_secure(&self.settings, &settings);
         defaults_deep(&mut self.settings, &mut settings);
@@ -216,6 +280,8 @@ impl Service {
         self.hooks.merge(mixin.hooks);
         self.started.splice(0..0, mixin.started);
         self.stopped.splice(0..0, mixin.stopped);
+        self.merged.splice(0..0, mixin.merged);
+        self.created.splice(0..0, mixin.created);
         if self.version.is_none() {
             self.version = mixin.version;
         }
@@ -227,8 +293,7 @@ impl Service {
     /// Moleculer.
     pub fn full_name(&self) -> String {
         let version = self
-            .version
-            .as_ref()
+            .merged_version()
             .filter(|_| !self.setting("$noVersionPrefix"));
         match version {
             Some(Version::Number(v)) => format!("v{v}.{}", self.name),
@@ -237,8 +302,21 @@ impl Service {
         }
     }
 
+    /// A flag setting, as the merged service would have it: this service's own value, else
+    /// the first mixin's.
     pub(crate) fn setting(&self, flag: &str) -> bool {
-        self.settings.get(flag) == Some(&Value::Bool(true))
+        self.lookup(flag) == Some(&Value::Bool(true))
+    }
+
+    fn lookup(&self, key: &str) -> Option<&Value> {
+        let own = self.settings.get(key);
+        own.or_else(|| self.mixins.iter().find_map(|m| m.lookup(key)))
+    }
+
+    /// The version of the merged service.
+    fn merged_version(&self) -> Option<&Version> {
+        let own = self.version.as_ref();
+        own.or_else(|| self.mixins.iter().find_map(Service::merged_version))
     }
 }
 

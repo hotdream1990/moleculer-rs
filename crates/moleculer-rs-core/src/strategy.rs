@@ -1,11 +1,15 @@
 // Ported from moleculerjs/moleculer src/strategies/*.js
 
 use std::{
-    sync::atomic::{AtomicUsize, Ordering},
+    fmt,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{Meta, ServiceBroker};
 
@@ -23,6 +27,30 @@ pub enum Strategy {
     Latency(LatencyOptions),
     /// Sends requests with the same key to the same node (consistent hashing).
     Shard(ShardOptions),
+    /// A strategy of your own, as one added with `Strategies.register` in Moleculer.
+    Custom(CustomStrategy),
+}
+
+/// Settings of [`Strategy::Custom`]: a name, published with the actions that use it, and a
+/// function that takes the node IDs of the endpoints and returns the index of the one to use.
+#[derive(Clone)]
+pub struct CustomStrategy {
+    name: Arc<str>,
+    select: Arc<dyn Fn(&[&str]) -> usize + Send + Sync>,
+}
+
+impl fmt::Debug for CustomStrategy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CustomStrategy")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for CustomStrategy {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name && Arc::ptr_eq(&self.select, &other.select)
+    }
 }
 
 /// Settings of [`Strategy::CpuUsage`].
@@ -88,10 +116,36 @@ impl Default for ShardOptions {
     }
 }
 
+/// Key specs (`user.id`, `#path`) of the shard strategies set on single actions or events.
+/// Every request reads these keys besides the global strategy's, as it cannot know which
+/// action it will pick; with none registered, which is the usual case, that is one flag check.
+static LISTED_SPECS: Mutex<Vec<Arc<str>>> = Mutex::new(Vec::new());
+static LISTED_USED: AtomicBool = AtomicBool::new(false);
+
+/// Shard keys of one request: the global strategy's, and those of the per-list strategies.
+#[derive(Default)]
+pub(crate) struct Keys {
+    global: Option<String>,
+    listed: Vec<(Arc<str>, String)>,
+}
+
+impl Keys {
+    /// The key a list reads: the global one for lists on the global strategy.
+    fn get(&self, spec: &str, global: bool) -> Option<&str> {
+        match global {
+            true => self.global.as_deref(),
+            false => {
+                let found = self.listed.iter().find(|(s, _)| **s == *spec);
+                found.map(|(_, key)| key.as_str())
+            }
+        }
+    }
+}
+
 /// What a strategy may use besides the endpoints.
 pub(crate) struct Hint<'a> {
-    /// Shard key of the request.
-    pub key: Option<String>,
+    /// Shard keys of the request.
+    pub key: Keys,
     /// Source of node CPU usage and latency.
     pub broker: Option<&'a ServiceBroker>,
 }
@@ -99,7 +153,7 @@ pub(crate) struct Hint<'a> {
 impl Hint<'_> {
     pub fn none() -> Hint<'static> {
         Hint {
-            key: None,
+            key: Keys::default(),
             broker: None,
         }
     }
@@ -111,44 +165,139 @@ impl Hint<'_> {
 }
 
 impl Strategy {
-    /// Shard key of a request: the `key` path in params, or in meta with a `#` prefix.
-    pub(crate) fn shard_key(&self, params: &Value, meta: &Meta) -> Option<String> {
-        let Self::Shard(o) = self else {
-            return None;
+    /// Shard keys of a request: the global strategy's `key` path in params (or in meta with a
+    /// `#` prefix), and those of the strategies set on single actions and events.
+    pub(crate) fn shard_key(&self, params: &Value, meta: &Meta) -> Keys {
+        let global = match self {
+            Self::Shard(o) => key_at(&o.key, params, meta),
+            _ => None,
         };
-        // No `shardKey`: Moleculer picks a random node.
-        if o.key.is_empty() {
-            return None;
-        }
-        let value = match o.key.strip_prefix('#') {
-            Some(path) => {
-                let (first, rest) = path.split_once('.').unwrap_or((path, ""));
-                path_get(&meta.get(first)?, rest)?.clone()
-            }
-            None => path_get(params, &o.key)?.clone(),
-        };
-        // As JS `String(key)`.
-        match value {
-            Value::Null => None,
-            Value::String(s) => Some(s),
-            Value::Number(n) => Some(match n.as_f64() {
-                Some(f) if !n.is_i64() && !n.is_u64() && f.fract() == 0.0 && f.abs() < 1e21 => {
-                    format!("{f:.0}")
+        let mut listed = Vec::new();
+        if LISTED_USED.load(Ordering::Relaxed) {
+            let specs = LISTED_SPECS.lock().unwrap_or_else(|e| e.into_inner());
+            for spec in specs.iter() {
+                if let Some(key) = key_at(spec, params, meta) {
+                    listed.push((spec.clone(), key));
                 }
-                _ => n.to_string(),
-            }),
-            Value::Object(_) => Some("[object Object]".into()),
-            other => Some(other.to_string()),
+            }
+        }
+        Keys { global, listed }
+    }
+
+    /// Makes requests read the shard key of a strategy that serves one action or event only.
+    pub(crate) fn watch(&self) {
+        let Self::Shard(o) = self else {
+            return;
+        };
+        let mut specs = LISTED_SPECS.lock().unwrap_or_else(|e| e.into_inner());
+        if !o.key.is_empty() && !specs.iter().any(|s| **s == *o.key) {
+            specs.push(o.key.as_str().into());
+        }
+        LISTED_USED.store(true, Ordering::Relaxed);
+    }
+
+    /// Name as Moleculer knows it, e.g. `Shard`.
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::RoundRobin => "RoundRobin",
+            Self::Random => "Random",
+            Self::CpuUsage(_) => "CpuUsage",
+            Self::Latency(_) => "Latency",
+            Self::Shard(_) => "Shard",
+            Self::Custom(c) => &c.name,
         }
     }
 
+    /// `strategyOptions` as Moleculer names them.
+    pub(crate) fn options_info(&self) -> Option<Value> {
+        match self {
+            Self::CpuUsage(o) => Some(json!({
+                "sampleCount": o.sample_count,
+                "lowCpuUsage": o.low_cpu_usage,
+            })),
+            Self::Latency(o) => Some(json!({
+                "sampleCount": o.sample_count,
+                "lowLatency": o.low_latency.as_secs_f64() * 1000.0,
+                "collectCount": o.collect_count,
+                "pingInterval": o.ping_interval.as_secs_f64(),
+            })),
+            Self::Shard(o) => Some(json!({
+                "shardKey": (!o.key.is_empty()).then_some(&o.key),
+                "vnodes": o.vnodes,
+                "ringSize": o.ring_size,
+            })),
+            _ => None,
+        }
+    }
+
+    /// The strategy a remote action or event names (`strategy`, `strategyOptions`); `None`
+    /// for a missing or unknown name, so the list keeps the global strategy.
+    pub(crate) fn from_info(name: Option<&Value>, options: Option<&Value>) -> Option<Self> {
+        let name = name?.as_str()?.to_lowercase();
+        let opts = options.and_then(Value::as_object);
+        let count = |key: &str, default: usize| {
+            let n = opts.and_then(|o| o.get(key)).and_then(Value::as_u64);
+            n.map_or(default, |n| n as usize)
+        };
+        let number = |key: &str| opts.and_then(|o| o.get(key)).and_then(Value::as_f64);
+        let seconds = |ms: f64| Duration::try_from_secs_f64(ms).ok();
+        Some(match name.as_str() {
+            "roundrobin" => Self::RoundRobin,
+            "random" => Self::Random,
+            "cpuusage" => {
+                let d = CpuUsageOptions::default();
+                Self::CpuUsage(CpuUsageOptions {
+                    sample_count: count("sampleCount", d.sample_count),
+                    low_cpu_usage: number("lowCpuUsage").unwrap_or(d.low_cpu_usage),
+                })
+            }
+            "latency" => {
+                let d = LatencyOptions::default();
+                Self::Latency(LatencyOptions {
+                    sample_count: count("sampleCount", d.sample_count),
+                    low_latency: number("lowLatency")
+                        .and_then(|ms| seconds(ms / 1000.0))
+                        .unwrap_or(d.low_latency),
+                    collect_count: count("collectCount", d.collect_count),
+                    ping_interval: number("pingInterval")
+                        .and_then(seconds)
+                        .unwrap_or(d.ping_interval),
+                })
+            }
+            "shard" => {
+                let d = ShardOptions::default();
+                let key = opts.and_then(|o| o.get("shardKey")).and_then(Value::as_str);
+                Self::Shard(ShardOptions {
+                    key: key.unwrap_or_default().to_owned(),
+                    vnodes: count("vnodes", d.vnodes),
+                    ring_size: opts.and_then(|o| o.get("ringSize")).and_then(Value::as_u64),
+                })
+            }
+            _ => return None,
+        })
+    }
+
+    /// A strategy of your own. `name` is published with the actions that use it; `select` gets
+    /// the node IDs of the endpoints to choose from (at least two) and returns an index.
+    pub fn custom(
+        name: impl Into<String>,
+        select: impl Fn(&[&str]) -> usize + Send + Sync + 'static,
+    ) -> Self {
+        Self::Custom(CustomStrategy {
+            name: name.into().into(),
+            select: Arc::new(select),
+        })
+    }
+
     /// Index of the endpoint to take among `len` (at least 2); `node` gives an endpoint's node ID.
+    /// `global`: the list uses the broker's strategy, not one of its own.
     pub(crate) fn select<'a>(
         &self,
         len: usize,
         node: impl Fn(usize) -> &'a str,
         counter: &AtomicUsize,
         hint: &Hint,
+        global: bool,
     ) -> usize {
         match self {
             Self::RoundRobin => counter.fetch_add(1, Ordering::Relaxed) % len,
@@ -160,10 +309,41 @@ impl Strategy {
             }
             Self::Shard(o) => hint
                 .key
-                .as_deref()
+                .get(&o.key, global)
                 .and_then(|key| o.pick(len, &node, key))
                 .unwrap_or_else(|| fastrand::usize(..len)),
+            Self::Custom(c) => {
+                let ids: Vec<&str> = (0..len).map(&node).collect();
+                (c.select)(&ids).min(len - 1)
+            }
         }
+    }
+}
+
+/// Value at the key spec of a request, as JS `String(key)`; none for an empty spec.
+fn key_at(spec: &str, params: &Value, meta: &Meta) -> Option<String> {
+    // No `shardKey`: Moleculer picks a random node.
+    if spec.is_empty() {
+        return None;
+    }
+    let value = match spec.strip_prefix('#') {
+        Some(path) => {
+            let (first, rest) = path.split_once('.').unwrap_or((path, ""));
+            path_get(&meta.get(first)?, rest)?.clone()
+        }
+        None => path_get(params, spec)?.clone(),
+    };
+    match value {
+        Value::Null => None,
+        Value::String(s) => Some(s),
+        Value::Number(n) => Some(match n.as_f64() {
+            Some(f) if !n.is_i64() && !n.is_u64() && f.fract() == 0.0 && f.abs() < 1e21 => {
+                format!("{f:.0}")
+            }
+            _ => n.to_string(),
+        }),
+        Value::Object(_) => Some("[object Object]".into()),
+        other => Some(other.to_string()),
     }
 }
 

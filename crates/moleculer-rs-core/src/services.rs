@@ -2,9 +2,23 @@
 
 use std::sync::{Arc, MutexGuard};
 
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
-use crate::{Error, Result, Service, ServiceBroker, prepare::Prepared, prepare::prepare};
+use crate::{
+    CallOptions, Context, Error, Result, Service, ServiceBroker,
+    prepare::{Prepared, prepare_with},
+    registry::ActionEndpoint,
+};
+
+/// A service hook of the middlewares; see [`ServiceBroker::run_service_hook`].
+#[allow(dead_code)] // built by the lifecycle
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ServiceHook {
+    Starting,
+    Started,
+    Stopping,
+    Stopped,
+}
 
 impl ServiceBroker {
     /// Adds a service at run time, as Moleculer's `createService`: it starts now if the
@@ -12,11 +26,12 @@ impl ServiceBroker {
     pub async fn add_service(&self, service: impl Into<Service>) -> Result<()> {
         let inner = &self.0;
         let user = inner.user_middlewares;
-        let svc = Arc::new(prepare(
+        let svc = Arc::new(prepare_with(
             service.into(),
             &inner.node_id,
             &inner.middlewares,
             user,
+            &inner.options,
         ));
         self.services().push(svc.clone());
         if self.is_started() {
@@ -52,6 +67,131 @@ impl ServiceBroker {
         }
         let changed = json!({ "localService": true });
         self.emit_internal("$services.changed", changed).await;
+        Ok(())
+    }
+
+    /// Calls an action of a service on this node by its full name (`users.secret`), private
+    /// actions included, as `this.actions.secret()` does in Moleculer. The call goes through
+    /// the whole local pipeline (middlewares, hooks, validation, cache, fallback) but not the
+    /// registry: no balancing, no visibility check, no retry.
+    pub async fn call_local(
+        &self,
+        action: &str,
+        params: impl Into<Value>,
+        opts: CallOptions,
+    ) -> Result<Value> {
+        self.call_local_inner(None, action, params.into(), opts)
+            .await
+    }
+
+    /// [`call_local`](Self::call_local) from a running handler: the call is a child of `parent`.
+    pub async fn call_local_from(
+        &self,
+        parent: &Context,
+        action: &str,
+        params: impl Into<Value>,
+        opts: CallOptions,
+    ) -> Result<Value> {
+        self.call_local_inner(Some(parent), action, params.into(), opts)
+            .await
+    }
+
+    async fn call_local_inner(
+        &self,
+        parent: Option<&Context>,
+        action: &str,
+        params: Value,
+        opts: CallOptions,
+    ) -> Result<Value> {
+        let ep = self
+            .local_endpoint(action)
+            .ok_or_else(|| Error::service_not_found(action, Some(self.node_id())))?;
+        // Moleculer calls without params get `{}`.
+        let params = match params.is_null() {
+            true => Value::Object(Map::new()),
+            false => params,
+        };
+        let mut ctx = Context::create(self, params, opts.meta, opts.timeout, parent);
+        ctx.stream = opts.stream;
+        if let Some(headers) = opts.headers {
+            ctx.meta.set_headers(headers);
+        }
+        ctx.apply_ids(&opts.request_id, &opts.caller);
+        ctx.apply_tracking(opts.tracking);
+        ctx.apply_retries(opts.retries);
+        ctx.node_id = ep.node_id.clone();
+        ctx.action = Some(ep.def.name.clone());
+        ctx.service = Some(ep.def.service.clone());
+        let meta = ctx.meta.clone();
+        let copy = ep.fallback.as_ref().map(|_| ctx.clone());
+        let res = (ep.handler)(ctx).await;
+        if let Some(parent) = parent {
+            parent.meta.extend(meta.to_map());
+        }
+        match (res, &ep.fallback, copy) {
+            (Err(err), Some(fallback), Some(ctx)) => {
+                tracing::warn!(action, %err, "call failed, running action fallback");
+                fallback(ctx, err).await
+            }
+            (res, ..) => res,
+        }
+    }
+
+    /// An action of this node's services, private ones included.
+    fn local_endpoint(&self, action: &str) -> Option<Arc<ActionEndpoint>> {
+        let services = self.services();
+        services.iter().find_map(|svc| {
+            let mut all = svc.private.iter().chain(&svc.entry.actions);
+            all.find(|ep| &*ep.def.name == action).cloned()
+        })
+    }
+
+    /// Runs the broker `created` hooks of the middlewares; to call right after the build.
+    #[allow(dead_code)] // called by the builder
+    pub(crate) fn run_created(&self) {
+        for mw in self.middlewares() {
+            mw.created(self);
+        }
+    }
+
+    /// Runs the broker `starting` hooks of the middlewares; to call first thing in `start`.
+    #[allow(dead_code)] // called by the lifecycle
+    pub(crate) async fn run_starting(&self) -> Result<()> {
+        for mw in self.middlewares() {
+            mw.starting(self).await?;
+        }
+        Ok(())
+    }
+
+    /// Runs the broker `stopping` hooks of the middlewares, last middleware first; to call
+    /// first thing in `stop`.
+    #[allow(dead_code)] // called by the lifecycle
+    pub(crate) async fn run_stopping(&self) -> Result<()> {
+        for mw in self.middlewares().iter().rev() {
+            mw.stopping(self).await?;
+        }
+        Ok(())
+    }
+
+    /// Runs a service hook of the middlewares (`stopping` and `stopped` last middleware
+    /// first): `Starting` before the service waits for its dependencies, `Started` after it
+    /// is registered, `Stopping` before its `stopped` hooks, `Stopped` after them.
+    #[allow(dead_code)] // called by the lifecycle
+    pub(crate) async fn run_service_hook(&self, svc: &Prepared, hook: ServiceHook) -> Result<()> {
+        let def = &svc.def;
+        let reverse = matches!(hook, ServiceHook::Stopping | ServiceHook::Stopped);
+        let order: Vec<_> = match reverse {
+            true => self.middlewares().iter().rev().collect(),
+            false => self.middlewares().iter().collect(),
+        };
+        for mw in order {
+            match hook {
+                ServiceHook::Starting => mw.service_starting(def).await?,
+                ServiceHook::Started => mw.service_started(def).await?,
+                ServiceHook::Stopping => mw.service_stopping(def).await?,
+                ServiceHook::Stopped => mw.service_stopped(def).await?,
+            }
+        }
         Ok(())
     }
 

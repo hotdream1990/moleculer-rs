@@ -9,7 +9,8 @@ use serde_json::{Map, Value};
 
 use crate::{
     ActionHandler, BoxFuture, Bulkhead, CacheOptions, CallOptions, CircuitBreaker, Context, Error,
-    EventHandler, EventOptions, HandlerTracing, Result, RetryPolicy, ServiceBroker,
+    EventHandler, EventOptions, HandlerTracing, Result, RetryPolicy, ServiceBroker, Strategy,
+    Version,
 };
 
 /// An outgoing call, as [`Middleware::call`] sees it.
@@ -70,6 +71,8 @@ pub struct ActionDef {
     pub rest: Option<Value>,
     /// Custom properties of the action schema, published as is.
     pub props: Map<String, Value>,
+    /// Balancing strategy of this action, in place of the broker's.
+    pub strategy: Option<Strategy>,
 }
 
 /// Who may call an action, as Moleculer's `visibility`.
@@ -123,6 +126,23 @@ pub struct EventDef {
     pub bulkhead: Option<Bulkhead>,
     /// Tracing of this handler, replacing the broker's tags.
     pub tracing: Option<HandlerTracing>,
+    /// Balancing strategy of this event, in place of the broker's.
+    pub strategy: Option<Strategy>,
+}
+
+/// A local service as the service hooks of [`Middleware`] see it.
+#[derive(Debug, Clone)]
+pub struct ServiceDef {
+    /// Name without the version.
+    pub name: Arc<str>,
+    /// Name with the version prefix, e.g. `v2.math`.
+    pub full_name: Arc<str>,
+    /// Version, if set.
+    pub version: Option<Version>,
+    /// Settings, `$secureSettings` included.
+    pub settings: Map<String, Value>,
+    /// Metadata.
+    pub metadata: Map<String, Value>,
 }
 
 /// Wraps handlers once, when services are created. Later middlewares wrap earlier ones.
@@ -163,8 +183,23 @@ pub trait Middleware: Send + Sync + 'static {
         next
     }
 
+    /// Runs once, right after the broker is built, as Moleculer's `created`.
+    fn created(&self, _broker: &ServiceBroker) {}
+
+    /// Runs when the broker starts, before the transporter connects and the services start,
+    /// as Moleculer's `starting`.
+    fn starting(&self, _broker: &ServiceBroker) -> BoxFuture<Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Runs once the broker has started, after its services.
     fn started(&self, _broker: &ServiceBroker) -> BoxFuture<Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Runs when the broker stops, before its services are unpublished, in reverse order of
+    /// the middlewares.
+    fn stopping(&self, _broker: &ServiceBroker) -> BoxFuture<Result<()>> {
         Box::pin(async { Ok(()) })
     }
 
@@ -172,12 +207,49 @@ pub trait Middleware: Send + Sync + 'static {
     fn stopped(&self, _broker: &ServiceBroker) -> BoxFuture<Result<()>> {
         Box::pin(async { Ok(()) })
     }
+
+    /// A local service is being created, after its mixins are merged.
+    fn service_creating(&self, _service: &ServiceDef) {}
+
+    /// A local service was created.
+    fn service_created(&self, _service: &ServiceDef) {}
+
+    /// A local service starts, before it waits for its dependencies.
+    fn service_starting(&self, _service: &ServiceDef) -> BoxFuture<Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// A local service started and was published.
+    fn service_started(&self, _service: &ServiceDef) -> BoxFuture<Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// A local service is stopping, in reverse order of the middlewares.
+    fn service_stopping(&self, _service: &ServiceDef) -> BoxFuture<Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// A local service stopped, in reverse order of the middlewares.
+    fn service_stopped(&self, _service: &ServiceDef) -> BoxFuture<Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Marks the timeout middleware: the action fallback wraps right after it, as in
+    /// Moleculer's middleware order.
+    #[doc(hidden)]
+    fn is_timeout(&self) -> bool {
+        false
+    }
 }
 
 /// Applies the call, action or broker timeout. The deadline also bounds nested calls.
 pub(crate) struct Timeout(pub Option<Duration>);
 
 impl Middleware for Timeout {
+    fn is_timeout(&self) -> bool {
+        true
+    }
+
     fn local_action(&self, next: ActionHandler, action: &ActionDef) -> ActionHandler {
         self.wrap(next, action)
     }

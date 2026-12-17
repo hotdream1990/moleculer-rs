@@ -79,15 +79,21 @@ struct EndpointList<T> {
     counter: AtomicUsize,
     /// A `$` name (`$node.list`): always served locally when this node has it.
     internal: bool,
+    /// Strategy of the action or event itself, in place of the broker's.
+    strategy: Option<Strategy>,
 }
 
 impl<T: Endpoint> EndpointList<T> {
-    fn new(name: &str) -> Self {
+    fn new(name: &str, strategy: Option<Strategy>) -> Self {
+        if let Some(strategy) = &strategy {
+            strategy.watch();
+        }
         Self {
             all: Vec::new(),
             local: Vec::new(),
             counter: AtomicUsize::new(0),
             internal: name.starts_with('$'),
+            strategy,
         }
     }
 
@@ -98,10 +104,18 @@ impl<T: Endpoint> EndpointList<T> {
         self.all.push(ep);
     }
 
-    fn pick<'a>(&self, list: &'a [Arc<T>], strategy: &Strategy, hint: &Hint) -> Option<&'a Arc<T>> {
+    /// `global` is the broker's strategy, used unless the list has one of its own.
+    fn pick<'a>(&self, list: &'a [Arc<T>], global: &Strategy, hint: &Hint) -> Option<&'a Arc<T>> {
         match list.len() {
             0 | 1 => list.first(),
-            n => list.get(strategy.select(n, |i| list[i].node_id(), &self.counter, hint)),
+            n => {
+                let (strategy, own) = match &self.strategy {
+                    Some(own) => (own, false),
+                    None => (global, true),
+                };
+                let node = |i: usize| list[i].node_id();
+                list.get(strategy.select(n, node, &self.counter, hint, own))
+            }
         }
     }
 
@@ -181,7 +195,7 @@ impl Registry {
             if !catalog.actions.contains_key(name) {
                 catalog
                     .actions
-                    .insert(name.clone(), EndpointList::new(name));
+                    .insert(name.clone(), EndpointList::new(name, None));
             }
         }
         self.catalog.store(Arc::new(catalog));
@@ -302,7 +316,7 @@ fn build(services: &[ServiceEntry]) -> Catalog {
             let list = catalog
                 .actions
                 .entry(ep.def.name.clone())
-                .or_insert_with(|| EndpointList::new(&ep.def.name));
+                .or_insert_with(|| EndpointList::new(&ep.def.name, ep.def.strategy.clone()));
             list.push(ep.clone(), ep.local);
         }
         for ep in &svc.events {
@@ -314,7 +328,7 @@ fn build(services: &[ServiceEntry]) -> Catalog {
                 catalog.events.push(EventList {
                     name: ep.def.name.clone(),
                     group: ep.def.group.clone(),
-                    endpoints: EndpointList::new(&ep.def.name),
+                    endpoints: EndpointList::new(&ep.def.name, ep.def.strategy.clone()),
                 });
                 catalog.events.len() - 1
             });

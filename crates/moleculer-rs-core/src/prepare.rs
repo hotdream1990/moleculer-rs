@@ -10,8 +10,9 @@ use serde_json::{Map, Value};
 use tokio::task::AbortHandle;
 
 use crate::{
-    ActionDef, CacheOptions, EventDef, EventHandler, Hook, Middleware, Service, Version,
-    Visibility, hooks,
+    ActionDef, ActionHandler, BrokerOptions, CacheOptions, Context, EventDef, EventHandler,
+    FallbackHandler, Hook, Middleware, Service, Version, Visibility, hooks,
+    middleware::ServiceDef,
     registry::{ActionEndpoint, EventEndpoint, ServiceEntry},
     validator,
 };
@@ -19,6 +20,12 @@ use crate::{
 /// A service ready to publish, with its lifecycle hooks.
 pub(crate) struct Prepared {
     pub entry: ServiceEntry,
+    /// The service as the service hooks of the middlewares see it.
+    pub def: Arc<ServiceDef>,
+    /// Private actions: not registered, so only [`ServiceBroker::call_local`] reaches them.
+    ///
+    /// [`ServiceBroker::call_local`]: crate::ServiceBroker::call_local
+    pub private: Vec<Arc<ActionEndpoint>>,
     pub dependencies: Vec<String>,
     pub started: Vec<Hook>,
     pub stopped: Vec<Hook>,
@@ -28,15 +35,39 @@ pub(crate) struct Prepared {
     pub shutdown_timeout: Option<Duration>,
 }
 
-/// Wraps the handlers of a service: user middlewares, then hooks and the validator, then the
-/// built-in middlewares, as Moleculer orders them.
+/// [`prepare_with`] over default broker options: actions with partial retry, circuit breaker
+/// or bulkhead settings merge over the defaults of a broker that has none.
 pub(crate) fn prepare(
     svc: Service,
     node_id: &Arc<str>,
     middlewares: &[Arc<dyn Middleware>],
     user: usize,
 ) -> Prepared {
+    prepare_with(svc, node_id, middlewares, user, &BrokerOptions::default())
+}
+
+/// Wraps the handlers of a service: user middlewares, then hooks and the validator, then the
+/// built-in middlewares, as Moleculer orders them. Retry, circuit breaker and bulkhead
+/// settings of actions and events are merged over the broker's `options`.
+pub(crate) fn prepare_with(
+    svc: Service,
+    node_id: &Arc<str>,
+    middlewares: &[Arc<dyn Middleware>],
+    user: usize,
+    options: &BrokerOptions,
+) -> Prepared {
+    let svc = svc.resolve();
     let name: Arc<str> = svc.full_name().into();
+    let service_def = Arc::new(ServiceDef {
+        name: svc.name.as_str().into(),
+        full_name: name.clone(),
+        version: svc.version.clone(),
+        settings: svc.settings.clone(),
+        metadata: svc.metadata.clone(),
+    });
+    for mw in middlewares {
+        mw.service_creating(&service_def);
+    }
     // `$noServiceNamePrefix`: actions keep their bare names, as in Moleculer.
     let prefix = match svc.setting("$noServiceNamePrefix") {
         true => String::new(),
@@ -59,49 +90,52 @@ pub(crate) fn prepare(
         .and_then(Value::as_f64)
         .filter(|ms| *ms > 0.0)
         .map(|ms| Duration::from_secs_f64(ms / 1000.0));
-    // As in Moleculer, private actions are not registered.
-    let public = svc.actions.into_iter();
-    let actions = public
-        .filter(|a| a.visibility != Some(Visibility::Private))
-        .map(|action| {
-            let def = ActionDef {
-                name: format!("{prefix}{}", action.name).into(),
-                service: name.clone(),
-                timeout: action.timeout,
-                cache: action.cache.or_else(|| default_cache.clone()),
-                params: action.params,
-                visibility: action.visibility.unwrap_or_default(),
-                bulkhead: action.bulkhead,
-                retry_policy: action.retry_policy,
-                circuit_breaker: action.circuit_breaker,
-                tracing: action.tracing,
-                rest: action.rest,
-                props: action.props,
-            };
-            let handler = inner
-                .iter()
-                .fold(action.handler, |h, mw| mw.local_action(h, &def));
-            let handler = hooks::wrap(handler, &action.name, &service_hooks, &action.hooks);
-            let handler = validator::wrap(handler, &def);
-            let handler = outer.iter().fold(handler, |h, mw| mw.local_action(h, &def));
-            Arc::new(ActionEndpoint {
-                fallback: action.fallback,
-                ..ActionEndpoint::new(node_id.clone(), true, def, handler)
-            })
-        });
+    let endpoints = svc.actions.into_iter().map(|action| {
+        let def = ActionDef {
+            name: format!("{prefix}{}", action.name).into(),
+            service: name.clone(),
+            timeout: action.timeout,
+            cache: action.cache.or_else(|| default_cache.clone()),
+            params: action.params,
+            visibility: action.visibility.unwrap_or_default(),
+            bulkhead: action.bulkhead.map(|o| o.merged(options)),
+            retry_policy: action.retry_policy.map(|o| o.merged(options)),
+            circuit_breaker: action.circuit_breaker.map(|o| o.merged(options)),
+            tracing: action.tracing,
+            rest: action.rest,
+            props: action.props,
+            strategy: action.strategy,
+        };
+        let handler = inner
+            .iter()
+            .fold(action.handler, |h, mw| mw.local_action(h, &def));
+        let handler = hooks::wrap(handler, &action.name, &service_hooks, &action.hooks);
+        let handler = validator::wrap(handler, &def);
+        let handler = wrap_outer(handler, outer, &def, action.fallback.as_ref());
+        Arc::new(ActionEndpoint {
+            fallback: action.fallback,
+            ..ActionEndpoint::new(node_id.clone(), true, def, handler)
+        })
+    });
+    // As in Moleculer, private actions are not registered: only the service itself calls them.
+    let (private, actions): (Vec<_>, Vec<_>) =
+        endpoints.partition(|ep| ep.def.visibility == Visibility::Private);
     let events = svc.events.into_iter().map(|event| {
         let def = EventDef {
             name: event.name.into(),
             group: event.group.map_or_else(|| group.clone(), Into::into),
             service: name.clone(),
             params: event.params,
-            bulkhead: event.bulkhead,
+            bulkhead: event.bulkhead.map(|o| o.merged(options)),
             tracing: event.tracing,
+            strategy: event.strategy,
         };
-        let handler = validator::wrap_event(event.handler, &def);
-        let mut handler = middlewares
+        // The user's middlewares see the payload after the validator, as in Moleculer.
+        let handler = inner
             .iter()
-            .fold(handler, |h, mw| mw.local_event(h, &def));
+            .fold(event.handler, |h, mw| mw.local_event(h, &def));
+        let handler = validator::wrap_event(handler, &def);
+        let mut handler = outer.iter().fold(handler, |h, mw| mw.local_event(h, &def));
         if let Some(wait) = event.debounce {
             handler = debounce(handler, wait, def.name.clone());
         }
@@ -115,7 +149,7 @@ pub(crate) fn prepare(
         })
     });
     let entry = ServiceEntry {
-        actions: actions.collect(),
+        actions,
         events: events.collect(),
         name,
         raw_name: group,
@@ -134,14 +168,70 @@ pub(crate) fn prepare(
             .map(|d| Value::from(d.as_str()))
             .collect(),
     };
+    for hook in &svc.created {
+        hook(&service_def);
+    }
+    for mw in middlewares {
+        mw.service_created(&service_def);
+    }
     Prepared {
         entry,
+        def: service_def,
+        private,
         dependencies: svc.dependencies,
         started: svc.started,
         stopped: svc.stopped,
         dependency_timeout,
         shutdown_timeout,
     }
+}
+
+/// Wraps with the built-in middlewares. The action `fallback` goes right after the timeout,
+/// where Moleculer puts it: below the error handler, tracing and metrics.
+fn wrap_outer(
+    mut handler: ActionHandler,
+    outer: &[Arc<dyn Middleware>],
+    def: &ActionDef,
+    fallback: Option<&FallbackHandler>,
+) -> ActionHandler {
+    let mut pending = fallback;
+    for mw in outer {
+        handler = mw.local_action(handler, def);
+        if mw.is_timeout()
+            && let Some(fallback) = pending.take()
+        {
+            handler = for_requests(handler, fallback.clone(), def);
+        }
+    }
+    match pending {
+        Some(fallback) => for_requests(handler, fallback.clone(), def),
+        None => handler,
+    }
+}
+
+/// The action fallback for requests of other nodes, which call the handler directly. A local
+/// call applies the fallback itself, after its retries (see `call_full`).
+fn for_requests(next: ActionHandler, fallback: FallbackHandler, def: &ActionDef) -> ActionHandler {
+    let (service, name) = (def.service.clone(), def.name.clone());
+    Arc::new(move |ctx: Context| {
+        if *ctx.node_id == *ctx.broker.node_id() {
+            return next(ctx);
+        }
+        let copy = ctx.clone();
+        let (answer, fallback) = (next(ctx), fallback.clone());
+        let (service, name) = (service.clone(), name.clone());
+        Box::pin(async move {
+            match answer.await {
+                Err(err) => {
+                    tracing::warn!(action = %name, %err, "request failed, running action fallback");
+                    let labels = [("service", &*service), ("action", &*name)];
+                    copy.broker.count_fault(|f| &f.fallback, &labels);
+                    fallback(copy, err).await
+                }
+                answered => answered,
+            }
+        })
+    })
 }
 
 /// Settings without `$secureSettings` and the paths it lists (`db.password` too), as

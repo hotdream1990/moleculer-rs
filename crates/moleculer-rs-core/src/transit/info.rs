@@ -10,8 +10,9 @@ use serde_json::{Map, Value, json};
 
 use super::{Transit, lock, nodes::Node, remote_handler};
 use crate::{
-    ActionDef, CacheOptions, CircuitBreaker, EventDef, Result, RetryPolicy, ServiceBroker,
-    Visibility,
+    ActionDef, CacheOptions, CircuitBreaker, EventDef, HandlerTracing, Result, RetryPolicy,
+    ServiceBroker, Strategy, Visibility,
+    action::{CircuitBreakerOptions, RetryOptions},
     packets::{ClientInfo, InfoPacket, PacketType, ServiceInfo},
     registry::{ActionEndpoint, EventEndpoint, ServiceEntry},
 };
@@ -46,6 +47,25 @@ impl ServiceBroker {
             seq: transit.seq.load(Ordering::Relaxed),
             port: (port != 0).then_some(port),
         }
+    }
+
+    /// Name of the transporter type for `$node.options`; `None` without one.
+    pub(crate) fn transporter_name(&self) -> Option<String> {
+        let transit = self.transit()?;
+        Some(crate::internal::type_name(&*transit.tx).to_owned())
+    }
+
+    /// Name of the serializer, as Moleculer spells it, for `$node.options`.
+    pub(crate) fn serializer_name(&self) -> Option<&'static str> {
+        use crate::Serializer;
+        Some(match self.transit()?.serializer {
+            Serializer::Json => "JSON",
+            Serializer::JsonExt => "JSONExt",
+            #[cfg(feature = "msgpack")]
+            Serializer::MsgPack => "MsgPack",
+            #[cfg(feature = "cbor")]
+            Serializer::Cbor => "CBOR",
+        })
     }
 
     pub(crate) fn local_services_info(&self) -> Vec<ServiceInfo> {
@@ -106,14 +126,8 @@ impl ServiceBroker {
         let handler = remote_handler();
         // Options of remote actions are merged over this broker's, as in Moleculer.
         let opts = self.options();
-        let retry = opts.retry_policy.unwrap_or(RetryPolicy {
-            enabled: false,
-            ..RetryPolicy::default()
-        });
-        let breaker = opts.circuit_breaker.unwrap_or(CircuitBreaker {
-            enabled: false,
-            ..CircuitBreaker::default()
-        });
+        let retry = RetryOptions::default().merged(opts);
+        let breaker = CircuitBreakerOptions::default().merged(opts);
         let entry = |svc: &ServiceInfo| {
             let name = svc
                 .full_name
@@ -144,6 +158,10 @@ impl ServiceBroker {
                     tracing: None,
                     rest: info.get("rest").filter(|r| !r.is_null()).cloned(),
                     props: custom_props(info),
+                    strategy: Strategy::from_info(
+                        info.get("strategy"),
+                        info.get("strategyOptions"),
+                    ),
                 };
                 let handler = self
                     .middlewares()
@@ -160,6 +178,7 @@ impl ServiceBroker {
                     params: None,
                     bulkhead: None,
                     tracing: None,
+                    strategy: Strategy::from_info(def.get("strategy"), def.get("strategyOptions")),
                 };
                 Arc::new(EventEndpoint {
                     node_id: node_id.clone(),
@@ -209,51 +228,16 @@ pub(crate) fn client() -> ClientInfo {
 
 /// A service as published in `INFO.services`.
 pub(crate) fn describe(s: ServiceEntry) -> ServiceInfo {
-    let prefix = format!("{}.", s.name);
-    let actions = s.actions.iter().map(|a| {
-        let raw = a.def.name.strip_prefix(&prefix).unwrap_or(&a.def.name);
-        let mut info = json!({ "name": a.def.name, "rawName": raw });
-        if let Some(cache) = &a.def.cache {
-            info["cache"] = cache.to_info();
-        }
-        if let Some(params) = &a.def.params {
-            info["params"] = params.clone();
-        }
-        if a.def.visibility != Visibility::Published {
-            info["visibility"] = a.def.visibility.as_str().into();
-        }
-        if let Some(bulkhead) = a.def.bulkhead {
-            info["bulkhead"] = bulkhead.to_info();
-        }
-        if let Some(retry) = a.def.retry_policy {
-            info["retryPolicy"] = retry.to_info();
-        }
-        if let Some(breaker) = a.def.circuit_breaker {
-            info["circuitBreaker"] = breaker.to_info();
-        }
-        if let Some(rest) = &a.def.rest {
-            info["rest"] = rest.clone();
-        }
-        if let Some(timeout) = a.def.timeout {
-            info["timeout"] = (timeout.as_millis() as u64).into();
-        }
-        if let Some(obj) = info.as_object_mut() {
-            for (key, value) in &a.def.props {
-                obj.entry(key.as_str()).or_insert_with(|| value.clone());
-            }
-        }
-        (a.def.name.to_string(), info)
-    });
-    let events = s.events.iter().map(|e| {
-        let mut info = json!({ "name": e.def.name, "group": e.def.group });
-        if let Some(params) = &e.def.params {
-            info["params"] = params.clone();
-        }
-        if let Some(bulkhead) = e.def.bulkhead {
-            info["bulkhead"] = bulkhead.to_info();
-        }
-        (e.def.name.to_string(), info)
-    });
+    let actions = s
+        .actions
+        .iter()
+        .map(|a| (a.def.name.to_string(), action_info(&s.name, a)));
+    let actions = actions.collect();
+    let events = s
+        .events
+        .iter()
+        .map(|e| (e.def.name.to_string(), event_info(e)));
+    let events = events.collect();
     ServiceInfo {
         name: s.raw_name,
         version: s.version,
@@ -261,8 +245,85 @@ pub(crate) fn describe(s: ServiceEntry) -> ServiceInfo {
         settings: or_empty(s.settings, json!({})),
         metadata: or_empty(s.metadata, json!({})),
         dependencies: or_empty(s.dependencies, json!([])),
-        actions: actions.collect(),
-        events: events.collect(),
+        actions,
+        events,
+    }
+}
+
+/// An action as published, in `INFO.services[].actions` and `$node.actions`; `service` is
+/// the full name of its service.
+fn action_info(service: &str, a: &ActionEndpoint) -> Value {
+    let raw = a
+        .def
+        .name
+        .strip_prefix(&format!("{service}."))
+        .unwrap_or(&a.def.name);
+    let mut info = json!({ "name": a.def.name, "rawName": raw });
+    if let Some(cache) = &a.def.cache {
+        // A disabled cache is Moleculer's `cache: false`.
+        let off = !cache.enabled && cache.keys.is_none() && cache.ttl.is_none();
+        info["cache"] = match off && cache.lock.is_none() {
+            true => false.into(),
+            false => cache.to_info(),
+        };
+    }
+    if let Some(params) = &a.def.params {
+        info["params"] = params.clone();
+    }
+    if a.def.visibility != Visibility::Published {
+        info["visibility"] = a.def.visibility.as_str().into();
+    }
+    if let Some(bulkhead) = a.def.bulkhead {
+        info["bulkhead"] = bulkhead.to_info();
+    }
+    if let Some(retry) = a.def.retry_policy {
+        info["retryPolicy"] = retry.to_info();
+    }
+    if let Some(breaker) = a.def.circuit_breaker {
+        info["circuitBreaker"] = breaker.to_info();
+    }
+    if let Some(rest) = &a.def.rest {
+        info["rest"] = rest.clone();
+    }
+    if let Some(timeout) = a.def.timeout {
+        info["timeout"] = (timeout.as_millis() as u64).into();
+    }
+    if a.def.tracing == Some(HandlerTracing::Off) {
+        info["tracing"] = false.into();
+    }
+    publish_strategy(&mut info, a.def.strategy.as_ref());
+    if let Some(obj) = info.as_object_mut() {
+        for (key, value) in &a.def.props {
+            obj.entry(key.as_str()).or_insert_with(|| value.clone());
+        }
+    }
+    info
+}
+
+/// An event as published.
+fn event_info(e: &EventEndpoint) -> Value {
+    let mut info = json!({ "name": e.def.name, "group": e.def.group });
+    if let Some(params) = &e.def.params {
+        info["params"] = params.clone();
+    }
+    if let Some(bulkhead) = e.def.bulkhead {
+        info["bulkhead"] = bulkhead.to_info();
+    }
+    if e.def.tracing == Some(HandlerTracing::Off) {
+        info["tracing"] = false.into();
+    }
+    publish_strategy(&mut info, e.def.strategy.as_ref());
+    info
+}
+
+/// `strategy` and `strategyOptions` of an action or event that has its own.
+fn publish_strategy(info: &mut Value, strategy: Option<&Strategy>) {
+    let Some(strategy) = strategy else {
+        return;
+    };
+    info["strategy"] = strategy.name().into();
+    if let Some(options) = strategy.options_info() {
+        info["strategyOptions"] = options;
     }
 }
 
@@ -280,7 +341,7 @@ fn versioned(name: &Arc<str>, version: &Value) -> Arc<str> {
 
 /// Keys of a published action other than the ones read into [`ActionDef`].
 fn custom_props(info: &Value) -> Map<String, Value> {
-    const KNOWN: [&str; 11] = [
+    const KNOWN: [&str; 13] = [
         "name",
         "rawName",
         "cache",
@@ -292,6 +353,8 @@ fn custom_props(info: &Value) -> Map<String, Value> {
         "rest",
         "timeout",
         "tracing",
+        "strategy",
+        "strategyOptions",
     ];
     let Some(obj) = info.as_object() else {
         return Map::new();

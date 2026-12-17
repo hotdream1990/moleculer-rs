@@ -1,38 +1,106 @@
 // Ported from moleculerjs/moleculer src/internals.js and src/registry/*-catalog.js (list)
 
+use std::{sync::Arc, time::Duration};
+
 use serde_json::{Value, json};
 
 use crate::{
-    Action, Bulkhead, CircuitBreaker, Context, Error, RetryPolicy, Service, ServiceBroker,
-    Strategy, transit::describe,
+    Action, BrokerOptions, CacheOptions, Context, Error, HandlerTracing, Service, ServiceBroker,
+    action::{BulkheadOptions, CircuitBreakerOptions, RetryOptions},
+    registry::ServiceEntry,
+    transit::describe,
 };
+
+/// An action of `$node`, as Moleculer defines them: no cache, no span, params checked and
+/// converted by the schema.
+fn node_action<F, Fut, R>(name: &str, params: Value, handler: F) -> Action
+where
+    F: Fn(Context) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = crate::Result<R>> + Send + 'static,
+    R: Into<Value>,
+{
+    let action = Action::new(name, handler)
+        .tracing(HandlerTracing::Off)
+        .cache(CacheOptions {
+            enabled: false,
+            ..CacheOptions::new()
+        });
+    match params {
+        Value::Null => action,
+        schema => action.params(schema),
+    }
+}
+
+/// `{ name: { type: "boolean", optional: true, convert: true, default } }` for each flag.
+fn flags(list: &[(&str, bool)]) -> Value {
+    let rule = |default| json!({ "type": "boolean", "optional": true, "convert": true, "default": default });
+    list.iter()
+        .map(|(name, default)| (name.to_string(), rule(*default)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// A param that is a string or a list of strings.
+fn strings() -> Value {
+    json!({
+        "type": "multi",
+        "optional": true,
+        "rules": [{ "type": "string" }, { "type": "array", "items": "string" }],
+    })
+}
 
 /// The `$node` service: what this node knows about the cluster.
 pub(crate) fn node_service() -> Service {
+    let list = flags(&[("withServices", false), ("onlyAvailable", false)]);
+    let services = flags(&[
+        ("onlyLocal", false),
+        ("skipInternal", false),
+        ("withActions", false),
+        ("withEvents", false),
+        ("onlyAvailable", false),
+        ("grouping", true),
+    ]);
+    let endpoints = flags(&[
+        ("onlyLocal", false),
+        ("skipInternal", false),
+        ("withEndpoints", false),
+        ("onlyAvailable", false),
+    ]);
+    let metrics = json!({ "types": strings(), "includes": strings(), "excludes": strings() });
     Service::new("$node")
-        .action(Action::new("list", |ctx: Context| async move {
+        .action(node_action("list", list, |ctx: Context| async move {
             let p = &ctx.params;
             let only_available = flag(p, "onlyAvailable", false);
             Ok(ctx
                 .broker
                 .node_list(only_available, flag(p, "withServices", false)))
         }))
-        .action(Action::new("services", |ctx: Context| async move {
-            Ok(service_list(&ctx))
-        }))
-        .action(Action::new("actions", |ctx: Context| async move {
-            Ok(endpoint_list(&ctx, false))
-        }))
-        .action(Action::new("events", |ctx: Context| async move {
-            Ok(endpoint_list(&ctx, true))
-        }))
-        .action(Action::new("health", |_ctx: Context| async move {
-            Ok(crate::health::status())
-        }))
-        .action(Action::new("options", |ctx: Context| async move {
-            Ok(options(&ctx.broker))
-        }))
-        .action(Action::new("metrics", |ctx: Context| async move {
+        .action(node_action(
+            "services",
+            services,
+            |ctx: Context| async move { Ok(service_list(&ctx)) },
+        ))
+        .action(node_action(
+            "actions",
+            endpoints.clone(),
+            |ctx: Context| async move { Ok(endpoint_list(&ctx, false)) },
+        ))
+        .action(node_action(
+            "events",
+            endpoints,
+            |ctx: Context| async move { Ok(endpoint_list(&ctx, true)) },
+        ))
+        .action(node_action(
+            "health",
+            json!(null),
+            |_ctx: Context| async move { Ok(crate::health::status()) },
+        ))
+        .action(node_action(
+            "options",
+            json!({}),
+            |ctx: Context| async move { Ok(options(&ctx.broker)) },
+        ))
+        .action(node_action("metrics", metrics, |ctx: Context| async move {
             let Some(metrics) = ctx.broker.metrics() else {
                 return Err(Error::client(
                     "Metrics feature is disabled",
@@ -44,33 +112,30 @@ pub(crate) fn node_service() -> Service {
         }))
 }
 
-/// `$node.options`: the broker settings in Moleculer's option names.
+/// `$node.options`: the broker settings in Moleculer's option names. Moleculer's logger,
+/// REPL and process signal options have no counterpart here and are left out.
 fn options(broker: &ServiceBroker) -> Value {
     let o = broker.options();
-    let ms = |d: std::time::Duration| d.as_millis() as u64;
-    let strategy = match &o.strategy {
-        Strategy::RoundRobin => "RoundRobin",
-        Strategy::Random => "Random",
-        Strategy::CpuUsage(_) => "CpuUsage",
-        Strategy::Latency(_) => "Latency",
-        Strategy::Shard(_) => "Shard",
-    };
+    let ms = |d: Duration| d.as_millis() as u64;
     // Disabled features still show their defaults, as Moleculer's merged options do.
-    let r = o.retry_policy.unwrap_or(RetryPolicy {
-        enabled: false,
-        ..RetryPolicy::default()
+    let r = RetryOptions::default().merged(o);
+    let c = CircuitBreakerOptions::default().merged(o);
+    let b = BulkheadOptions::default().merged(o);
+    let mut registry = json!({
+        "strategy": o.strategy.name(),
+        "preferLocal": o.prefer_local,
+        "stopDelay": ms(o.stop_delay),
+        "discoverer": discoverer(o),
     });
-    let c = o.circuit_breaker.unwrap_or(CircuitBreaker {
-        enabled: false,
-        ..CircuitBreaker::default()
-    });
-    let b = o.bulkhead.unwrap_or(Bulkhead {
-        enabled: false,
-        ..Bulkhead::default()
-    });
+    if let Some(strategy_options) = o.strategy.options_info() {
+        registry["strategyOptions"] = strategy_options;
+    }
     json!({
         "nodeID": o.node_id,
         "namespace": o.namespace,
+        "transporter": broker.transporter_name(),
+        "serializer": broker.serializer_name(),
+        "cacher": broker.cacher().map(|c| type_name(&**c)),
         "requestTimeout": o.request_timeout.map_or(0, ms),
         "retryPolicy": { "enabled": r.enabled, "retries": r.retries, "delay": ms(r.delay), "maxDelay": ms(r.max_delay), "factor": r.factor },
         "contextParamsCloning": false,
@@ -79,21 +144,52 @@ fn options(broker: &ServiceBroker) -> Value {
         "heartbeatTimeout": o.heartbeat_timeout.as_secs_f64(),
         "tracking": { "enabled": o.tracking, "shutdownTimeout": ms(o.shutdown_timeout) },
         "disableBalancer": o.disable_balancer,
-        "registry": { "strategy": strategy, "preferLocal": o.prefer_local, "stopDelay": ms(o.stop_delay) },
+        "registry": registry,
         "circuitBreaker": { "enabled": c.enabled, "threshold": c.threshold, "windowTime": c.window_time.as_secs_f64(), "minRequestCount": c.min_request_count, "halfOpenTime": ms(c.half_open_time) },
         "bulkhead": { "enabled": b.enabled, "concurrency": b.concurrency, "maxQueueSize": b.max_queue_size },
         "transit": {
             "maxQueueSize": o.max_queue_size,
             "maxChunkSize": o.max_chunk_size,
-            "disableReconnect": false,
+            "disableReconnect": o.disable_reconnect,
             "disableVersionCheck": o.disable_version_check,
+            // Changed services are sent at once, never debounced.
+            "serviceChangedDebounceTime": 0,
         },
+        "validator": o.validator,
         "metrics": { "enabled": broker.metrics().is_some() },
         "tracing": { "enabled": broker.tracer().is_some() },
-        "internalServices": true,
+        "internalServices": o.internal_services,
+        "internalMiddlewares": true,
+        "dependencyInterval": ms(o.dependency_interval),
         "dependencyTimeout": ms(o.dependency_timeout),
+        "hotReload": false,
         "metadata": o.metadata,
     })
+}
+
+/// `registry.discoverer`: `"Local"`, or its options when they are not the defaults.
+fn discoverer(o: &BrokerOptions) -> Value {
+    let defaults = BrokerOptions::default();
+    let default = !o.disable_heartbeat_checks
+        && !o.disable_offline_node_removing
+        && o.clean_offline_nodes_timeout == defaults.clean_offline_nodes_timeout;
+    if default {
+        return json!("Local");
+    }
+    json!({
+        "type": "Local",
+        "options": {
+            "disableHeartbeatChecks": o.disable_heartbeat_checks,
+            "disableOfflineNodeRemoving": o.disable_offline_node_removing,
+            "cleanOfflineNodesTimeout": o.clean_offline_nodes_timeout.as_secs_f64(),
+        },
+    })
+}
+
+/// Short name of the type of `value`, e.g. `MemoryCacher`.
+pub(crate) fn type_name<T: ?Sized>(value: &T) -> &str {
+    let full = std::any::type_name_of_val(value);
+    full.rsplit("::").next().unwrap_or(full)
 }
 
 /// Boolean param, also accepting `"true"` like Moleculer's `convert: true`.
@@ -111,6 +207,7 @@ fn service_list(ctx: &Context) -> Value {
     let skip_internal = flag(p, "skipInternal", false);
     let (with_actions, with_events) = (flag(p, "withActions", false), flag(p, "withEvents", false));
     let grouping = flag(p, "grouping", true);
+    // Services of a node that left are gone from the registry, so every one is available.
     let mut list: Vec<Value> = Vec::new();
     for svc in ctx.broker.registry().services() {
         if (only_local && !svc.local) || (skip_internal && svc.raw_name.starts_with('$')) {
@@ -144,62 +241,107 @@ fn service_list(ctx: &Context) -> Value {
             item["actions"] = Value::Object(info.actions);
         }
         if with_events {
-            item["events"] = Value::Object(info.events);
+            // As in Moleculer, internal event handlers are left out.
+            let events = info
+                .events
+                .into_iter()
+                .filter(|(name, _)| !name.starts_with('$'));
+            item["events"] = Value::Object(events.collect());
         }
         list.push(item);
     }
     Value::Array(list)
 }
 
+/// One action, or one event of a group, with the nodes that have it.
+struct Row {
+    name: Arc<str>,
+    group: Option<Arc<str>>,
+    /// Definition of the first endpoint.
+    def: Value,
+    /// Node and whether the endpoint is usable: its circuit is not open.
+    endpoints: Vec<(Arc<str>, bool)>,
+    has_local: bool,
+}
+
 /// `$node.actions`, or `$node.events` when `events` is set.
 fn endpoint_list(ctx: &Context, events: bool) -> Value {
     let p = &ctx.params;
     let only_local = flag(p, "onlyLocal", false);
+    let only_available = flag(p, "onlyAvailable", false);
     let skip_internal = flag(p, "skipInternal", false);
     let with_endpoints = flag(p, "withEndpoints", false);
-    let mut list: Vec<Value> = Vec::new();
+    let mut rows: Vec<Row> = Vec::new();
     for svc in ctx.broker.registry().services() {
-        let info = describe(svc.clone());
-        let defs = if events { info.events } else { info.actions };
-        for (name, def) in defs {
-            if skip_internal && name.starts_with('$') {
-                continue;
-            }
-            let key = if events { "event" } else { "action" };
-            let pos = list
-                .iter()
-                .position(|i| i["name"] == *name && i[key] == def);
-            let item = match pos {
-                Some(i) => &mut list[i],
-                None => {
-                    let mut item = json!({
-                        "name": name,
-                        "count": 0,
-                        "hasLocal": false,
-                        "available": true,
-                        key: def,
-                        "endpoints": [],
-                    });
-                    if events {
-                        item["group"] = def["group"].clone();
-                    }
-                    list.push(item);
-                    list.last_mut().expect("just pushed")
-                }
-            };
-            item["count"] = json!(item["count"].as_u64().unwrap_or(0) + 1);
-            item["hasLocal"] = json!(item["hasLocal"] == true || svc.local);
-            if let Some(endpoints) = item["endpoints"].as_array_mut() {
-                let ep = json!({ "nodeID": svc.node_id, "state": true, "available": true });
-                endpoints.push(ep);
-            }
+        for (name, group, def, usable) in endpoints(&svc, events) {
+            let found = rows.iter().position(|r| r.name == name && r.group == group);
+            let at = found.unwrap_or_else(|| {
+                let row = Row {
+                    name,
+                    group,
+                    def,
+                    endpoints: Vec::new(),
+                    has_local: false,
+                };
+                rows.push(row);
+                rows.len() - 1
+            });
+            rows[at].endpoints.push((svc.node_id.clone(), usable));
+            rows[at].has_local |= svc.local;
         }
     }
-    list.retain(|item| !only_local || item["hasLocal"] == true);
-    if !with_endpoints {
-        for item in &mut list {
-            item.as_object_mut().map(|o| o.remove("endpoints"));
+    let key = if events { "event" } else { "action" };
+    let mut list = Vec::new();
+    for row in rows {
+        let available = row.endpoints.iter().any(|(_, usable)| *usable);
+        let hidden = (skip_internal && row.name.starts_with('$'))
+            || (only_local && !row.has_local)
+            || (only_available && !available);
+        if hidden {
+            continue;
         }
+        let mut item = json!({
+            "name": row.name,
+            "count": row.endpoints.len(),
+            "hasLocal": row.has_local,
+            "available": available,
+            key: row.def,
+        });
+        if let Some(group) = &row.group {
+            item["group"] = json!(group);
+        }
+        if with_endpoints {
+            let endpoints = row.endpoints.iter().map(
+                |(node, usable)| json!({ "nodeID": node, "state": usable, "available": true }),
+            );
+            item["endpoints"] = endpoints.collect();
+        }
+        list.push(item);
     }
     Value::Array(list)
+}
+
+/// The actions or events of a service: name, event group, published definition, and whether
+/// the endpoint can be called.
+fn endpoints(svc: &ServiceEntry, events: bool) -> Vec<(Arc<str>, Option<Arc<str>>, Value, bool)> {
+    let info = describe(svc.clone());
+    let def = |map: &serde_json::Map<String, Value>, name: &str| map.get(name).cloned();
+    match events {
+        true => svc
+            .events
+            .iter()
+            .map(|e| {
+                let def = def(&info.events, &e.def.name).unwrap_or(Value::Null);
+                (e.def.name.clone(), Some(e.def.group.clone()), def, true)
+            })
+            .collect(),
+        false => svc
+            .actions
+            .iter()
+            .map(|a| {
+                let def = def(&info.actions, &a.def.name).unwrap_or(Value::Null);
+                (a.def.name.clone(), None, def, a.circuit.available())
+            })
+            .collect(),
+    }
 }
