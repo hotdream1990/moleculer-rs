@@ -88,10 +88,11 @@ impl ServiceBroker {
         let services = self.local_services();
         let hooks = services.iter().flat_map(|s| &s.stopped);
         let results = join_all(hooks.map(|hook| hook(self.clone()))).await;
+        // Reporters stop first: a last report must not hit a closed transporter.
+        let reporters = join_all(self.0.reporters.iter().map(|r| r.stop())).await;
         if let Some(transit) = self.transit() {
             transit.disconnect(self).await?;
         }
-        let reporters = join_all(self.0.reporters.iter().map(|r| r.stop())).await;
         if let Some(tracer) = self.tracer() {
             tracer.stop();
         }
