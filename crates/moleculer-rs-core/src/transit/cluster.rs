@@ -264,6 +264,14 @@ impl Cluster {
         }
     }
 
+    /// Marks a node as disconnected because its heartbeat is gone: `$node.disconnected` says
+    /// `unexpected`, as for the Redis and etcd discoverers of Moleculer.
+    pub fn disconnected_unexpectedly(&self, id: &str) {
+        if let Some(broker) = self.broker() {
+            broker.node_disconnected(id, true);
+        }
+    }
+
     /// Sets the INFO sequence of a node.
     pub fn set_seq(&self, id: &str, seq: u64) {
         let Some(broker) = self.broker() else { return };

@@ -327,7 +327,7 @@ impl Round {
         }
         for node in gone {
             tracing::info!(node, "node has no heartbeat in Redis any more");
-            self.cluster.disconnected(&node);
+            self.cluster.disconnected_unexpectedly(&node);
         }
         Ok(())
     }
