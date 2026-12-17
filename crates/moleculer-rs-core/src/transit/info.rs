@@ -37,7 +37,7 @@ impl ServiceBroker {
             ver: transit.ver.clone(),
             sender: self.node_id_arc(),
             services,
-            ip_list: Vec::new(),
+            ip_list: local_ips().to_vec(),
             hostname: gethostname::gethostname().to_string_lossy().into_owned(),
             client: client(),
             config: Map::new(),
@@ -172,6 +172,20 @@ impl ServiceBroker {
         };
         services.iter().map(entry).collect()
     }
+}
+
+/// This machine's address on its default route, as the first entry of Moleculer's `ipList`
+/// (TCP nodes connect to it). Connecting a UDP socket sends nothing; offline, it stays empty.
+pub(super) fn local_ips() -> &'static [String] {
+    static IPS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    IPS.get_or_init(|| {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok();
+        let addr = socket.and_then(|s| s.connect("8.8.8.8:80").and_then(|()| s.local_addr()).ok());
+        addr.map(|a| a.ip())
+            .filter(|ip| !ip.is_unspecified() && !ip.is_loopback())
+            .map(|ip| vec![ip.to_string()])
+            .unwrap_or_default()
+    })
 }
 
 /// This implementation, as sent in `INFO.client`.

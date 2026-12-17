@@ -137,7 +137,7 @@ impl ServiceBroker {
             "local": true,
             "client": super::info::client(),
             "hostname": gethostname::gethostname().to_string_lossy(),
-            "ipList": [],
+            "ipList": super::info::local_ips(),
             "cpu": transit.and_then(|t| lock(&t.load.cpu).0),
             "seq": transit.map_or(1, |t| t.seq.load(Ordering::Relaxed)),
             "offlineSince": null,

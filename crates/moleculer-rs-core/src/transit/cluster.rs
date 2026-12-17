@@ -92,7 +92,7 @@ impl Cluster {
             available: true,
             local: true,
             hostname: gethostname::gethostname().to_string_lossy().into_owned(),
-            ip_list: Vec::new(),
+            ip_list: super::info::local_ips().to_vec(),
             port: (port != 0).then_some(port),
             udp_address: None,
         }];
