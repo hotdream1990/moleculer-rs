@@ -50,6 +50,9 @@ pub(crate) struct TransitMetrics {
     pub streams_active: Arc<Series>,
     pub ready: Arc<Series>,
     pub connected: Arc<Series>,
+    pong_time: Arc<Metric>,
+    pong_systime_diff: Arc<Metric>,
+    orphan_responses: Arc<Series>,
     sent_packets: Arc<Series>,
     sent_bytes: Arc<Series>,
     received_packets: Arc<Series>,
@@ -96,7 +99,20 @@ impl TransitMetrics {
             |kind, name, help, unit, rate| define(r, kind, name, help, unit, &[], rate).series(&[]);
         let ready = single(Gauge, TRANSIT_READY, "Transit is ready", "", false);
         let connected = single(Gauge, TRANSIT_CONNECTED, "Transit is connected", "", false);
+        let target = |name, help| define(r, Gauge, name, help, "", &["targetNodeID"], false);
         Self {
+            pong_time: target(TRANSIT_PONG_TIME, "Ping time"),
+            pong_systime_diff: target(
+                TRANSIT_PONG_SYSTIME_DIFF,
+                "System time difference between nodes",
+            ),
+            orphan_responses: single(
+                Counter,
+                TRANSIT_ORPHAN_RESPONSE_TOTAL,
+                "Number of orphan responses",
+                "",
+                false,
+            ),
             published: packets(TRANSIT_PUBLISH_TOTAL, "Number of published packets"),
             received: packets(TRANSIT_RECEIVE_TOTAL, "Number of received packets"),
             requests_active: single(
@@ -144,6 +160,18 @@ impl TransitMetrics {
                 true,
             ),
         }
+    }
+
+    /// A `PONG` of `node_id` arrived after `elapsed` ms, and its clock is `diff` ms off.
+    pub fn pong(&self, node_id: &str, elapsed: f64, diff: f64) {
+        let labels = [("targetNodeID", node_id)];
+        self.pong_time.set(&labels, elapsed);
+        self.pong_systime_diff.set(&labels, diff);
+    }
+
+    /// A response arrived that no request waited for.
+    pub fn orphan_response(&self) {
+        self.orphan_responses.add(1.0);
     }
 
     /// A packet of `bytes` leaves through the transporter.

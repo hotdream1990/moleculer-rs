@@ -96,6 +96,12 @@ names! {
     TRANSIT_READY = "moleculer.transit.ready";
     /// 1 when the transporter is connected.
     TRANSIT_CONNECTED = "moleculer.transit.connected";
+    /// Ping round trip time to a node in milliseconds.
+    TRANSIT_PONG_TIME = "moleculer.transit.pong.time";
+    /// Clock difference to a node in milliseconds.
+    TRANSIT_PONG_SYSTIME_DIFF = "moleculer.transit.pong.systime-diff";
+    /// Responses that no request waited for.
+    TRANSIT_ORPHAN_RESPONSE_TOTAL = "moleculer.transit.orphan.response.total";
     /// Packets sent.
     TRANSPORTER_PACKETS_SENT_TOTAL = "moleculer.transporter.packets.sent.total";
     /// Bytes sent.
