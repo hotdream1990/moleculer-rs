@@ -72,13 +72,18 @@ pub(crate) struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        for reader in &self.readers {
-            reader.abort();
-        }
+        self.stop();
     }
 }
 
 impl Session {
+    /// Ends the readers, so a lost session cannot deliver what its successor reads again.
+    pub(crate) fn stop(&self) {
+        for reader in &self.readers {
+            reader.abort();
+        }
+    }
+
     /// Connects, creates the topics and starts a reader per subscription.
     pub(crate) async fn open(
         connector: &Connector,
@@ -217,6 +222,7 @@ pub(crate) async fn watch(watch: Watch) {
             continue;
         }
         forced = false;
+        session.stop();
         drop(session);
         tracing::warn!("Kafka brokers do not answer");
         if let Some(cluster) = &watch.cluster {
