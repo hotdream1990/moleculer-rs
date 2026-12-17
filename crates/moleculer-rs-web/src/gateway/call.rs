@@ -13,7 +13,7 @@ use crate::{
     hooks::{self, Ended},
     multipart::{self, Upload},
     pattern::{Mask, any_match},
-    request::{log_at, log_opt},
+    request::log_lazy,
     response::{Reply, Resp, Schema, response},
     router::Route,
     settings::{MiddlewareCall, Request},
@@ -112,22 +112,18 @@ impl Gateway {
             }
         }
         if route.logging {
-            let call = match (handler, alias) {
-                (Some(_), Some(alias)) => Some(format!(
-                    "   Call custom function in '{}' alias",
-                    alias.describe()
-                )),
-                _ if !action.is_empty() => Some(format!("   Call '{action}' action")),
-                _ => None,
-            };
-            if let Some(line) = call {
-                log_opt(self.settings.log_request, &line);
+            if handler.is_some() || !action.is_empty() {
+                log_lazy(self.settings.log_request, || match alias {
+                    Some(alias) if handler.is_some() => {
+                        format!("   Call custom function in '{}' alias", alias.describe())
+                    }
+                    _ => format!("   Call '{action}' action"),
+                });
             }
             if !action.is_empty() {
-                log_opt(
-                    self.settings.log_request_params,
-                    &format!("   Params: {params}"),
-                );
+                log_lazy(self.settings.log_request_params, || {
+                    format!("   Params: {params}")
+                });
             }
         }
         let opts = route.call_options.clone().unwrap_or_default();
@@ -163,8 +159,10 @@ impl Gateway {
         if let (Some(after), None, None) = (&route.after, handler, &stream) {
             data = after(ctx.clone(), req.clone(), data).await?;
         }
-        if let (true, Some(level)) = (route.logging, self.settings.log_response_data) {
-            log_at(level, &format!("  Data: {data}"));
+        if route.logging {
+            log_lazy(self.settings.log_response_data, || {
+                format!("  Data: {data}")
+            });
         }
         let reply = Reply {
             head,

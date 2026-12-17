@@ -22,7 +22,7 @@ use crate::{
     errors::not_found,
     hooks::{self, Ended},
     query::parse_query,
-    request::{State, log_opt, request_of, split_url},
+    request::{State, log_lazy, request_of, split_url},
     response::{Resp, error_response, set_header},
     router::{Register, Router},
     settings::{Cors, MiddlewareCall, RouteConfig, Settings},
@@ -131,14 +131,15 @@ impl Gateway {
             Err(err) => self.failed(&router, ctx, (&parts, remote), st, err),
         };
         if logging {
-            let ms = started.elapsed().as_secs_f64() * 1000.0;
-            let time = match ms > 1000.0 {
-                true => format!("[+{:.3} s]", ms / 1000.0),
-                false => format!("[+{ms:.3} ms]"),
-            };
-            let original = parts.uri.path_and_query().map_or("/", |p| p.as_str());
-            let line = format!("<= {} {} {original} {time}", resp.status, parts.method);
-            log_opt(self.settings.log_response, &line);
+            log_lazy(self.settings.log_response, || {
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                let time = match ms > 1000.0 {
+                    true => format!("[+{:.3} s]", ms / 1000.0),
+                    false => format!("[+{ms:.3} ms]"),
+                };
+                let original = parts.uri.path_and_query().map_or("/", |p| p.as_str());
+                format!("<= {} {} {original} {time}", resp.status, parts.method)
+            });
         }
         resp
     }
@@ -223,10 +224,9 @@ impl Gateway {
         let route = &router.routes[route_idx];
         st.route = Some(route_idx);
         if route.logging {
-            log_opt(
-                self.settings.log_request,
-                &format!("=> {method} {original}"),
-            );
+            log_lazy(self.settings.log_request, || {
+                format!("=> {method} {original}")
+            });
         }
         let mut body = Some(body);
         let parsed = if route.parsers.any() {

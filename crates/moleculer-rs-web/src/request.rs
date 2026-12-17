@@ -40,6 +40,14 @@ pub(crate) fn log_opt(level: Option<Level>, msg: &str) {
     }
 }
 
+/// Like `log_opt`, but builds the text only when something listens at `level`: the params of a
+/// request can be large.
+pub(crate) fn log_lazy(level: Option<Level>, msg: impl FnOnce() -> String) {
+    if let Some(level) = level.filter(|&l| tracing::level_enabled!(l)) {
+        log_at(level, &msg());
+    }
+}
+
 /// What a request has collected so far: headers for the response, and the route it matched.
 pub(crate) struct State {
     pub out: HeaderMap,
