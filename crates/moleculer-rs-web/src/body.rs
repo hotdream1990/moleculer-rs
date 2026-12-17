@@ -10,7 +10,7 @@ use hyper::{
     header::{CONTENT_LENGTH, CONTENT_TYPE},
     http::request::Parts,
 };
-use moleculer_rs_core::{Error, Value, json};
+use moleculer_rs_core::{Error, Serializer, Value, json};
 
 use crate::{
     errors::body_error,
@@ -454,7 +454,17 @@ fn parse_json(text: &str, strict: bool) -> Result<Value, Error> {
             _ => {}
         }
     }
-    moleculer_rs_core::serde_json::from_str(text).map_err(|e| fail(v8_message(&chars, &e)))
+    let err = match moleculer_rs_core::serde_json::from_str::<Value>(text) {
+        Ok(value) => return Ok(value),
+        Err(err) => err,
+    };
+    // `JSON.stringify` writes a lone surrogate (a cut emoji) as an escape a Rust string cannot
+    // hold: it is read as U+FFFD, as for the packets of the cluster.
+    let cut = text.contains("\\ud") || text.contains("\\uD");
+    match cut.then(|| Serializer::Json.decode::<Value>(text.as_bytes())) {
+        Some(Ok(value)) => Ok(value),
+        _ => Err(fail(v8_message(&chars, &err))),
+    }
 }
 
 /// V8's wording of a JSON syntax error, as far as serde_json's errors allow.
