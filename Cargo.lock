@@ -1843,6 +1843,7 @@ dependencies = [
  "moleculer-rs-transporter-nats",
  "moleculer-rs-transporter-redis",
  "moleculer-rs-transporter-tcp",
+ "moleculer-rs-web",
  "serde",
  "tokio",
  "tracing-subscriber",
@@ -2029,6 +2030,21 @@ dependencies = [
  "moleculer-rs-core",
  "serde_json",
  "socket2",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "moleculer-rs-web"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "moleculer-rs-core",
+ "percent-encoding",
+ "serde",
  "tokio",
  "tracing",
 ]

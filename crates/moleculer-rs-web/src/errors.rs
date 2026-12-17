@@ -1,0 +1,108 @@
+//! Errors of moleculer-web, for hooks to return.
+
+// Ported from moleculer-web src/errors.js and the error half of `sendError`.
+
+use moleculer_rs_core::{Error, Value};
+
+use crate::response::to_json;
+
+/// `UnAuthorizedError`: 401, type `INVALID_TOKEN` unless given.
+pub fn unauthorized(kind: Option<&str>, data: Option<Value>) -> Error {
+    make(
+        "UnAuthorizedError",
+        "Unauthorized",
+        401,
+        kind.or(Some("INVALID_TOKEN")),
+        data,
+    )
+}
+
+/// `ForbiddenError`: 403.
+pub fn forbidden(kind: Option<&str>, data: Option<Value>) -> Error {
+    make("ForbiddenError", "Forbidden", 403, kind, data)
+}
+
+/// `BadRequestError`: 400.
+pub fn bad_request(kind: Option<&str>, data: Option<Value>) -> Error {
+    make("BadRequestError", "Bad request", 400, kind, data)
+}
+
+/// `NotFoundError`: 404, type `NOT_FOUND` unless given.
+pub fn not_found(kind: Option<&str>, data: Option<Value>) -> Error {
+    make(
+        "NotFoundError",
+        "Not found",
+        404,
+        kind.or(Some("NOT_FOUND")),
+        data,
+    )
+}
+
+/// `RateLimitExceeded`: 429.
+pub fn rate_limit_exceeded() -> Error {
+    make("RateLimitExceeded", "Rate limit exceeded", 429, None, None)
+}
+
+/// `ServiceUnavailableError`: 503.
+pub fn service_unavailable() -> Error {
+    make(
+        "ServiceUnavailableError",
+        "Service unavailable",
+        503,
+        None,
+        None,
+    )
+}
+
+/// A body parser error, which moleculer-web wraps into a plain `MoleculerError`.
+pub(crate) fn body_error(message: impl Into<String>, code: u16, kind: &str) -> Error {
+    make("MoleculerError", message.into(), code, Some(kind), None)
+}
+
+fn make(
+    name: &str,
+    message: impl Into<String>,
+    code: u16,
+    kind: Option<&str>,
+    data: Option<Value>,
+) -> Error {
+    let mut err = Error::new(message, code, kind.unwrap_or_default());
+    err.name = name.into();
+    err.data = data;
+    err
+}
+
+/// Status of an error response: its code when 400 to 598, else 500.
+pub(crate) fn status_of(err: &Error) -> u16 {
+    if (400..599).contains(&err.code) {
+        err.code
+    } else {
+        500
+    }
+}
+
+/// `reformatError`: `name`, `message`, `code`, `type` and `data`, in that order.
+pub(crate) fn error_body(err: &Error) -> String {
+    let mut out = format!(
+        "{{\"name\":{},\"message\":{},\"code\":{}",
+        to_json(&err.name.as_str().into()),
+        to_json(&err.message.as_str().into()),
+        err.code
+    );
+    if !err.kind.is_empty() {
+        out.push_str(&format!(",\"type\":{}", to_json(&err.kind.as_str().into())));
+    }
+    if let Some(data) = &err.data {
+        let mut data = data.clone();
+        // A missing node ID is `undefined` in JS, so it never shows.
+        if let Some(map) = data
+            .as_object_mut()
+            .filter(|m| m.get("nodeID") == Some(&Value::Null))
+        {
+            map.remove("nodeID");
+        }
+        out.push_str(&format!(",\"data\":{}", to_json(&data)));
+    }
+    out.push('}');
+    out
+}

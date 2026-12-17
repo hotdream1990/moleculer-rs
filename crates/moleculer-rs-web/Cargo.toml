@@ -1,0 +1,26 @@
+[package]
+name = "moleculer-rs-web"
+description = "HTTP API gateway for moleculer-rs, behaving like moleculer-web."
+readme = "README.md"
+keywords = ["microservices", "moleculer", "api-gateway", "http"]
+categories = ["network-programming", "asynchronous", "web-programming"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+moleculer-rs-core.workspace = true
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+percent-encoding = "2"
+serde.workspace = true
+tokio = { workspace = true, features = ["net", "sync"] }
+tracing.workspace = true
+
+[lints]
+workspace = true

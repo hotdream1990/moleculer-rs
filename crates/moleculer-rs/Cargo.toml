@@ -17,6 +17,8 @@ macros = ["dep:moleculer-rs-macros"]
 nats = ["dep:moleculer-rs-transporter-nats"]
 mqtt = ["dep:moleculer-rs-transporter-mqtt"]
 amqp = ["dep:moleculer-rs-transporter-amqp"]
+# HTTP API gateway, like moleculer-web.
+web = ["dep:moleculer-rs-web"]
 # AMQP 1.0 (ActiveMQ, Artemis), Moleculer's `amqp10` transporter.
 amqp10 = ["dep:moleculer-rs-transporter-amqp10"]
 kafka = ["dep:moleculer-rs-transporter-kafka"]
@@ -55,6 +57,7 @@ moleculer-rs-transporter-nats = { workspace = true, optional = true }
 moleculer-rs-transporter-mqtt = { workspace = true, optional = true }
 moleculer-rs-transporter-amqp = { workspace = true, optional = true }
 moleculer-rs-transporter-amqp10 = { workspace = true, optional = true }
+moleculer-rs-web = { workspace = true, optional = true }
 moleculer-rs-transporter-kafka = { workspace = true, optional = true }
 moleculer-rs-transporter-redis = { workspace = true, optional = true }
 moleculer-rs-transporter-tcp = { workspace = true, optional = true }
@@ -87,6 +90,10 @@ required-features = ["macros", "prometheus"]
 [[example]]
 name = "tracing"
 required-features = ["macros"]
+
+[[example]]
+name = "gateway"
+required-features = ["nats", "web"]
 
 [[example]]
 name = "interop"

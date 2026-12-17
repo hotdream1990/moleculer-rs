@@ -58,6 +58,15 @@ run JSON TCP-UDP "$nats_url" # discovery over UDP multicast
 run JSON Redis "$redis_url"
 run JSON NATS "$nats_url" "" "" "$redis_url" # discovery through Redis keys
 [ -z "${ETCD_URL:-}" ] || run JSON NATS "$nats_url" "" "" "$ETCD_URL" # discovery through etcd keys (etcd3://host:2379)
+# The HTTP gateway next to moleculer-web: same routes, so every answer must match.
+echo "== gateway: moleculer-rs-web next to moleculer-web"
+cargo run -q --example gateway --features web -- "$nats_url" 3101 &
+gw=$!
+node gateway.js "$nats_url" 3100 3101
+js=$?
+wait $gw
+echo "node.js exit: $js, rust exit: $?"
+[ "$js" -eq 0 ] || failed=1
 optional() { # transporter url-variable-name url
 	if [ -n "$3" ]; then
 		run JSON "$1" "$3"

@@ -1,0 +1,110 @@
+// Ported from moleculer-web `corsHandler`, `writeCorsHeaders` and `checkOrigin`.
+
+use hyper::HeaderMap;
+use moleculer_rs_core::{Error, Value};
+
+use crate::{
+    errors::forbidden,
+    response::set_header,
+    settings::{Cors, Origin},
+};
+
+const DEFAULT_METHODS: [&str; 6] = ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE"];
+
+/// Route CORS: the defaults, then the global options, then the route's own.
+pub(crate) fn resolve(global: Option<&Cors>, route: Option<&Cors>) -> Option<Cors> {
+    if global.is_none() && route.is_none() {
+        return None;
+    }
+    let mut out = Cors {
+        origin: Some(Origin::Single("*".into())),
+        methods: Some(DEFAULT_METHODS.map(String::from).to_vec()),
+        ..Cors::default()
+    };
+    for over in [global, route].into_iter().flatten() {
+        out.origin = over.origin.clone().or(out.origin);
+        out.methods = over.methods.clone().or(out.methods);
+        out.allowed_headers = over.allowed_headers.clone().or(out.allowed_headers);
+        out.exposed_headers = over.exposed_headers.clone().or(out.exposed_headers);
+        out.credentials = over.credentials.or(out.credentials);
+        out.max_age = over.max_age.or(out.max_age);
+    }
+    Some(out)
+}
+
+/// Sets the CORS headers when the request has an `Origin`; fails for a forbidden origin.
+pub(crate) fn write(cors: &Cors, req: &HeaderMap, out: &mut HeaderMap) -> Result<(), Error> {
+    let Some(origin) = req
+        .get("origin")
+        .and_then(|o| o.to_str().ok())
+        .filter(|o| !o.is_empty())
+    else {
+        return Ok(());
+    };
+    let put = |out: &mut HeaderMap, name: &str, value: &str| {
+        set_header(out, name, &Value::String(value.into()))
+    };
+    match &cors.origin {
+        None => put(out, "Access-Control-Allow-Origin", "*"),
+        Some(Origin::Single(s)) if s.is_empty() || s == "*" => {
+            put(out, "Access-Control-Allow-Origin", "*")
+        }
+        Some(setting) if check_origin(origin, setting) => {
+            put(out, "Access-Control-Allow-Origin", origin);
+            put(out, "Vary", "Origin");
+        }
+        Some(_) => return Err(forbidden(Some("ORIGIN_NOT_ALLOWED"), None)),
+    }
+    if cors.credentials == Some(true) {
+        put(out, "Access-Control-Allow-Credentials", "true");
+    }
+    if let Some(list) = &cors.exposed_headers {
+        put(out, "Access-Control-Expose-Headers", &list.join(", "));
+    }
+    // moleculer-web writes the preflight headers on every response.
+    match &cors.allowed_headers {
+        Some(list) => put(out, "Access-Control-Allow-Headers", &list.join(", ")),
+        None => {
+            if let Some(asked) = req
+                .get("access-control-request-headers")
+                .and_then(|h| h.to_str().ok())
+            {
+                put(out, "Vary", "Access-Control-Request-Headers");
+                put(out, "Access-Control-Allow-Headers", asked);
+            }
+        }
+    }
+    if let Some(list) = &cors.methods {
+        put(out, "Access-Control-Allow-Methods", &list.join(", "));
+    }
+    if let Some(age) = cors.max_age.filter(|a| *a > 0) {
+        put(out, "Access-Control-Max-Age", &age.to_string());
+    }
+    Ok(())
+}
+
+/// Whether this is a preflight request.
+pub(crate) fn is_preflight(method: &str, req: &HeaderMap) -> bool {
+    method == "OPTIONS" && req.contains_key("access-control-request-method")
+}
+
+fn check_origin(origin: &str, setting: &Origin) -> bool {
+    match setting {
+        Origin::Single(s) => single(origin, s),
+        Origin::List(list) => list.iter().any(|s| single(origin, s)),
+    }
+}
+
+fn single(origin: &str, setting: &str) -> bool {
+    setting.contains(origin)
+        || (setting.contains('*') && glob(origin.as_bytes(), setting.as_bytes()))
+}
+
+fn glob(t: &[u8], p: &[u8]) -> bool {
+    match p.split_first() {
+        None => t.is_empty(),
+        Some((b'*', rest)) => (0..=t.len()).any(|i| glob(&t[i..], rest)),
+        Some((b'?', rest)) => !t.is_empty() && glob(&t[1..], rest),
+        Some((c, rest)) => t.first() == Some(c) && glob(&t[1..], rest),
+    }
+}

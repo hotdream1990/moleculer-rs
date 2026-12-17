@@ -18,6 +18,9 @@ pub use moleculer_rs_transporter_mqtt as mqtt;
 pub use moleculer_rs_transporter_amqp as amqp;
 #[cfg(feature = "amqp10")]
 pub use moleculer_rs_transporter_amqp10 as amqp10;
+/// HTTP API gateway, like moleculer-web.
+#[cfg(feature = "web")]
+pub use moleculer_rs_web as web;
 
 /// Kafka transporter.
 #[cfg(feature = "kafka")]
