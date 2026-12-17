@@ -194,7 +194,7 @@ impl Exporter for ConsoleExporter {
                 children: Vec::new(),
             },
         );
-        if let Some(parent) = span.parent_id.as_ref().and_then(|p| spans.get_mut(p)) {
+        if let Some(parent) = parent_of(span).and_then(|p| spans.get_mut(p)) {
             parent.children.push(span.id.clone());
         }
     }
@@ -204,11 +204,7 @@ impl Exporter for ConsoleExporter {
         if let Some(item) = spans.get_mut(&span.id) {
             item.span = span.clone();
         }
-        if !span
-            .parent_id
-            .as_ref()
-            .is_some_and(|p| spans.contains_key(p))
-        {
+        if !parent_of(span).is_some_and(|p| spans.contains_key(p)) {
             self.print(&spans, &span.id);
             Self::remove(&mut spans, &span.id);
         }
@@ -217,6 +213,11 @@ impl Exporter for ConsoleExporter {
     fn stop(&self) {
         self.spans.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
+}
+
+/// The parent of a span; a span that names itself has none, or its tree would never end.
+fn parent_of(span: &SpanData) -> Option<&Arc<str>> {
+    span.parent_id.as_ref().filter(|p| **p != span.id)
 }
 
 fn measure(spans: &HashMap<Arc<str>, Item>, item: &Item, level: usize) -> (usize, usize) {
