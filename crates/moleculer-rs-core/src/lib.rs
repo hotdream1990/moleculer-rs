@@ -62,9 +62,9 @@ pub use service::{Hook, Service, Version};
 pub use strategy::{CpuUsageOptions, LatencyOptions, ShardOptions, Strategy};
 pub use stream::{Chunk, Stream, StreamSender};
 pub use tracer::{
-    ConsoleExporter, EventExporter, EventExporterOptions, Exporter, Fields, Sampling, Span,
-    SpanConverter, SpanData, SpanLog, SpanOptions, SpanService, TagFields, Tracer, Tracing,
-    flatten_tags,
+    ConsoleExporter, EventExporter, EventExporterOptions, Exporter, Fields, HandlerTracing,
+    Sampling, Span, SpanConverter, SpanData, SpanLog, SpanOptions, SpanService, TagFields, Tracer,
+    Tracing, flatten_tags,
 };
 pub use transit::{Cluster, ClusterNode};
 pub use transporter::{BalancedSubscription, Incoming, Subscription, Transporter};

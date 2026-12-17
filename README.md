@@ -29,7 +29,7 @@ Rust and Node.js services can share one cluster: they discover each other, call 
 - **Fault tolerance**: timeouts, retries, circuit breaker, bulkhead, fallbacks, a limit on waiting requests, graceful stop; per broker or per action (bulkhead also per event handler), and published so Moleculer callers follow an action's retry policy and circuit breaker.
 - **Caching**: memory, LRU and Redis cachers with Moleculer's cache keys and locks.
 - **Streams**, `mcall`, `ping`, internal events and the `$node` service (`list`, `services`, `actions`, `events`, `health`, `options`, `metrics`).
-- **Observability**: metrics with Prometheus, Event (`$metrics.snapshot`), Console, CSV, StatsD and Datadog reporters; `ActionLogger` and `TransitLogger` for debugging; tracing with an OpenTelemetry bridge whose trace and span IDs match the Moleculer Jaeger exporter, so mixed traces join. Logs go through `tracing`: set levels per module with `RUST_LOG`, as Moleculer's `logLevel` per module.
+- **Observability**: metrics with Prometheus, Event (`$metrics.snapshot`), Console, CSV, StatsD and Datadog reporters; `ActionLogger` and `TransitLogger` for debugging; tracing with an OpenTelemetry bridge whose trace and span IDs match the Moleculer Jaeger exporter, so mixed traces join, with span tags set per broker or per action and event. Logs go through `tracing`: set levels per module with `RUST_LOG`, as Moleculer's `logLevel` per module.
 
 ```rust,no_run
 use moleculer_rs::prelude::*;

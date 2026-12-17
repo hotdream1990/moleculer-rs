@@ -133,6 +133,7 @@ impl ServiceBroker {
                     bulkhead: None,
                     retry_policy: RetryPolicy::from_info(info.get("retryPolicy"), retry),
                     circuit_breaker: CircuitBreaker::from_info(info.get("circuitBreaker"), breaker),
+                    tracing: None,
                 };
                 let handler = self
                     .middlewares()
@@ -148,6 +149,7 @@ impl ServiceBroker {
                     service: name.clone(),
                     params: None,
                     bulkhead: None,
+                    tracing: None,
                 };
                 Arc::new(EventEndpoint {
                     node_id: node_id.clone(),

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
-use super::{Span, SpanOptions, SpanService, TagFields, Tracer};
+use super::{HandlerTracing, Span, SpanOptions, SpanService, TagFields, Tracer};
 use crate::{ActionDef, ActionHandler, Context, EventDef, EventHandler, EventType, Middleware};
 
 /// Wraps local action and event handlers in spans.
@@ -12,9 +12,12 @@ pub(crate) struct TracingMiddleware(pub Tracer);
 
 impl Middleware for TracingMiddleware {
     fn local_action(&self, next: ActionHandler, action: &ActionDef) -> ActionHandler {
-        if !self.0.opts().actions {
-            return next;
-        }
+        let fields = match &action.tracing {
+            _ if !self.0.opts().actions => return next,
+            Some(HandlerTracing::Off) => return next,
+            Some(HandlerTracing::Tags(own)) => own.clone(),
+            None => self.0.opts().action_tags.clone(),
+        };
         let (tracer, action) = (self.0.clone(), action.clone());
         let service = SpanService::from_full_name(&action.service);
         let raw_name = action
@@ -24,13 +27,12 @@ impl Middleware for TracingMiddleware {
             .unwrap_or(&action.name)
             .to_owned();
         Arc::new(move |mut ctx: Context| {
-            let fields = &tracer.opts().action_tags;
             let Some(span) = begin(
                 &tracer,
                 &mut ctx,
                 "action",
                 &service,
-                fields,
+                &fields,
                 |ctx, tags| {
                     tags.insert(
                         "action".into(),
@@ -46,12 +48,12 @@ impl Middleware for TracingMiddleware {
             ) else {
                 return next(ctx);
             };
-            let (fut, tracer) = (next(ctx), tracer.clone());
+            let (fut, response) = (next(ctx), fields.response.clone());
             Box::pin(async move {
                 let res = fut.await;
                 match &res {
                     Ok(value) => {
-                        if let Some(r) = tracer.opts().action_tags.response.pick(value) {
+                        if let Some(r) = response.pick(value) {
                             span.add_tag("response", r);
                         }
                     }
@@ -66,23 +68,32 @@ impl Middleware for TracingMiddleware {
     }
 
     fn local_event(&self, next: EventHandler, event: &EventDef) -> EventHandler {
-        if !self.0.opts().events {
-            return next;
-        }
+        let fields = match &event.tracing {
+            _ if !self.0.opts().events => return next,
+            Some(HandlerTracing::Off) => return next,
+            Some(HandlerTracing::Tags(own)) => own.clone(),
+            None => self.0.opts().event_tags.clone(),
+        };
         let (tracer, event) = (self.0.clone(), event.clone());
         let service = SpanService::from_full_name(&event.service);
         Arc::new(move |mut ctx: Context| {
-            let fields = &tracer.opts().event_tags;
-            let Some(span) = begin(&tracer, &mut ctx, "event", &service, fields, |ctx, tags| {
-                let name = ctx.event.as_ref().map_or("", |e| &e.name).to_owned();
-                tags.insert(
-                    "event".into(),
-                    json!({ "name": event.name, "group": event.group }),
-                );
-                tags.insert("eventName".into(), name.clone().into());
-                tags.insert("eventType".into(), event_type(ctx).into());
-                format!("event '{name}' in '{}'", event.service)
-            }) else {
+            let Some(span) = begin(
+                &tracer,
+                &mut ctx,
+                "event",
+                &service,
+                &fields,
+                |ctx, tags| {
+                    let name = ctx.event.as_ref().map_or("", |e| &e.name).to_owned();
+                    tags.insert(
+                        "event".into(),
+                        json!({ "name": event.name, "group": event.group }),
+                    );
+                    tags.insert("eventName".into(), name.clone().into());
+                    tags.insert("eventType".into(), event_type(ctx).into());
+                    format!("event '{name}' in '{}'", event.service)
+                },
+            ) else {
                 return next(ctx);
             };
             let fut = next(ctx);

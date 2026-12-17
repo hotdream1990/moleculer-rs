@@ -55,6 +55,7 @@ pub(crate) fn prepare(
                 bulkhead: action.bulkhead,
                 retry_policy: action.retry_policy,
                 circuit_breaker: action.circuit_breaker,
+                tracing: action.tracing,
             };
             let handler = inner
                 .iter()
@@ -74,6 +75,7 @@ pub(crate) fn prepare(
             service: name.clone(),
             params: event.params,
             bulkhead: event.bulkhead,
+            tracing: event.tracing,
         };
         let handler = validator::wrap_event(event.handler, &def);
         let mut handler = middlewares

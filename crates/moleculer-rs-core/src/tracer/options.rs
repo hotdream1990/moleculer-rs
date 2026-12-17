@@ -75,6 +75,15 @@ impl Default for TagFields {
     }
 }
 
+/// Tracing of one action or event handler, as its `tracing` option in Moleculer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HandlerTracing {
+    /// No span for this handler, e.g. a health check.
+    Off,
+    /// A span recording these fields instead of the broker's, e.g. to keep a password out.
+    Tags(TagFields),
+}
+
 /// Tracing settings. Pass them to [`BrokerBuilder::tracing`](crate::BrokerBuilder::tracing).
 #[derive(Clone)]
 pub struct Tracing {

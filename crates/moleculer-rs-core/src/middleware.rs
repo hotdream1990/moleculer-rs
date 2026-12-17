@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::{
     ActionHandler, BoxFuture, Bulkhead, CacheOptions, CallOptions, CircuitBreaker, Context, Error,
-    EventHandler, EventOptions, Result, RetryPolicy, ServiceBroker,
+    EventHandler, EventOptions, HandlerTracing, Result, RetryPolicy, ServiceBroker,
 };
 
 /// An outgoing call, as [`Middleware::call`] sees it.
@@ -64,6 +64,8 @@ pub struct ActionDef {
     pub retry_policy: Option<RetryPolicy>,
     /// Circuit breaker of this action, replacing the broker's.
     pub circuit_breaker: Option<CircuitBreaker>,
+    /// Tracing of this action, replacing the broker's tags.
+    pub tracing: Option<HandlerTracing>,
 }
 
 /// Who may call an action, as Moleculer's `visibility`.
@@ -115,6 +117,8 @@ pub struct EventDef {
     pub params: Option<Value>,
     /// Bulkhead of this handler, replacing the broker's.
     pub bulkhead: Option<Bulkhead>,
+    /// Tracing of this handler, replacing the broker's tags.
+    pub tracing: Option<HandlerTracing>,
 }
 
 /// Wraps handlers once, when services are created. Later middlewares wrap earlier ones.

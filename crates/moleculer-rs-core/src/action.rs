@@ -5,8 +5,8 @@ use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 use serde_json::Value;
 
 use crate::{
-    Bulkhead, CacheOptions, CircuitBreaker, Context, Error, Result, RetryPolicy, Visibility,
-    hooks::Hooks,
+    Bulkhead, CacheOptions, CircuitBreaker, Context, Error, HandlerTracing, Result, RetryPolicy,
+    Visibility, hooks::Hooks,
 };
 
 /// Boxed `Send` future.
@@ -31,6 +31,7 @@ pub struct Action {
     pub(crate) bulkhead: Option<Bulkhead>,
     pub(crate) retry_policy: Option<RetryPolicy>,
     pub(crate) circuit_breaker: Option<CircuitBreaker>,
+    pub(crate) tracing: Option<HandlerTracing>,
 }
 
 impl Action {
@@ -57,6 +58,7 @@ impl Action {
             bulkhead: None,
             retry_policy: None,
             circuit_breaker: None,
+            tracing: None,
         }
     }
 
@@ -103,6 +105,12 @@ impl Action {
     /// other nodes, Moleculer ones included, use it.
     pub fn circuit_breaker(mut self, breaker: CircuitBreaker) -> Self {
         self.circuit_breaker = Some(breaker);
+        self
+    }
+
+    /// Span of this action: [`HandlerTracing::Off`] for none, or other tags than the broker's.
+    pub fn tracing(mut self, tracing: HandlerTracing) -> Self {
+        self.tracing = Some(tracing);
         self
     }
 
@@ -162,6 +170,7 @@ pub struct Event {
     pub(crate) throttle: Option<Duration>,
     pub(crate) params: Option<Value>,
     pub(crate) bulkhead: Option<Bulkhead>,
+    pub(crate) tracing: Option<HandlerTracing>,
 }
 
 impl Event {
@@ -180,6 +189,7 @@ impl Event {
             throttle: None,
             params: None,
             bulkhead: None,
+            tracing: None,
         }
     }
 
@@ -194,6 +204,12 @@ impl Event {
     /// `enabled: false` to turn the broker's off here.
     pub fn bulkhead(mut self, bulkhead: Bulkhead) -> Self {
         self.bulkhead = Some(bulkhead);
+        self
+    }
+
+    /// Span of this handler: [`HandlerTracing::Off`] for none, or other tags than the broker's.
+    pub fn tracing(mut self, tracing: HandlerTracing) -> Self {
+        self.tracing = Some(tracing);
         self
     }
 
