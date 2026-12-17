@@ -90,9 +90,9 @@ impl RedisCacher {
         self
     }
 
-    /// Replaces `MOL-<namespace>` as key prefix; `-` is appended.
+    /// Replaces `MOL-<namespace>` as key prefix; `-` is appended. An empty prefix changes nothing.
     pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
-        self.custom_prefix = Some(prefix.into());
+        self.custom_prefix = Some(prefix.into()).filter(|p| !p.is_empty());
         self
     }
 
