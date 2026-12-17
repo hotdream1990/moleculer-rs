@@ -24,6 +24,7 @@ mod mime;
 mod multipart;
 mod on_error;
 mod pattern;
+mod qs;
 mod query;
 mod rate_limit;
 mod request;

@@ -1,45 +1,77 @@
-// Ported from the `qs` parser (query strings and urlencoded bodies), keeping its defaults.
+// Ported from qs 6.17 lib/parse.js (query strings and urlencoded bodies), keeping its defaults.
+// The merging of the pieces is in `qs.rs`.
 
 use moleculer_rs_core::{Map, Value};
 use percent_encoding::percent_decode_str;
 
-const PROTOTYPE_KEYS: [&str; 7] = [
+use crate::qs::{Arr, J, Obj, combine, index_key, into_value, is_overflow, merge};
+
+/// The names of `Object.prototype`, which qs does not take as keys unless `allowPrototypes`.
+const PROTOTYPE_KEYS: [&str; 12] = [
     "__proto__",
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
     "constructor",
     "hasOwnProperty",
     "isPrototypeOf",
     "propertyIsEnumerable",
+    "toLocaleString",
     "toString",
     "valueOf",
 ];
 
+fn well_formed(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.iter().enumerate().all(|(i, &c)| {
+        c != b'%'
+            || (b.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+                && b.get(i + 2).is_some_and(u8::is_ascii_hexdigit))
+    })
+}
+
 /// `decodeURIComponent` with `+` as space; the raw text when it is malformed, as `qs` does.
-pub(crate) fn decode(s: &str) -> String {
+/// `latin1` reads each `%XX` as one character of ISO-8859-1.
+pub(crate) fn decode(s: &str, latin1: bool) -> String {
     let s = s.replace('+', " ");
     if !s.contains('%') {
         return s;
     }
-    let b = s.as_bytes();
-    let valid = b.iter().enumerate().all(|(i, &c)| {
-        c != b'%'
-            || (b.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
-                && b.get(i + 2).is_some_and(u8::is_ascii_hexdigit))
-    });
-    match valid.then(|| percent_decode_str(&s).decode_utf8()) {
+    if latin1 {
+        return unescape(&s);
+    }
+    match well_formed(&s).then(|| percent_decode_str(&s).decode_utf8()) {
         Some(Ok(out)) => out.into_owned(),
         _ => s,
     }
 }
 
+/// JS `unescape` of the `%XX` escapes.
+fn unescape(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut at = 0;
+    while at < s.len() {
+        let hex = |i: usize| b.get(i).and_then(|&c| char::from(c).to_digit(16));
+        match (b[at], hex(at + 1), hex(at + 2)) {
+            (b'%', Some(hi), Some(lo)) => {
+                out.push(char::from((hi * 16 + lo) as u8));
+                at += 3;
+            }
+            _ => {
+                let c = s[at..].chars().next().unwrap_or_default();
+                out.push(c);
+                at += c.len_utf8();
+            }
+        }
+    }
+    out
+}
+
 /// `decodeURIComponent` that fails on malformed input (route params).
 pub(crate) fn decode_strict(s: &str) -> Option<String> {
-    let b = s.as_bytes();
-    let ok = b.iter().enumerate().all(|(i, &c)| {
-        c != b'%'
-            || (b.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
-                && b.get(i + 2).is_some_and(u8::is_ascii_hexdigit))
-    });
-    if !ok {
+    if !well_formed(s) {
         return None;
     }
     percent_decode_str(s)
@@ -76,9 +108,20 @@ impl Default for QsOptions {
     }
 }
 
+/// What the callers of `qs.parse` set besides `QsOptions`: body-parser sets all three.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Mode {
+    /// Keys such as `constructor` are read as any other.
+    pub allow_prototypes: bool,
+    /// A key nested deeper than `depth` fails the parse.
+    pub strict_depth: bool,
+    /// Read `%XX` as ISO-8859-1.
+    pub latin1: bool,
+}
+
 /// Query string parsing: arrays and duplicates combined, like `qs.parse`.
 pub(crate) fn parse_query(input: &str, opts: &QsOptions) -> Map<String, Value> {
-    parse(input, opts, false).unwrap_or_default()
+    parse(input, opts, Mode::default()).unwrap_or_default()
 }
 
 /// Number of `&` separated parameters, for the body parser's limit.
@@ -86,96 +129,91 @@ pub(crate) fn param_count(input: &str) -> usize {
     input.matches('&').count() + 1
 }
 
-/// `qs.parse`; `strict` fails when a key goes deeper than `opts.depth`.
-pub(crate) fn parse(input: &str, opts: &QsOptions, strict: bool) -> Result<Map<String, Value>, ()> {
-    let cleaned = input
-        .replace("%5B", "[")
-        .replace("%5b", "[")
-        .replace("%5D", "]")
-        .replace("%5d", "]");
-    let mut flat: Vec<(String, Value)> = Vec::new();
-    for part in cleaned.split('&').take(opts.parameter_limit) {
-        let eq = part.find('=');
-        let pos = match (part.find("]="), eq) {
-            (Some(b), Some(e)) if b + 1 != e && part[..b].contains('[') => Some(b + 1),
-            _ => eq,
-        };
-        let key_raw = pos.map_or(part, |p| &part[..p]);
-        let key = decode(key_raw);
-        if key.is_empty() {
-            continue;
-        }
-        let mut val = match pos.map(|p| &part[p + 1..]) {
-            // The raw value is split before it is decoded, so `%2C` stays in the text.
-            Some(text) if opts.comma && text.contains(',') => {
-                Value::Array(text.split(',').map(|t| Value::String(decode(t))).collect())
+/// `qs.parse`; fails when `mode.strict_depth` and a key goes deeper than `opts.depth`.
+pub(crate) fn parse(input: &str, opts: &QsOptions, mode: Mode) -> Result<Map<String, Value>, ()> {
+    let temp = parse_values(input, opts, mode);
+    let mut out = J::Obj(Obj::default());
+    for (key, val) in temp.entries() {
+        if flat_key(&key, opts, mode) {
+            let J::Obj(root) = &mut out else { continue };
+            match root.get_mut(&key) {
+                Some(old) => merge(old, val, opts.array_limit),
+                None => root.set(&key, val),
             }
-            Some(text) => Value::String(decode(text)),
-            None => Value::String(String::new()),
-        };
-        if key_raw.len() > 1 && key_raw.ends_with("[]") {
-            val = Value::Array(vec![val]);
-        }
-        if opts.comma {
-            val = overflowed(val, opts.array_limit);
-        }
-        match flat.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, old)) => combine(old, val, opts.array_limit),
-            None => flat.push((key, val)),
+        } else if !key.is_empty()
+            && let Some(chain) = segments(&key, opts, mode)?
+        {
+            merge(&mut out, parse_object(&chain, val, opts), opts.array_limit);
         }
     }
-    let mut out = Value::Object(Map::new());
-    for (key, val) in flat {
-        let key = match opts.allow_dots {
-            true => dots_to_brackets(&key),
-            false => key,
-        };
-        let Some(chain) = segments(&key, opts.depth, strict)? else {
-            continue;
-        };
-        merge(&mut out, build(&chain, val, opts.array_limit));
-    }
-    compact(&mut out);
-    Ok(match out {
+    Ok(match into_value(out) {
         Value::Object(map) => map,
         _ => Map::new(),
     })
 }
 
-/// Adds the value of a repeated key; past `limit` values the array becomes an object by index.
-fn combine(old: &mut Value, val: Value, limit: usize) {
-    let items = match val {
-        Value::Array(a) => a,
-        v => vec![v],
-    };
-    match old {
-        Value::Array(a) => a.extend(items),
-        // Only a list that went over the limit is an object here.
-        Value::Object(map) => {
-            for item in items {
-                map.insert(map.len().to_string(), item);
-            }
-        }
-        _ => {
-            let first = std::mem::take(old);
-            *old = Value::Array(std::iter::once(first).chain(items).collect());
-        }
-    }
-    *old = overflowed(std::mem::take(old), limit);
+/// A key stored as it is at the top level, with no brackets to split.
+fn flat_key(key: &str, opts: &QsOptions, mode: Mode) -> bool {
+    !key.is_empty()
+        && key != "__proto__"
+        && !key.contains('[')
+        && !(opts.allow_dots && key.contains('.'))
+        && (mode.allow_prototypes || !PROTOTYPE_KEYS.contains(&key))
 }
 
-/// A list longer than `limit` as an object keyed by index, as `qs` does; other values stay.
-fn overflowed(val: Value, limit: usize) -> Value {
-    match val {
-        Value::Array(items) if items.len() > limit => Value::Object(
-            items
-                .into_iter()
-                .enumerate()
-                .map(|(i, v)| (i.to_string(), v))
-                .collect(),
-        ),
-        v => v,
+/// The `key=value` pairs, repeated keys combined.
+fn parse_values(input: &str, opts: &QsOptions, mode: Mode) -> Obj {
+    let cleaned = input
+        .replace("%5B", "[")
+        .replace("%5b", "[")
+        .replace("%5D", "]")
+        .replace("%5d", "]");
+    let raw: Vec<&str> = input.split('&').take(opts.parameter_limit).collect();
+    let mut temp = Obj::default();
+    for (i, part) in cleaned.split('&').take(opts.parameter_limit).enumerate() {
+        let equals = part.find('=');
+        let bracket = part.find("]=");
+        // `]=` ends a key that holds `=` (`a[>=]=23`); one that only came from `%5D=` does not.
+        let pos = match (bracket, equals) {
+            (Some(b), Some(e))
+                if b + 1 != e
+                    && (part[..e].contains('[')
+                        || raw.get(i).is_some_and(|r| r.contains("]="))) =>
+            {
+                Some(b + 1)
+            }
+            (_, e) => e,
+        };
+        let key_end = pos.unwrap_or(part.len());
+        let empty_brackets = key_end > 1 && part[..key_end].ends_with("[]");
+        let key = decode(&part[..key_end], mode.latin1);
+        let mut val = match pos {
+            None => J::Str(String::new()),
+            Some(p) => {
+                let text = &part[p + 1..];
+                match opts.comma && text.contains(',') {
+                    true => J::Arr(Arr::dense(
+                        text.split(',').map(|t| J::Str(decode(t, mode.latin1))),
+                    )),
+                    false => J::Str(decode(text, mode.latin1)),
+                }
+            }
+        };
+        if empty_brackets && matches!(val, J::Arr(_)) {
+            val = J::Arr(Arr::dense([val]));
+        }
+        if opts.comma && matches!(&val, J::Arr(_)) {
+            val = combine(J::Arr(Arr::default()), val, opts.array_limit);
+        }
+        match temp.get_mut(&key) {
+            Some(old) => {
+                let first = std::mem::take(old);
+                *old = combine(first, val, opts.array_limit);
+            }
+            None => temp.set(&key, val),
+        }
     }
+    temp
 }
 
 /// `a.b.c` as `a[b][c]` outside of brackets, for `allow_dots`.
@@ -209,27 +247,34 @@ fn dots_to_brackets(key: &str) -> String {
     out
 }
 
+fn strip_brackets(key: &str) -> &str {
+    key.strip_prefix('[')
+        .and_then(|k| k.strip_suffix(']'))
+        .unwrap_or(key)
+}
+
 /// Splits `a[b][c]` into `a`, `[b]`, `[c]`; `None` skips the key.
-fn segments(key: &str, depth: usize, strict: bool) -> Result<Option<Vec<String>>, ()> {
-    if depth == 0 {
-        let bare = key
-            .strip_prefix('[')
-            .and_then(|k| k.strip_suffix(']'))
-            .unwrap_or(key);
-        return Ok((!PROTOTYPE_KEYS.contains(&bare)).then(|| vec![key.to_owned()]));
+fn segments(key: &str, opts: &QsOptions, mode: Mode) -> Result<Option<Vec<String>>, ()> {
+    let key = match opts.allow_dots {
+        true => dots_to_brackets(key),
+        false => key.to_owned(),
+    };
+    let guarded = |name: &str| !mode.allow_prototypes && PROTOTYPE_KEYS.contains(&name);
+    if opts.depth == 0 {
+        return Ok((!guarded(strip_brackets(&key))).then(|| vec![key]));
     }
     let mut out = Vec::new();
     let first = key.find('[');
-    let parent = first.map_or(key, |f| &key[..f]);
+    let parent = first.map_or(key.as_str(), |f| &key[..f]);
     if !parent.is_empty() {
-        if PROTOTYPE_KEYS.contains(&parent) {
+        if guarded(parent) {
             return Ok(None);
         }
         out.push(parent.to_owned());
     }
     let mut open = first;
     let mut collected = 0;
-    while let Some(o) = open.filter(|_| collected < depth) {
+    while let Some(o) = open.filter(|_| collected < opts.depth) {
         let mut level = 1;
         let mut close = None;
         for (i, c) in key[o + 1..].char_indices() {
@@ -247,7 +292,7 @@ fn segments(key: &str, depth: usize, strict: bool) -> Result<Option<Vec<String>>
             out.push(format!("[{}]", &key[o..]));
             return Ok(Some(out));
         };
-        if PROTOTYPE_KEYS.contains(&&key[o + 1..close]) {
+        if guarded(&key[o + 1..close]) {
             return Ok(None);
         }
         out.push(key[o..=close].to_owned());
@@ -255,7 +300,7 @@ fn segments(key: &str, depth: usize, strict: bool) -> Result<Option<Vec<String>>
         open = key[close + 1..].find('[').map(|i| close + 1 + i);
     }
     if let Some(o) = open {
-        if strict {
+        if mode.strict_depth {
             return Err(());
         }
         out.push(format!("[{}]", &key[o..]));
@@ -263,102 +308,36 @@ fn segments(key: &str, depth: usize, strict: bool) -> Result<Option<Vec<String>>
     Ok(Some(out))
 }
 
-fn build(chain: &[String], mut leaf: Value, array_limit: usize) -> Value {
+/// Builds the value of one key: `a[b][]` and `1` make `{ a: { b: ["1"] } }`.
+fn parse_object(chain: &[String], val: J, opts: &QsOptions) -> J {
+    let mut leaf = val;
     for root in chain.iter().rev() {
         leaf = if root == "[]" {
-            match leaf {
-                Value::Array(a) => Value::Array(a),
-                // A list that went over the limit stays the object it became.
-                obj @ Value::Object(_) => obj,
-                v => Value::Array(vec![v]),
+            match is_overflow(&leaf) {
+                true => leaf,
+                false => match matches!(leaf, J::Str(_)) && opts.array_limit >= 1 {
+                    true => J::Arr(Arr::dense([leaf])),
+                    false => combine(J::Arr(Arr::default()), leaf, opts.array_limit),
+                },
             }
         } else {
-            let clean = root
-                .strip_prefix('[')
-                .and_then(|k| k.strip_suffix(']'))
-                .unwrap_or(root);
-            let index = clean
-                .parse::<usize>()
-                .ok()
-                .filter(|i| i.to_string() == clean && clean != root);
-            // `null` marks the holes of a sparse array (qs values are never null), so items
-            // keep their index until `compact`.
+            let clean = strip_brackets(root);
+            let index = index_key(clean).filter(|_| clean != root);
             match index {
-                Some(i) if i < array_limit => {
-                    let mut items = vec![Value::Null; i];
-                    items.push(leaf);
-                    Value::Array(items)
+                Some(i) if (i as usize) < opts.array_limit => {
+                    let mut arr = Arr::default();
+                    arr.set(i as usize, leaf);
+                    J::Arr(arr)
                 }
-                _ => Value::Object(Map::from_iter([(clean.to_owned(), leaf)])),
+                Some(i) => {
+                    let mut obj = Obj::one(clean, leaf);
+                    obj.overflow = Some(i as i64);
+                    J::Obj(obj)
+                }
+                None if clean != "__proto__" => J::Obj(Obj::one(clean, leaf)),
+                None => J::Obj(Obj::default()),
             }
         };
     }
     leaf
-}
-
-/// `qs` utils.compact: drops the holes of sparse arrays, keeping index order.
-fn compact(value: &mut Value) {
-    match value {
-        Value::Array(items) => {
-            items.retain(|v| !v.is_null());
-            items.iter_mut().for_each(compact);
-        }
-        Value::Object(map) => map.values_mut().for_each(compact),
-        _ => {}
-    }
-}
-
-/// `qs` utils.merge: objects merge by key, arrays by index, scalars become arrays.
-fn merge(target: &mut Value, source: Value) {
-    match (&mut *target, source) {
-        (Value::Object(t), Value::Object(s)) => {
-            for (k, v) in s {
-                match t.get_mut(&k) {
-                    Some(existing) => merge(existing, v),
-                    None => {
-                        t.insert(k, v);
-                    }
-                }
-            }
-        }
-        (Value::Array(t), Value::Array(s)) => {
-            // As qs: holes of the source are skipped, an index past the end is set there.
-            for (i, item) in s.into_iter().enumerate().filter(|(_, v)| !v.is_null()) {
-                match t.get_mut(i) {
-                    Some(old) if old.is_null() => *old = item,
-                    Some(old) if old.is_object() && item.is_object() => merge(old, item),
-                    Some(_) => t.push(item),
-                    None => {
-                        t.resize(i, Value::Null);
-                        t.push(item);
-                    }
-                }
-            }
-        }
-        (Value::Array(t), s @ Value::Object(_)) => {
-            let mut obj = Value::Object(
-                t.drain(..)
-                    .enumerate()
-                    .filter(|(_, v)| !v.is_null())
-                    .map(|(i, v)| (i.to_string(), v))
-                    .collect(),
-            );
-            merge(&mut obj, s);
-            *target = obj;
-        }
-        (Value::Array(t), s) => t.push(s),
-        (Value::Object(t), Value::String(s)) => {
-            t.insert(s, Value::Bool(true));
-        }
-        (t, s) => {
-            let first = std::mem::take(t);
-            *t = match s {
-                Value::Array(mut a) => {
-                    a.insert(0, first);
-                    Value::Array(a)
-                }
-                s => Value::Array(vec![first, s]),
-            };
-        }
-    }
 }

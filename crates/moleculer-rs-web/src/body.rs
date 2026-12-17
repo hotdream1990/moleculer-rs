@@ -15,7 +15,7 @@ use moleculer_rs_core::{Error, Value, json};
 use crate::{
     errors::body_error,
     inflate, mime,
-    query::{self, QsOptions},
+    query::{self, Mode, QsOptions},
     settings::{BodyParsers, VerifyFn},
 };
 
@@ -144,6 +144,7 @@ pub(crate) async fn parse(
                 &text,
                 form.is_some_and(|u| u.extended),
                 form.map_or(1000, |u| u.parameter_limit),
+                charset == "iso-8859-1",
             )
         }
         _ => Ok(Value::String(text)),
@@ -378,7 +379,12 @@ async fn collect(
     })
 }
 
-fn parse_form(text: &str, extended: bool, parameter_limit: usize) -> Result<Value, Error> {
+fn parse_form(
+    text: &str,
+    extended: bool,
+    parameter_limit: usize,
+    latin1: bool,
+) -> Result<Value, Error> {
     if text.is_empty() {
         return Ok(Value::Object(Default::default()));
     }
@@ -397,7 +403,12 @@ fn parse_form(text: &str, extended: bool, parameter_limit: usize) -> Result<Valu
         parameter_limit,
         ..QsOptions::default()
     };
-    query::parse(text, &opts, true)
+    let mode = Mode {
+        allow_prototypes: true,
+        strict_depth: true,
+        latin1,
+    };
+    query::parse(text, &opts, mode)
         .map(Value::Object)
         .map_err(|()| {
             body_error(
