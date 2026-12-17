@@ -77,7 +77,7 @@ pub(super) fn parse(source: &str, unicode: bool, sets: bool) -> Res<Parsed> {
     match parser.peek() {
         None => Ok(Parsed {
             node,
-            groups: total,
+            groups: parser.ncap.max(total),
         }),
         Some(_) => Err("Unmatched ')'".into()),
     }
