@@ -83,9 +83,11 @@ impl ServiceBroker {
             tokio::time::sleep(self.options().stop_delay).await;
         }
         self.0.stopping.store(true, Ordering::Release);
+        // `stopping` hook: the outgoing remote requests; the services wait for their own in
+        // `run_stopped`.
         if let Some(tracker) = &self.0.tracker {
             let timeout = self.options().shutdown_timeout;
-            if !tracker.drained(timeout).await {
+            if !tracker.drained_broker(timeout).await {
                 tracing::error!(?timeout, "graceful stop timed out, active requests remain");
             }
         }
@@ -120,6 +122,15 @@ impl ServiceBroker {
     /// Runs the `stopped` hooks of a service one after another, the last added (the service's
     /// own) first, then the mixins'; stops at the first failure, as Moleculer.
     pub(crate) async fn run_stopped(&self, svc: &Prepared) -> Result<()> {
+        // `serviceStopping`: wait for the service's own contexts, up to `$shutdownTimeout`.
+        if let Some(tracker) = &self.0.tracker {
+            let timeout = svc
+                .shutdown_timeout
+                .unwrap_or(self.options().shutdown_timeout);
+            if !tracker.drained_service(&svc.entry.name, timeout).await {
+                tracing::error!(service = %svc.entry.name, ?timeout, "graceful stop timed out, active requests remain");
+            }
+        }
         for hook in svc.stopped.iter().rev() {
             hook(self.clone()).await?;
         }

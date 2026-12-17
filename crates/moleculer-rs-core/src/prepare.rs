@@ -24,6 +24,8 @@ pub(crate) struct Prepared {
     pub stopped: Vec<Hook>,
     /// `$dependencyTimeout` setting; `None` (or zero) uses the broker's.
     pub dependency_timeout: Option<Duration>,
+    /// `$shutdownTimeout` setting; `None` (or zero) uses the broker's.
+    pub shutdown_timeout: Option<Duration>,
 }
 
 /// Wraps the handlers of a service: user middlewares, then hooks and the validator, then the
@@ -48,6 +50,12 @@ pub(crate) fn prepare(
     let dependency_timeout = svc
         .settings
         .get("$dependencyTimeout")
+        .and_then(Value::as_f64)
+        .filter(|ms| *ms > 0.0)
+        .map(|ms| Duration::from_secs_f64(ms / 1000.0));
+    let shutdown_timeout = svc
+        .settings
+        .get("$shutdownTimeout")
         .and_then(Value::as_f64)
         .filter(|ms| *ms > 0.0)
         .map(|ms| Duration::from_secs_f64(ms / 1000.0));
@@ -132,6 +140,7 @@ pub(crate) fn prepare(
         started: svc.started,
         stopped: svc.stopped,
         dependency_timeout,
+        shutdown_timeout,
     }
 }
 

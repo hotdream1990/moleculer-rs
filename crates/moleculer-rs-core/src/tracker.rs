@@ -1,8 +1,9 @@
 // Ported from moleculerjs/moleculer src/middlewares/context-tracker.js
 
 use std::{
+    collections::HashMap,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -10,17 +11,20 @@ use std::{
 
 use tokio::sync::Notify;
 
-use crate::{ActionDef, ActionHandler, EventDef, EventHandler, Middleware};
+use crate::{ActionDef, ActionHandler, Context, EventDef, EventHandler, Middleware};
 
-/// Counts running local requests and events, so `stop` can wait for them.
+/// Local key of the per-call `tracking` option; overrides the broker setting.
+pub(crate) const TRACKING_KEY: &str = "$tracking";
+
+/// Running contexts of one service, or of the broker (outgoing remote requests).
 #[derive(Default)]
-pub(crate) struct Tracker {
+pub(crate) struct Counter {
     active: AtomicUsize,
     idle: Notify,
 }
 
 /// Decrements the count when the handler future ends, also on cancel.
-struct Running(Arc<Tracker>);
+struct Running(Arc<Counter>);
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -30,14 +34,14 @@ impl Drop for Running {
     }
 }
 
-impl Tracker {
+impl Counter {
     fn enter(self: &Arc<Self>) -> Running {
         self.active.fetch_add(1, Ordering::AcqRel);
         Running(self.clone())
     }
 
     /// Waits until nothing runs; `false` if `timeout` passed first.
-    pub async fn drained(&self, timeout: Duration) -> bool {
+    async fn drained(&self, timeout: Duration) -> bool {
         let wait = async {
             loop {
                 let idle = self.idle.notified();
@@ -51,26 +55,79 @@ impl Tracker {
     }
 }
 
+/// Counts running local requests and events per service, and outgoing remote requests per
+/// broker, so `stop` can wait for them.
+#[derive(Default)]
+pub(crate) struct Tracker {
+    broker: Arc<Counter>,
+    services: Mutex<HashMap<Arc<str>, Arc<Counter>>>,
+}
+
+impl Tracker {
+    fn service(&self, name: &Arc<str>) -> Arc<Counter> {
+        let mut services = self.services.lock().unwrap_or_else(|e| e.into_inner());
+        services.entry(name.clone()).or_default().clone()
+    }
+
+    /// Waits for the contexts of a service (`serviceStopping`).
+    pub async fn drained_service(&self, name: &str, timeout: Duration) -> bool {
+        let counter = {
+            let services = self.services.lock().unwrap_or_else(|e| e.into_inner());
+            services.get(name).cloned()
+        };
+        match counter {
+            Some(counter) => counter.drained(timeout).await,
+            None => true,
+        }
+    }
+
+    /// Waits for the outgoing remote requests (`stopping`).
+    pub async fn drained_broker(&self, timeout: Duration) -> bool {
+        self.broker.drained(timeout).await
+    }
+}
+
+/// The per-call `tracking` option, when it turns tracking off.
+fn skipped(ctx: &Context) -> bool {
+    matches!(
+        ctx.local(TRACKING_KEY),
+        Some(serde_json::Value::Bool(false))
+    )
+}
+
+fn track_action(counter: Arc<Counter>, next: ActionHandler) -> ActionHandler {
+    Arc::new(move |ctx| {
+        if skipped(&ctx) {
+            return next(ctx);
+        }
+        let running = counter.enter();
+        let fut = next(ctx);
+        Box::pin(async move {
+            let _running = running;
+            fut.await
+        })
+    })
+}
+
 /// The middleware side of [`Tracker`].
 pub(crate) struct Tracking(pub Arc<Tracker>);
 
 impl Middleware for Tracking {
-    fn local_action(&self, next: ActionHandler, _action: &ActionDef) -> ActionHandler {
-        let tracker = self.0.clone();
-        Arc::new(move |ctx| {
-            let running = tracker.enter();
-            let fut = next(ctx);
-            Box::pin(async move {
-                let _running = running;
-                fut.await
-            })
-        })
+    fn local_action(&self, next: ActionHandler, action: &ActionDef) -> ActionHandler {
+        track_action(self.0.service(&action.service), next)
     }
 
-    fn local_event(&self, next: EventHandler, _event: &EventDef) -> EventHandler {
-        let tracker = self.0.clone();
+    fn remote_action(&self, next: ActionHandler, _action: &ActionDef) -> ActionHandler {
+        track_action(self.0.broker.clone(), next)
+    }
+
+    fn local_event(&self, next: EventHandler, event: &EventDef) -> EventHandler {
+        let counter = self.0.service(&event.service);
         Arc::new(move |ctx| {
-            let running = tracker.enter();
+            if skipped(&ctx) {
+                return next(ctx);
+            }
+            let running = counter.enter();
             let fut = next(ctx);
             Box::pin(async move {
                 let _running = running;

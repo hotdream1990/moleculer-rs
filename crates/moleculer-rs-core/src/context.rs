@@ -54,6 +54,8 @@ pub struct CallOptions {
     pub request_id: Option<Arc<str>>,
     /// Caller name shown to the handler as `ctx.caller`.
     pub caller: Option<Arc<str>>,
+    /// Track this call for the graceful stop, over the broker's `tracking` setting.
+    pub tracking: Option<bool>,
 }
 
 /// Options of [`ServiceBroker::emit_with`] and [`ServiceBroker::broadcast_with`].
@@ -162,6 +164,14 @@ impl Context {
         }
         if let Some(caller) = caller {
             self.caller = Some(caller.clone());
+        }
+    }
+
+    /// The `tracking` call option: only `false` matters, it opts the call out of tracking.
+    pub(crate) fn apply_tracking(&mut self, tracking: Option<bool>) {
+        if let Some(tracking) = tracking {
+            self.meta
+                .set_local(crate::tracker::TRACKING_KEY.into(), tracking.into());
         }
     }
 
