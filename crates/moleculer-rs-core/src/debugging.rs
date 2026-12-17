@@ -58,12 +58,17 @@ impl ActionLogger {
         self
     }
 
-    fn wrap(&self, next: ActionHandler, action: &ActionDef) -> ActionHandler {
+    /// `remote`: the handler of a call to another node, which is always a call made here.
+    fn wrap(&self, next: ActionHandler, action: &ActionDef, remote: bool) -> ActionHandler {
         if !self.whitelist.iter().any(|p| matches(&action.name, p)) {
             return next;
         }
         let (opts, name) = (self.clone(), action.name.clone());
         Arc::new(move |ctx| {
+            // Moleculer logs the calls made on this node, not the requests other nodes send it.
+            if !remote && *ctx.node_id != *ctx.broker.node_id() {
+                return next(ctx);
+            }
             let (params, meta) = (opts.params.then(|| ctx.params.clone()), opts.meta);
             let meta = meta.then(|| ctx.meta.to_map());
             tracing::info!(target: "moleculer_rs::action", action = %name, ?params, ?meta, "calling action");
@@ -89,11 +94,11 @@ impl ActionLogger {
 
 impl Middleware for ActionLogger {
     fn local_action(&self, next: ActionHandler, action: &ActionDef) -> ActionHandler {
-        self.wrap(next, action)
+        self.wrap(next, action, false)
     }
 
     fn remote_action(&self, next: ActionHandler, action: &ActionDef) -> ActionHandler {
-        self.wrap(next, action)
+        self.wrap(next, action, true)
     }
 }
 

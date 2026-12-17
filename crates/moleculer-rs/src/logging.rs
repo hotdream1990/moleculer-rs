@@ -11,6 +11,9 @@ use tracing_subscriber::{filter::LevelFilter, filter::Targets, prelude::*};
 ///   is not set.
 /// - `LOGGER=false`: no output.
 ///
+/// Moleculer's per-module `logLevel` (`TRANSIT`, `BROKER`...) has no counterpart: the modules
+/// are Rust module paths, e.g. `RUST_LOG=moleculer_rs_core::transit=debug,info`.
+///
 /// Without any of them the level is `info`. A subscriber set before is kept: the call then
 /// does nothing. An invalid value is an error that names the variable.
 pub fn init_logging() -> Result<()> {
