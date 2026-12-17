@@ -1,0 +1,6 @@
+# Build context of bench/Dockerfile: sources only, no build output.
+.git
+**/target
+**/node_modules
+bench/results
+plans

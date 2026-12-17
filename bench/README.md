@@ -6,6 +6,8 @@ The same scenarios run against Moleculer (Node.js), NestJS microservices (Node.j
 ./bench/run.sh                 # needs Rust, Node.js 22+, npm and nats-server
 BENCH_SECS=10 ./bench/run.sh   # longer runs (default 5 s)
 NATS_URL=nats://host:4222 ./bench/run.sh
+./bench/docker.sh              # the same run in Docker: Linux, 4 CPUs, 2 GB of memory
+BENCH_CPUS=0-1 ./bench/docker.sh   # two CPUs
 ```
 
 Each run also saves its raw numbers, with the machine, Node.js, Moleculer, NestJS and rustc versions, to `bench/results/` (not committed).
@@ -29,7 +31,7 @@ NestJS uses its NATS transport (`ClientProxy.send` to a `@MessagePattern` handle
 - All run on one thread: Node.js by nature, Rust on Tokio's current-thread runtime.
 - All use the JSON serializer, NATS on localhost, and the code each framework's docs would suggest. The subjects are in `bench/sut/`.
 - The Rust subject uses mimalloc, which is common in production; the macOS system allocator is several times slower.
-- Results vary with load: run on an idle machine and compare runs from the same machine only.
+- Results vary with load: run on an idle machine, or with `bench/docker.sh` to keep every subject on the same few CPUs, and compare runs from the same setup only. On macOS and Windows, Docker's CPUs still share the host's cores, so a busy host still adds noise.
 
 ## Sample results
 

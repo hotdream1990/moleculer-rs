@@ -3,7 +3,7 @@
 // BENCH_SECS sets the length of each measured run (default 5).
 
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,8 +38,12 @@ const json = async child => JSON.parse((await run(child)).trim().split("\n").pop
 const median = values => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
 const ps = (pid, field) => execFileSync("ps", ["-o", `${field}=`, "-p", String(pid)]).toString().trim();
 const rssMb = pid => Number(ps(pid, "rss")) / 1024;
-/** CPU time of a process in seconds, from `[[dd-]hh:]mm:ss[.ff]`. */
-const cpuSecs = pid => ps(pid, "time").split(/[-:]/).reduce((acc, part) => acc * 60 + Number(part), 0);
+/** CPU time of a process in seconds. Linux `ps` rounds to whole seconds, so read `/proc` there. */
+const cpuSecs = pid => {
+	if (os.platform() !== "linux") return ps(pid, "time").split(/[-:]/).reduce((acc, part) => acc * 60 + Number(part), 0);
+	const fields = readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1].split(" ");
+	return (Number(fields[11]) + Number(fields[12])) / 100; // utime + stime, in 1/100 s ticks
+};
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function startupMs(sut) {
@@ -90,7 +94,8 @@ for (const sut of Object.keys(subjects)) {
 const rustc = execFileSync("rustc", ["--version"]).toString().trim();
 const moleculer = JSON.parse(readFileSync(join(here, "sut", "moleculer-js", "node_modules", "moleculer", "package.json"))).version;
 const nest = JSON.parse(readFileSync(join(here, "sut", "nestjs", "node_modules", "@nestjs", "core", "package.json"))).version;
-const machine = `${os.cpus()[0].model}, ${os.cpus().length} cores, ${os.platform()} ${os.release()}`;
+const docker = existsSync("/.dockerenv") ? `, in Docker on ${os.availableParallelism()} CPUs` : "";
+const machine = `${os.cpus()[0].model || os.arch()}, ${os.cpus().length} cores, ${os.platform()} ${os.release()}${docker}`;
 
 const fmt = (n, digits = 0) => n.toLocaleString("en-US", { maximumFractionDigits: digits, minimumFractionDigits: digits });
 const rows = [
