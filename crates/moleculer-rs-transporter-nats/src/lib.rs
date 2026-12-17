@@ -41,7 +41,8 @@ pub struct Nats {
 }
 
 struct State {
-    client: async_nats::Client,
+    /// Shared, so a publish takes one reference instead of cloning the client.
+    client: Arc<async_nats::Client>,
     incoming: Incoming,
     readers: Vec<JoinHandle<()>>,
     /// Readers of the queue-group subscriptions of `disable_balancer`.
@@ -199,7 +200,7 @@ impl Transporter for Nats {
                 // Subscriptions must reach the server before the first DISCOVER goes out.
                 client.flush().await.map_err(nats_error)?;
                 let state = State {
-                    client,
+                    client: Arc::new(client),
                     incoming,
                     readers,
                     balanced: Vec::new(),
