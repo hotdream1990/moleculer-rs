@@ -2,7 +2,10 @@
 
 use serde_json::{Value, json};
 
-use crate::{Action, Context, Service, ServiceBroker, Strategy, transit::describe};
+use crate::{
+    Action, Bulkhead, CircuitBreaker, Context, Error, RetryPolicy, Service, ServiceBroker,
+    Strategy, transit::describe,
+};
 
 /// The `$node` service: what this node knows about the cluster.
 pub(crate) fn node_service() -> Service {
@@ -30,8 +33,14 @@ pub(crate) fn node_service() -> Service {
             Ok(options(&ctx.broker))
         }))
         .action(Action::new("metrics", |ctx: Context| async move {
+            let Some(metrics) = ctx.broker.metrics() else {
+                return Err(Error::client(
+                    "Metrics feature is disabled",
+                    "METRICS_DISABLED",
+                ));
+            };
             let filter = crate::metrics::MetricFilter::from_params(&ctx.params);
-            Ok(ctx.broker.metrics().map_or(json!([]), |m| m.list(&filter)))
+            Ok(metrics.list(&filter))
         }))
 }
 
@@ -46,33 +55,44 @@ fn options(broker: &ServiceBroker) -> Value {
         Strategy::Latency(_) => "Latency",
         Strategy::Shard(_) => "Shard",
     };
-    let retry = o.retry_policy.as_ref().map(|r| {
-        json!({ "enabled": true, "retries": r.retries, "delay": ms(r.delay), "maxDelay": ms(r.max_delay), "factor": r.factor })
+    // Disabled features still show their defaults, as Moleculer's merged options do.
+    let r = o.retry_policy.unwrap_or(RetryPolicy {
+        enabled: false,
+        ..RetryPolicy::default()
     });
-    let breaker = o.circuit_breaker.as_ref().map(|c| {
-        json!({ "enabled": true, "threshold": c.threshold, "windowTime": c.window_time.as_secs(), "minRequestCount": c.min_request_count, "halfOpenTime": ms(c.half_open_time) })
+    let c = o.circuit_breaker.unwrap_or(CircuitBreaker {
+        enabled: false,
+        ..CircuitBreaker::default()
     });
-    let bulkhead = o.bulkhead.as_ref().map(|b| {
-        json!({ "enabled": true, "concurrency": b.concurrency, "maxQueueSize": b.max_queue_size })
+    let b = o.bulkhead.unwrap_or(Bulkhead {
+        enabled: false,
+        ..Bulkhead::default()
     });
-    let off = || json!({ "enabled": false });
     json!({
-        "namespace": o.namespace,
         "nodeID": o.node_id,
+        "namespace": o.namespace,
         "requestTimeout": o.request_timeout.map_or(0, ms),
+        "retryPolicy": { "enabled": r.enabled, "retries": r.retries, "delay": ms(r.delay), "maxDelay": ms(r.max_delay), "factor": r.factor },
+        "contextParamsCloning": false,
         "maxCallLevel": o.max_call_level,
         "heartbeatInterval": o.heartbeat_interval.as_secs_f64(),
         "heartbeatTimeout": o.heartbeat_timeout.as_secs_f64(),
-        "dependencyTimeout": ms(o.dependency_timeout),
         "tracking": { "enabled": o.tracking, "shutdownTimeout": ms(o.shutdown_timeout) },
-        "registry": { "strategy": strategy, "preferLocal": o.prefer_local, "stopDelay": ms(o.stop_delay) },
         "disableBalancer": o.disable_balancer,
-        "transit": { "disableVersionCheck": o.disable_version_check },
-        "retryPolicy": retry.unwrap_or_else(off),
-        "circuitBreaker": breaker.unwrap_or_else(off),
-        "bulkhead": bulkhead.unwrap_or_else(off),
-        "metrics": broker.metrics().is_some(),
-        "tracing": broker.tracer().is_some(),
+        "registry": { "strategy": strategy, "preferLocal": o.prefer_local, "stopDelay": ms(o.stop_delay) },
+        "circuitBreaker": { "enabled": c.enabled, "threshold": c.threshold, "windowTime": c.window_time.as_secs_f64(), "minRequestCount": c.min_request_count, "halfOpenTime": ms(c.half_open_time) },
+        "bulkhead": { "enabled": b.enabled, "concurrency": b.concurrency, "maxQueueSize": b.max_queue_size },
+        "transit": {
+            "maxQueueSize": o.max_queue_size,
+            "maxChunkSize": o.max_chunk_size,
+            "disableReconnect": false,
+            "disableVersionCheck": o.disable_version_check,
+        },
+        "metrics": { "enabled": broker.metrics().is_some() },
+        "tracing": { "enabled": broker.tracer().is_some() },
+        "internalServices": true,
+        "dependencyTimeout": ms(o.dependency_timeout),
+        "metadata": o.metadata,
     })
 }
 
@@ -152,14 +172,18 @@ fn endpoint_list(ctx: &Context, events: bool) -> Value {
             let item = match pos {
                 Some(i) => &mut list[i],
                 None => {
-                    list.push(json!({
+                    let mut item = json!({
                         "name": name,
                         "count": 0,
                         "hasLocal": false,
                         "available": true,
                         key: def,
                         "endpoints": [],
-                    }));
+                    });
+                    if events {
+                        item["group"] = def["group"].clone();
+                    }
+                    list.push(item);
                     list.last_mut().expect("just pushed")
                 }
             };

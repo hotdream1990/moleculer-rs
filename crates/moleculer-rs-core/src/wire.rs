@@ -63,6 +63,14 @@ impl<'de> Visitor<'de> for OptArcStr {
     }
 }
 
+/// An object, or `{}` for null, whose values may hold binary data (a MsgPack `bin` in meta).
+pub(crate) fn any_obj<'de, D: Deserializer<'de>>(d: D) -> Result<Map<String, Value>, D::Error> {
+    match any_value(d)? {
+        Value::Object(map) => Ok(map),
+        _ => Ok(Map::new()),
+    }
+}
+
 /// Like `Value::deserialize`, but accepts binary data.
 pub(crate) fn any_value<'de, D: Deserializer<'de>>(d: D) -> Result<Value, D::Error> {
     d.deserialize_any(AnyVisitor)

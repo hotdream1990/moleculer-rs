@@ -42,7 +42,7 @@ impl ServiceBroker {
             client: client(),
             config: Map::new(),
             instance_id: transit.instance_id.to_string(),
-            metadata: Map::new(),
+            metadata: self.options().metadata.clone(),
             seq: transit.seq.load(Ordering::Relaxed),
             port: (port != 0).then_some(port),
         }
@@ -67,6 +67,8 @@ impl ServiceBroker {
             node.ip_list.clone_from(&info.ip_list);
             node.client = info.client.clone();
             node.port = info.port;
+            node.config = Value::Object(info.config.clone());
+            node.metadata = Value::Object(info.metadata.clone());
             let reconnected = !fresh && !node.available;
             let seq = info.seq.max(1);
             let register =
@@ -92,11 +94,12 @@ impl ServiceBroker {
             let entries = self.remote_entries(&info.sender, &info.services);
             self.registry().replace_node(&info.sender, entries);
         }
-        event["node"] = node;
-        self.spawn_internal(name, event);
+        // As Moleculer: the services first, then the node event.
         if register {
             self.spawn_internal("$services.changed", json!({ "localService": false }));
         }
+        event["node"] = node;
+        self.spawn_internal(name, event);
     }
 
     fn remote_entries(&self, node_id: &Arc<str>, services: &[ServiceInfo]) -> Vec<ServiceEntry> {

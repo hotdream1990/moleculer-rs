@@ -156,7 +156,7 @@ impl Cluster {
                 b.options().heartbeat_interval,
                 b.options().heartbeat_timeout,
             ),
-            None => (Duration::from_secs(5), Duration::from_secs(15)),
+            None => (Duration::from_secs(10), Duration::from_secs(30)),
         }
     }
 

@@ -13,6 +13,10 @@ use crate::{
 
 impl ServiceBroker {
     pub(super) async fn handle_event(self, p: EventPacket) -> Result<()> {
+        if self.0.stopping.load(std::sync::atomic::Ordering::Acquire) {
+            tracing::warn!(event = %p.event, node = %p.sender, "event dropped, broker is stopping");
+            return Ok(());
+        }
         let kind = if p.broadcast {
             EventType::Broadcast
         } else {
@@ -50,7 +54,7 @@ impl ServiceBroker {
             stream: None,
             deadline: None,
         };
-        deliver_local(ctx, &endpoints, true).await;
+        let _ = deliver_local(ctx, &endpoints, true).await;
         Ok(())
     }
 

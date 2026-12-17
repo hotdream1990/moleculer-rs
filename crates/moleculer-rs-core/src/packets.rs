@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use crate::{
     Error, Result, Serializer,
     error::or_default,
-    wire::{any_value, arc_str, opt_arc_str},
+    wire::{any_obj, any_value, arc_str, opt_arc_str},
 };
 
 pub(crate) const PROTOCOL_VERSION: &str = "5";
@@ -79,13 +79,13 @@ pub(crate) struct RequestPacket {
     pub params: Value,
     #[serde(
         default,
-        deserialize_with = "or_default",
+        deserialize_with = "any_obj",
         skip_serializing_if = "Map::is_empty"
     )]
     pub meta: Obj,
     #[serde(
         default,
-        deserialize_with = "or_default",
+        deserialize_with = "any_obj",
         skip_serializing_if = "Map::is_empty"
     )]
     pub headers: Obj,
@@ -133,13 +133,13 @@ pub(crate) struct ResponsePacket {
     pub error: Option<Error>,
     #[serde(
         default,
-        deserialize_with = "or_default",
+        deserialize_with = "any_obj",
         skip_serializing_if = "Map::is_empty"
     )]
     pub meta: Obj,
     #[serde(
         default,
-        deserialize_with = "or_default",
+        deserialize_with = "any_obj",
         skip_serializing_if = "Map::is_empty"
     )]
     pub headers: Obj,
@@ -166,13 +166,13 @@ pub(crate) struct EventPacket {
     pub broadcast: bool,
     #[serde(
         default,
-        deserialize_with = "or_default",
+        deserialize_with = "any_obj",
         skip_serializing_if = "Map::is_empty"
     )]
     pub meta: Obj,
     #[serde(
         default,
-        deserialize_with = "or_default",
+        deserialize_with = "any_obj",
         skip_serializing_if = "Map::is_empty"
     )]
     pub headers: Obj,

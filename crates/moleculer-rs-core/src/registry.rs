@@ -77,14 +77,17 @@ struct EndpointList<T> {
     all: Vec<Arc<T>>,
     local: Vec<Arc<T>>,
     counter: AtomicUsize,
+    /// A `$` name (`$node.list`): always served locally when this node has it.
+    internal: bool,
 }
 
 impl<T: Endpoint> EndpointList<T> {
-    fn new() -> Self {
+    fn new(name: &str) -> Self {
         Self {
             all: Vec::new(),
             local: Vec::new(),
             counter: AtomicUsize::new(0),
+            internal: name.starts_with('$'),
         }
     }
 
@@ -102,7 +105,7 @@ impl<T: Endpoint> EndpointList<T> {
         }
     }
 
-    /// Next usable endpoint, local first when preferred.
+    /// Next usable endpoint, local first when preferred (Moleculer's `EndpointList.next`).
     fn next(
         &self,
         strategy: &Strategy,
@@ -110,17 +113,30 @@ impl<T: Endpoint> EndpointList<T> {
         hint: &Hint,
         usable: impl Fn(&T) -> bool,
     ) -> Option<Arc<T>> {
+        if self.internal && !self.local.is_empty() {
+            return self.select(&self.local, strategy, hint, &usable);
+        }
         if prefer_local && !self.local.is_empty() {
-            let local = self.pick(&self.local, strategy, hint);
-            if let Some(ep) = local.filter(|ep| usable(ep)) {
-                return Some(ep.clone());
+            let local = self.select(&self.local, strategy, hint, &usable);
+            if local.is_some() {
+                return local;
             }
         }
-        let ep = self.pick(&self.all, strategy, hint)?;
-        if usable(ep) {
-            return Some(ep.clone());
+        self.select(&self.all, strategy, hint, &usable)
+    }
+
+    /// Balances between the usable endpoints of `list`; copies them only when some are not.
+    fn select(
+        &self,
+        list: &[Arc<T>],
+        strategy: &Strategy,
+        hint: &Hint,
+        usable: &impl Fn(&T) -> bool,
+    ) -> Option<Arc<T>> {
+        if list.iter().all(|ep| usable(ep)) {
+            return self.pick(list, strategy, hint).cloned();
         }
-        let rest: Vec<_> = self.all.iter().filter(|ep| usable(ep)).cloned().collect();
+        let rest: Vec<_> = list.iter().filter(|ep| usable(ep)).cloned().collect();
         self.pick(&rest, strategy, hint).cloned()
     }
 }
@@ -158,7 +174,17 @@ impl Registry {
     fn update(&self, change: impl FnOnce(&mut Vec<ServiceEntry>)) {
         let mut services = self.lock();
         change(&mut services);
-        self.catalog.store(Arc::new(build(&services)));
+        let mut catalog = build(&services);
+        // As Moleculer, an action keeps its (empty) list after its last endpoint leaves, so
+        // calls fail with ServiceNotAvailableError rather than ServiceNotFoundError.
+        for name in self.catalog.load().actions.keys() {
+            if !catalog.actions.contains_key(name) {
+                catalog
+                    .actions
+                    .insert(name.clone(), EndpointList::new(name));
+            }
+        }
+        self.catalog.store(Arc::new(catalog));
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<ServiceEntry>> {
@@ -276,7 +302,7 @@ fn build(services: &[ServiceEntry]) -> Catalog {
             let list = catalog
                 .actions
                 .entry(ep.def.name.clone())
-                .or_insert_with(EndpointList::new);
+                .or_insert_with(|| EndpointList::new(&ep.def.name));
             list.push(ep.clone(), ep.local);
         }
         for ep in &svc.events {
@@ -288,7 +314,7 @@ fn build(services: &[ServiceEntry]) -> Catalog {
                 catalog.events.push(EventList {
                     name: ep.def.name.clone(),
                     group: ep.def.group.clone(),
-                    endpoints: EndpointList::new(),
+                    endpoints: EndpointList::new(&ep.def.name),
                 });
                 catalog.events.len() - 1
             });

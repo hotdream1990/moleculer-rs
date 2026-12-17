@@ -5,6 +5,8 @@ use std::{
     time::Duration,
 };
 
+use serde_json::{Map, Value};
+
 use crate::{
     BrokerOptions, Bulkhead, Cacher, CircuitBreaker, Error, Middleware, RetryPolicy, Serializer,
     Service, ServiceBroker, Strategy, Tracer, Tracing, Transporter,
@@ -101,13 +103,13 @@ impl BrokerBuilder {
         self
     }
 
-    /// Sets the heartbeat interval. Default: 5 s.
+    /// Sets the heartbeat interval; zero turns heartbeats and node checks off. Default: 10 s.
     pub fn heartbeat_interval(mut self, interval: Duration) -> Self {
         self.options.heartbeat_interval = interval;
         self
     }
 
-    /// Sets the heartbeat timeout. Default: 15 s.
+    /// Sets the heartbeat timeout. Default: 30 s.
     pub fn heartbeat_timeout(mut self, timeout: Duration) -> Self {
         self.options.heartbeat_timeout = timeout;
         self
@@ -200,6 +202,25 @@ impl BrokerBuilder {
         self
     }
 
+    /// Largest binary chunk of a stream packet; `0` never splits. Default 256 KiB.
+    pub fn max_chunk_size(mut self, size: usize) -> Self {
+        self.options.max_chunk_size = size;
+        self
+    }
+
+    /// Pause after unpublishing services on `stop`, so other nodes stop sending requests.
+    /// Default 100 ms.
+    pub fn stop_delay(mut self, delay: Duration) -> Self {
+        self.options.stop_delay = delay;
+        self
+    }
+
+    /// Metadata published with this node, as Moleculer's broker `metadata` option.
+    pub fn metadata(mut self, metadata: Map<String, Value>) -> Self {
+        self.options.metadata = metadata;
+        self
+    }
+
     /// Adds a middleware.
     pub fn middleware(mut self, middleware: impl Middleware) -> Self {
         self.middlewares.push(Arc::new(middleware));
@@ -269,6 +290,7 @@ impl BrokerBuilder {
             tracker,
             transit,
             started: AtomicBool::new(false),
+            stopping: AtomicBool::new(false),
         }))
     }
 }

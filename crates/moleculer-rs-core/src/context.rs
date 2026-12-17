@@ -65,6 +65,9 @@ pub struct EventOptions {
     pub meta: Option<Map<String, Value>>,
     /// Event headers, read by the handlers with [`Context::headers`].
     pub headers: Option<Map<String, Value>>,
+    /// Return the first error of sending or of a local handler; by default they are only
+    /// logged, as Moleculer's `throwError` option.
+    pub throw_error: bool,
 }
 
 /// State of one action call or event delivery.
@@ -324,9 +327,23 @@ impl Context {
         I: IntoIterator<Item = (S, Value)>,
         S: AsRef<str>,
     {
-        let (names, params): (Vec<S>, Vec<Value>) = calls.into_iter().unzip();
-        let calls = names.iter().zip(params);
-        futures_util::future::try_join_all(calls.map(|(a, p)| self.call(a.as_ref(), p))).await
+        let calls = calls
+            .into_iter()
+            .map(|(a, p)| (a, p, CallOptions::default()));
+        self.mcall_with(calls).await
+    }
+
+    /// [`mcall`](Self::mcall) with options for each call.
+    pub async fn mcall_with<I, S>(&self, calls: I) -> Result<Vec<Value>>
+    where
+        I: IntoIterator<Item = (S, Value, CallOptions)>,
+        S: AsRef<str>,
+    {
+        let tasks = calls.into_iter().map(|(action, params, opts)| {
+            let (ctx, action) = (self.clone(), action.as_ref().to_owned());
+            tokio::spawn(async move { ctx.call_with(&action, params, opts).await })
+        });
+        crate::dispatch::all_or_first_error(tasks.collect()).await
     }
 
     /// Broadcasts an event as a child of this context.

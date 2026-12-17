@@ -17,6 +17,14 @@ pub(crate) fn mark_start() {
     STARTED.get_or_init(Instant::now);
 }
 
+/// Process uptime at `at`, in whole seconds: Moleculer's `Math.round(process.uptime())`.
+pub(crate) fn uptime_at(at: Instant) -> u64 {
+    STARTED
+        .get()
+        .map_or(0.0, |s| at.saturating_duration_since(*s).as_secs_f64())
+        .round() as u64
+}
+
 /// The `$node.health` answer.
 pub(crate) fn status() -> Value {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());

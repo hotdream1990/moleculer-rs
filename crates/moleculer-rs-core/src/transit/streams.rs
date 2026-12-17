@@ -13,8 +13,6 @@ use crate::{
     stream::{Chunk, Stream},
 };
 
-/// Moleculer's `transit.maxChunkSize`: larger byte chunks are split.
-const MAX_CHUNK: usize = 256 * 1024;
 const OBJECT_MODE: &str = "$streamObjectMode";
 
 /// A packet of a stream; `T` is the opening packet (seq 0).
@@ -186,11 +184,12 @@ pub(super) async fn pump<T: Serialize>(
     let Some(transit) = broker.transit() else {
         return;
     };
+    let max = broker.options().max_chunk_size;
     let mut seq = 0;
     loop {
         let (outs, last) = match stream.next().await {
-            Some(Ok(Chunk::Bytes(bytes))) if bytes.len() > MAX_CHUNK => {
-                let parts = bytes.chunks(MAX_CHUNK);
+            Some(Ok(Chunk::Bytes(bytes))) if max > 0 && bytes.len() > max => {
+                let parts = bytes.chunks(max);
                 (
                     parts
                         .map(|b| Out::Chunk(Chunk::Bytes(b.to_vec()).into_value()))

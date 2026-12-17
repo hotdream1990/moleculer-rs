@@ -38,6 +38,7 @@ impl ServiceBroker {
                 .await?;
         }
         self.0.started.store(true, Ordering::Release);
+        self.0.stopping.store(false, Ordering::Release);
         self.emit_internal("$broker.started", Value::Null).await;
         if let Some(transit) = self.transit() {
             transit.services_changed();
@@ -81,6 +82,7 @@ impl ServiceBroker {
             self.send_info(None).await?;
             tokio::time::sleep(self.options().stop_delay).await;
         }
+        self.0.stopping.store(true, Ordering::Release);
         if let Some(tracker) = &self.0.tracker {
             let timeout = self.options().shutdown_timeout;
             if !tracker.drained(timeout).await {

@@ -110,8 +110,8 @@ impl ServiceBroker {
 /// CPU sampling when no heartbeat does it, and pings for the latency strategy.
 pub(super) fn spawn_timers(broker: &ServiceBroker, sample_cpu: bool) -> Vec<JoinHandle<()>> {
     let mut tasks = Vec::new();
-    if sample_cpu {
-        let period = broker.options().heartbeat_interval;
+    let period = broker.options().heartbeat_interval;
+    if sample_cpu && !period.is_zero() {
         tasks.push(every(
             broker,
             period,

@@ -57,6 +57,7 @@ pub use middleware::{
     Visibility,
 };
 pub use packets::PacketType;
+pub use pattern::matches as match_pattern;
 pub use serde_json::{self, Map, Value, json};
 pub use serializer::Serializer;
 pub use service::{Hook, Service, Version};

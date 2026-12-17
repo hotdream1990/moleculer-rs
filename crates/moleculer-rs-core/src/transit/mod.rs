@@ -21,10 +21,11 @@ use std::{
 };
 
 use serde::Serialize;
+use serde_json::json;
 use tokio::{sync::oneshot, task::JoinHandle};
 
 use crate::{
-    BoxFuture, Result, Serializer, ServiceBroker, Transporter,
+    BoxFuture, Error, Result, Serializer, ServiceBroker, Transporter,
     fxhash::FxHashMap,
     metrics::MetricRegistry,
     packets::{Header, PROTOCOL_VERSION, Packet, PacketType, ResponsePacket},
@@ -261,6 +262,20 @@ impl Transit {
 }
 
 impl ServiceBroker {
+    /// `$transit.error` for a packet that could not be handled, as Moleculer.
+    fn transit_error(&self, err: &Error) {
+        let error = json!({
+            "name": err.name,
+            "message": err.message,
+            "code": err.code,
+            "type": err.kind,
+            "data": err.data,
+        });
+        let payload =
+            json!({ "error": error, "module": "transit", "type": "failedProcessingPacket" });
+        self.spawn_internal("$transit.error", payload);
+    }
+
     /// Entry point of every received packet.
     fn receive(&self, kind: PacketType, data: &[u8]) {
         let Some(transit) = self.transit() else {
@@ -268,19 +283,35 @@ impl ServiceBroker {
         };
         let packet = match Packet::decode(kind, data, transit.serializer) {
             Ok(packet) => packet,
-            Err(err) => return tracing::warn!(?kind, %err, "invalid packet"),
+            Err(err) => {
+                tracing::warn!(?kind, %err, "invalid packet");
+                return self.transit_error(&err);
+            }
         };
         if let Some(registry) = transit.metrics.get() {
             registry.core().transit.received(kind, data.len());
         }
         let (ver, sender) = packet.header();
         if ver != PROTOCOL_VERSION && !self.options().disable_version_check {
-            return tracing::warn!(%sender, ver, "protocol version mismatch");
+            tracing::warn!(%sender, ver, "protocol version mismatch");
+            let data = json!({ "nodeID": sender, "actual": PROTOCOL_VERSION, "received": ver });
+            let mut err = Error::new(
+                "Protocol version mismatch.",
+                500,
+                "PROTOCOL_VERSION_MISMATCH",
+            );
+            err.name = "ProtocolVersionMismatchError".into();
+            err.data = Some(data);
+            return self.transit_error(&err);
         }
         if **sender == *self.node_id() {
             match &packet {
                 Packet::Info(p) if *p.instance_id != *transit.instance_id => {
-                    return tracing::error!(%sender, "another node uses this node ID");
+                    // Moleculer's `broker.fatal` ends the process; this stops the broker.
+                    tracing::error!(%sender, "nodeID conflict, use unique node IDs; stopping");
+                    let broker = self.clone();
+                    tokio::spawn(async move { broker.stop().await });
+                    return;
                 }
                 Packet::Event(_) | Packet::Request(_) | Packet::Response(_) => {}
                 _ => return,

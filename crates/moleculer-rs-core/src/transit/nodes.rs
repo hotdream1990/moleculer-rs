@@ -2,7 +2,7 @@
 
 use std::{
     sync::{Arc, atomic::Ordering},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -11,6 +11,7 @@ use tokio::task::JoinHandle;
 use super::{info::describe, lock, spawn_logged};
 use crate::{
     Result, ServiceBroker,
+    health::uptime_at,
     packets::{ClientInfo, HeartbeatPacket, PacketType},
 };
 
@@ -32,6 +33,8 @@ pub(crate) struct Node {
     pub port: Option<u16>,
     pub udp_address: Option<String>,
     pub cpu_seq: u64,
+    pub config: Value,
+    pub metadata: Value,
     /// INFO as received, for gossip forwarding.
     pub raw_info: Option<Value>,
 }
@@ -135,10 +138,16 @@ impl ServiceBroker {
             "instanceID": transit.map_or("", |t| &t.instance_id),
             "available": true,
             "local": true,
+            "lastHeartbeatTime": 0,
+            "config": {},
             "client": super::info::client(),
-            "hostname": gethostname::gethostname().to_string_lossy(),
+            "metadata": self.options().metadata,
             "ipList": super::info::local_ips(),
+            "port": transit.map(|t| t.port.load(Ordering::Relaxed)).filter(|p| *p != 0),
+            "hostname": gethostname::gethostname().to_string_lossy(),
+            "udpAddress": null,
             "cpu": transit.and_then(|t| lock(&t.load.cpu).0),
+            "cpuSeq": transit.map(|t| lock(&t.load.cpu).1),
             "seq": transit.map_or(1, |t| t.seq.load(Ordering::Relaxed)),
             "offlineSince": null,
         })];
@@ -172,23 +181,24 @@ impl ServiceBroker {
 impl Node {
     /// The node as `$node.list` and the `$node.*` events show it.
     pub fn to_value(&self, id: &str) -> Value {
-        let offline = self.offline_since.map(|since| {
-            let at = SystemTime::now() - since.elapsed();
-            at.duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64
-        });
+        // Both times are the process uptime in seconds, as in Moleculer.
         json!({
             "id": id,
             "instanceID": self.instance_id,
             "available": self.available,
             "local": false,
+            "lastHeartbeatTime": uptime_at(self.last_heartbeat),
+            "config": self.config,
             "client": self.client,
-            "hostname": self.hostname,
+            "metadata": self.metadata,
             "ipList": self.ip_list,
+            "port": self.port,
+            "hostname": self.hostname,
+            "udpAddress": self.udp_address,
             "cpu": self.cpu,
+            "cpuSeq": self.cpu_seq,
             "seq": self.seq,
-            "offlineSince": offline,
+            "offlineSince": self.offline_since.map(uptime_at),
         })
     }
 
@@ -206,20 +216,30 @@ impl Node {
             port: None,
             udp_address: None,
             cpu_seq: 0,
+            config: json!({}),
+            metadata: json!({}),
             raw_info: None,
         }
     }
 }
 
-/// Heartbeat sender and node expiry checks; ends when the broker is dropped.
+/// Heartbeat sender and node expiry checks; ends when the broker is dropped. A zero interval
+/// starts none of them, as in Moleculer.
 pub(super) fn spawn_timers(broker: &ServiceBroker) -> JoinHandle<()> {
+    let (period, timeout) = (
+        broker.options().heartbeat_interval,
+        broker.options().heartbeat_timeout,
+    );
+    if period.is_zero() {
+        return tokio::spawn(async {});
+    }
     let weak = Arc::downgrade(&broker.0);
     // ±500 ms as in Moleculer; less for sub-second intervals so beats stay near the interval.
-    let interval = broker.options().heartbeat_interval.as_millis() as i64;
+    let interval = period.as_millis() as i64;
     let half = (interval / 2).min(500);
     let beat_ms = interval + fastrand::i64(-half..=half);
     let mut beat = tokio::time::interval(Duration::from_millis(beat_ms.max(1) as u64));
-    let mut check = tokio::time::interval(broker.options().heartbeat_timeout);
+    let mut check = tokio::time::interval(timeout.max(Duration::from_millis(1)));
     let mut clean = tokio::time::interval(OFFLINE_CHECK);
     tokio::spawn(async move {
         loop {

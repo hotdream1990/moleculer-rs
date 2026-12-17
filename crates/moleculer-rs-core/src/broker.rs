@@ -8,6 +8,8 @@ use std::{
     time::Duration,
 };
 
+use serde_json::{Map, Value};
+
 use crate::{
     ActionDef, BrokerBuilder, Bulkhead, Cacher, CircuitBreaker, Middleware, RetryPolicy, Strategy,
     Tracer,
@@ -62,6 +64,11 @@ pub struct BrokerOptions {
     /// Most remote requests waiting for an answer; more fail with `QueueIsFullError`. `0`
     /// means no limit. Moleculer's `transit.maxQueueSize`.
     pub max_queue_size: usize,
+    /// Largest binary chunk of a stream packet; bigger ones are split. `0` never splits.
+    /// Moleculer's `transit.maxChunkSize`.
+    pub max_chunk_size: usize,
+    /// Published with the node (`metadata` in INFO and `$node.list`).
+    pub metadata: Map<String, Value>,
 }
 
 impl Default for BrokerOptions {
@@ -76,8 +83,8 @@ impl Default for BrokerOptions {
             disable_balancer: false,
             disable_version_check: false,
             strategy: Strategy::default(),
-            heartbeat_interval: Duration::from_secs(5),
-            heartbeat_timeout: Duration::from_secs(15),
+            heartbeat_interval: Duration::from_secs(10),
+            heartbeat_timeout: Duration::from_secs(30),
             retry_policy: None,
             circuit_breaker: None,
             bulkhead: None,
@@ -86,6 +93,8 @@ impl Default for BrokerOptions {
             shutdown_timeout: Duration::from_secs(5),
             stop_delay: Duration::from_millis(100),
             max_queue_size: 50_000,
+            max_chunk_size: 256 * 1024,
+            metadata: Map::new(),
         }
     }
 }
@@ -110,6 +119,9 @@ pub(crate) struct Inner {
     pub tracker: Option<Arc<Tracker>>,
     pub transit: Option<Transit>,
     pub started: AtomicBool,
+    /// Set once services are unpublished on `stop`: requests from other nodes are refused and
+    /// their events dropped, as Moleculer's `broker.stopping`.
+    pub stopping: AtomicBool,
 }
 
 /// Hosts services and routes calls and events. Cheap to clone.

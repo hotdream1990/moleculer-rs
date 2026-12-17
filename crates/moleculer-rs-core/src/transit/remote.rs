@@ -1,6 +1,10 @@
 // Ported from moleculerjs/moleculer src/transit.js (requests, responses, ping)
 
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -77,7 +81,8 @@ impl ServiceBroker {
             params: ctx.params,
             meta: meta.to_map(),
             headers,
-            timeout: ctx.timeout.map(|t| t.as_secs_f64() * 1000.0),
+            // Moleculer always sends a number, 0 for no timeout.
+            timeout: Some(ctx.timeout.map_or(0.0, |t| t.as_secs_f64() * 1000.0)),
             level: ctx.level,
             tracing: ctx.tracing,
             parent_id: ctx.parent_id,
@@ -164,32 +169,43 @@ impl ServiceBroker {
         let (id, sender) = (p.id.clone(), p.sender.clone());
         let meta = Meta::from_map(p.meta);
         meta.set_headers(streams::without_markers(p.headers));
-        let answer: BoxFuture<Result<Value>> =
-            match self.registry().local_action(&p.action, self.node_id()) {
-                Ok(ep) => (ep.handler)(Context {
-                    id: p.id.clone(),
-                    broker: self.clone(),
-                    node_id: sender.clone(),
-                    action: Some(ep.def.name.clone()),
-                    event: None,
-                    service: Some(ep.def.service.clone()),
-                    params: p.params,
-                    meta: meta.clone(),
-                    level: p.level.max(1),
-                    request_id: p.request_id.unwrap_or(p.id),
-                    parent_id: p.parent_id,
-                    caller: p.caller,
-                    tracing: p.tracing,
-                    span: None,
-                    timeout: p
-                        .timeout
-                        .filter(|ms| *ms > 0.0)
-                        .map(|ms| Duration::from_secs_f64(ms / 1000.0)),
-                    stream,
-                    deadline: None,
-                }),
-                Err(err) => Box::pin(async move { Err(err) }),
-            };
+        let local = match self.0.stopping.load(Ordering::Acquire) {
+            true => {
+                tracing::warn!(action = %p.action, node = %sender, "request dropped, broker is stopping");
+                Err(Error::service_not_available(
+                    &p.action,
+                    Some(self.node_id()),
+                ))
+            }
+            false => self.registry().local_action(&p.action, self.node_id()),
+        };
+        let answer: BoxFuture<Result<Value>> = match local {
+            Ok(ep) => (ep.handler)(Context {
+                id: p.id.clone(),
+                broker: self.clone(),
+                node_id: sender.clone(),
+                action: Some(ep.def.name.clone()),
+                event: None,
+                service: Some(ep.def.service.clone()),
+                params: p.params,
+                meta: meta.clone(),
+                level: p.level.max(1),
+                request_id: p.request_id.unwrap_or(p.id),
+                parent_id: p.parent_id,
+                caller: p.caller,
+                tracing: p.tracing,
+                span: None,
+                // The caller's timeout wins, and its 0 means none, as in Moleculer; only a
+                // request without one gets this node's action or broker timeout.
+                timeout: p
+                    .timeout
+                    .filter(|ms| ms.is_finite())
+                    .map(|ms| Duration::from_secs_f64(ms.max(0.0) / 1000.0)),
+                stream,
+                deadline: None,
+            }),
+            Err(err) => Box::pin(async move { Err(err) }),
+        };
         let broker = self.clone();
         tokio::spawn(async move {
             let result = answer.await;
