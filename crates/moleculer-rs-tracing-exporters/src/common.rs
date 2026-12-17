@@ -1,7 +1,10 @@
 // Shared by the exporters: span buffer with a background sender, JS-style tag flattening.
 
 use std::{
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -17,6 +20,8 @@ pub(crate) struct Batcher {
     interval: Duration,
     queue: Mutex<Vec<SpanData>>,
     timer: Mutex<Option<JoinHandle<()>>>,
+    /// Between `start` and `stop`: otherwise nothing would ever send what is queued.
+    running: AtomicBool,
 }
 
 impl Batcher {
@@ -25,11 +30,12 @@ impl Batcher {
             interval,
             queue: Mutex::default(),
             timer: Mutex::default(),
+            running: AtomicBool::new(false),
         }
     }
 
     pub fn push(&self, span: &SpanData) {
-        if !self.interval.is_zero() {
+        if self.running.load(Ordering::Acquire) {
             lock(&self.queue).push(span.clone());
         }
     }
@@ -40,6 +46,7 @@ impl Batcher {
             return;
         }
         let this = self.clone();
+        self.running.store(true, Ordering::Release);
         *timer = Some(tokio::spawn(async move {
             let mut ticker = tokio::time::interval(this.interval);
             ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -55,6 +62,8 @@ impl Batcher {
     }
 
     pub fn stop(&self) {
+        self.running.store(false, Ordering::Release);
+        lock(&self.queue).clear();
         if let Some(timer) = lock(&self.timer).take() {
             timer.abort();
         }

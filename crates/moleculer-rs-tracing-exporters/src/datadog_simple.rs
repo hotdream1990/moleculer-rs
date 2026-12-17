@@ -1,6 +1,6 @@
 // Ported from moleculerjs/moleculer src/tracing/exporters/datadog-simple.js
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use moleculer_rs_core::{Exporter, ServiceBroker, SpanData};
 use moleculer_rs_metrics_reporters::http::post_json_with_headers;
@@ -90,16 +90,15 @@ fn dd_span(span: &SpanData, defaults: &Map<String, Value>) -> Value {
 
 /// Spans grouped by trace ID, in order of first appearance.
 fn traces(spans: &[SpanData], defaults: &Map<String, Value>) -> Value {
-    let mut order: Vec<&str> = Vec::new();
+    let mut at: HashMap<&str, usize> = HashMap::new();
     let mut groups: Vec<Vec<Value>> = Vec::new();
     for span in spans {
-        let id: &str = &span.trace_id;
-        let at = order.iter().position(|t| *t == id).unwrap_or_else(|| {
-            order.push(id);
+        let next = groups.len();
+        let slot = *at.entry(&span.trace_id).or_insert(next);
+        if slot == next {
             groups.push(Vec::new());
-            order.len() - 1
-        });
-        groups[at].push(dd_span(span, defaults));
+        }
+        groups[slot].push(dd_span(span, defaults));
     }
     Value::from(groups)
 }
