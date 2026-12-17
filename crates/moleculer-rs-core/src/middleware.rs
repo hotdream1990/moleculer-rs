@@ -190,7 +190,7 @@ impl Middleware for Timeout {
 impl Timeout {
     fn wrap(&self, next: ActionHandler, action: &ActionDef) -> ActionHandler {
         let fallback = action.timeout.or(self.0);
-        let name = action.name.clone();
+        let (name, service) = (action.name.clone(), action.service.clone());
         Arc::new(move |mut ctx: Context| {
             let Some(timeout) = ctx.timeout.or(fallback).filter(|t| !t.is_zero()) else {
                 return next(ctx);
@@ -198,12 +198,22 @@ impl Timeout {
             ctx.timeout = Some(timeout);
             ctx.deadline.get_or_insert_with(|| Instant::now() + timeout);
             let (name, node_id) = (name.clone(), ctx.node_id.clone());
+            // Only with metrics on does the timeout path need the broker.
+            let counted = ctx
+                .broker
+                .metrics()
+                .is_some()
+                .then(|| (ctx.broker.clone(), service.clone()));
             let fut = next(ctx);
             Box::pin(async move {
                 tokio::time::timeout(timeout, fut)
                     .await
                     .unwrap_or_else(|_| {
                         tracing::warn!(action = %name, "request timed out");
+                        if let Some((broker, service)) = &counted {
+                            let labels = [("service", &**service), ("action", &*name)];
+                            broker.count_fault(|f| &f.timeout, &labels);
+                        }
                         Err(Error::request_timeout(&name, &node_id))
                     })
             })

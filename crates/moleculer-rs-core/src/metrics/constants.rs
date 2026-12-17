@@ -28,6 +28,26 @@ macro_rules! names {
 }
 
 names! {
+    /// Number of active opened circuit breakers.
+    CIRCUIT_BREAKER_OPENED_ACTIVE = "moleculer.circuit-breaker.opened.active";
+    /// Number of opened circuit breakers.
+    CIRCUIT_BREAKER_OPENED_TOTAL = "moleculer.circuit-breaker.opened.total";
+    /// Number of active half-opened circuit breakers.
+    CIRCUIT_BREAKER_HALF_OPENED_ACTIVE = "moleculer.circuit-breaker.half-opened.active";
+    /// Number of fallbacked requests.
+    REQUEST_FALLBACK_TOTAL = "moleculer.request.fallback.total";
+    /// Action runs in a bulkhead.
+    REQUEST_BULKHEAD_INFLIGHT = "moleculer.request.bulkhead.inflight";
+    /// Action calls waiting in a bulkhead.
+    REQUEST_BULKHEAD_QUEUE_SIZE = "moleculer.request.bulkhead.queue.size";
+    /// Event handler runs in a bulkhead.
+    EVENT_BULKHEAD_INFLIGHT = "moleculer.event.bulkhead.inflight";
+    /// Events waiting in a bulkhead.
+    EVENT_BULKHEAD_QUEUE_SIZE = "moleculer.event.bulkhead.queue.size";
+    /// Number of retries.
+    REQUEST_RETRY_ATTEMPTS_TOTAL = "moleculer.request.retry.attempts.total";
+    /// Number of timed out requests.
+    REQUEST_TIMEOUT_TOTAL = "moleculer.request.timeout.total";
     /// Number of emitted events.
     EVENT_EMIT_TOTAL = "moleculer.event.emit.total";
     /// Number of broadcast events.
@@ -143,4 +163,27 @@ names! {
     OS_CPU_SYSTEM = "os.cpu.system";
     /// Number of CPUs.
     OS_CPU_TOTAL = "os.cpu.total";
+}
+
+names! {
+    /// Number of cache gets.
+    CACHER_GET_TOTAL = "moleculer.cacher.get.total";
+    /// Time of cache gets in milliseconds.
+    CACHER_GET_TIME = "moleculer.cacher.get.time";
+    /// Number of cache gets that found a value.
+    CACHER_FOUND_TOTAL = "moleculer.cacher.found.total";
+    /// Number of cache sets.
+    CACHER_SET_TOTAL = "moleculer.cacher.set.total";
+    /// Time of cache sets in milliseconds.
+    CACHER_SET_TIME = "moleculer.cacher.set.time";
+    /// Number of cache deletes.
+    CACHER_DEL_TOTAL = "moleculer.cacher.del.total";
+    /// Time of cache deletes in milliseconds.
+    CACHER_DEL_TIME = "moleculer.cacher.del.time";
+    /// Number of cache cleans.
+    CACHER_CLEAN_TOTAL = "moleculer.cacher.clean.total";
+    /// Time of cache cleans in milliseconds.
+    CACHER_CLEAN_TIME = "moleculer.cacher.clean.time";
+    /// Number of expired entries found in the cache.
+    CACHER_EXPIRED_TOTAL = "moleculer.cacher.expired.total";
 }

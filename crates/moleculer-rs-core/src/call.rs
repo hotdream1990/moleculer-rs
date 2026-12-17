@@ -1,7 +1,12 @@
 // Ported from moleculerjs/moleculer src/service-broker.js (call) and
 // src/middlewares/{retry,circuit-breaker,fallback}.js
 
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use futures_util::{FutureExt, future::Either};
 
@@ -9,7 +14,10 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     CallOptions, CallRequest, CircuitBreaker, Context, Error, Meta, Result, ServiceBroker, Stream,
-    fault::Change, registry::ActionEndpoint, strategy::Hint,
+    fault::{Change, FaultMetrics},
+    metrics::Metric,
+    registry::ActionEndpoint,
+    strategy::Hint,
 };
 
 impl ServiceBroker {
@@ -106,9 +114,11 @@ impl ServiceBroker {
         };
         Either::Left(boxed(async move {
             let copy = ctx.clone();
+            let (service, name) = (ep.def.service.clone(), ep.def.name.clone());
             match self.invoke(ep, ctx, parent).await {
                 Err(err) => {
                     tracing::warn!(action, %err, "call failed, running action fallback");
+                    self.count_fault(|f| &f.fallback, &[("service", &service), ("action", &name)]);
                     Ok((fallback(copy, err).await?, None))
                 }
                 res => res,
@@ -152,8 +162,13 @@ impl ServiceBroker {
             };
             failed = Some((ep, copy));
             let retries = policy.map_or(0, |p| opts.retries.unwrap_or(p.retries));
+            let retry = policy.is_some_and(|p| (p.check)(&err));
+            if retry && let Some((ep, _)) = &failed {
+                let labels = [("service", &*ep.def.service), ("action", &*ep.def.name)];
+                self.count_fault(|f| &f.retry, &labels);
+            }
             match policy {
-                Some(policy) if attempt < retries && (policy.check)(&err) => {
+                Some(policy) if retry && attempt < retries => {
                     attempt += 1;
                     let delay = policy.backoff(attempt);
                     tracing::warn!(action, attempt, ?delay, "retrying call");
@@ -168,11 +183,14 @@ impl ServiceBroker {
         };
         if let Some(value) = opts.fallback {
             tracing::warn!(action, %err, "call failed, returning fallback response");
+            self.count_fault(|f| &f.fallback, &[("action", &ep.def.name)]);
             return Ok((value, None));
         }
         match (&ep.fallback, copy) {
             (Some(fallback), Some(ctx)) => {
                 tracing::warn!(action, %err, "call failed, running action fallback");
+                let labels = [("service", &*ep.def.service), ("action", &*ep.def.name)];
+                self.count_fault(|f| &f.fallback, &labels);
                 Ok((fallback(ctx, err).await?, None))
             }
             _ => Err(err),
@@ -185,8 +203,7 @@ impl ServiceBroker {
         node_id: Option<&str>,
         ctx: &Context,
     ) -> Result<Arc<ActionEndpoint>> {
-        let usable =
-            |ep: &ActionEndpoint| self.breaker(ep).is_none_or(|cb| ep.circuit.available(cb));
+        let usable = |ep: &ActionEndpoint| self.breaker(ep).is_none_or(|_| ep.circuit.available());
         self.registry()
             .action(action, node_id, &self.hint(ctx), usable)
             .inspect_err(|err| tracing::warn!("{}", err.message))
@@ -229,11 +246,26 @@ impl ServiceBroker {
         let res = match self.breaker(&ep).copied() {
             None => (ep.handler)(ctx).await,
             Some(cb) => {
-                self.circuit_changed(&ep, ep.circuit.enter());
+                self.circuit_changed(&ep, ep.circuit.enter(), cb.half_open_time);
                 let node = ctx.node_id.clone();
+                let timeout = ctx
+                    .timeout
+                    .or(ep.def.timeout)
+                    .or(self.0.options.request_timeout)
+                    .filter(|t| !t.is_zero());
+                let started = Instant::now();
                 let res = (ep.handler)(ctx).await;
                 let change = match &res {
                     Ok(_) => ep.circuit.record(&cb, false),
+                    // As in Moleculer, where Timeout wraps the breaker: a timeout that fired
+                    // here is neither a failure nor a success.
+                    Err(err)
+                        if err.kind == "REQUEST_TIMEOUT"
+                            && err.node_id.is_none()
+                            && timeout.is_some_and(|t| started.elapsed() >= t) =>
+                    {
+                        None
+                    }
                     // Errors relayed from a third node do not count against this endpoint.
                     Err(err)
                         if (cb.check)(err)
@@ -243,17 +275,67 @@ impl ServiceBroker {
                     }
                     Err(_) => None,
                 };
-                self.circuit_changed(&ep, change);
+                self.circuit_changed(&ep, change, cb.half_open_time);
                 res
             }
         };
         finish(res, &meta, parent)
     }
 
-    fn circuit_changed(&self, ep: &ActionEndpoint, change: Option<Change>) {
+    /// Adds one to a fault tolerance counter; free without metrics.
+    pub(crate) fn count_fault(
+        &self,
+        pick: fn(&FaultMetrics) -> &Arc<Metric>,
+        labels: &[(&str, &str)],
+    ) {
+        if let Some(registry) = self.metrics() {
+            pick(&registry.core().fault).increment(labels, 1.0);
+        }
+    }
+
+    /// Arms the half-open timer, sets the metrics and broadcasts the event of a circuit change.
+    fn circuit_changed(
+        &self,
+        ep: &Arc<ActionEndpoint>,
+        change: Option<Change>,
+        half_open_time: Duration,
+    ) {
         let Some(change) = change else {
             return;
         };
+        if let Some(timer) = change.timer {
+            let (broker, ep) = (self.clone(), ep.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(half_open_time).await;
+                let change = ep.circuit.half_open(timer);
+                broker.circuit_changed(&ep, change, half_open_time);
+            });
+        }
+        let Some(event) = change.event else {
+            return;
+        };
+        if let Some(registry) = self.metrics() {
+            let fault = &registry.core().fault;
+            let labels = [
+                ("affectedNodeID", &*ep.node_id),
+                ("service", &*ep.def.service),
+                ("action", &*ep.def.name),
+            ];
+            let (opened, half_opened) = match event {
+                "$circuit-breaker.opened" => (Some(1.0), None),
+                "$circuit-breaker.half-opened" => (Some(0.0), Some(1.0)),
+                _ => (Some(0.0), Some(0.0)),
+            };
+            if let Some(value) = opened {
+                fault.opened_active.set(&labels, value);
+            }
+            if let Some(value) = half_opened {
+                fault.half_opened_active.set(&labels, value);
+            }
+            if event == "$circuit-breaker.opened" {
+                fault.opened_total.increment(&labels, 1.0);
+            }
+        }
         let mut data = json!({
             "nodeID": ep.node_id,
             "service": ep.def.service,
@@ -264,10 +346,10 @@ impl ServiceBroker {
             data["count"] = count.into();
             data["rate"] = (f64::from(failures) / f64::from(count)).into();
         }
-        tracing::warn!(event = change.event, node = %ep.node_id, action = %ep.def.name, "circuit breaker");
+        tracing::warn!(event, node = %ep.node_id, action = %ep.def.name, "circuit breaker");
         let broker = self.clone();
         tokio::spawn(async move {
-            if let Err(err) = broker.broadcast(change.event, data).await {
+            if let Err(err) = broker.broadcast(event, data).await {
                 tracing::warn!(%err, "circuit breaker event not sent");
             }
         });

@@ -52,17 +52,18 @@ enum Mode {
 
 struct State {
     mode: Mode,
-    since: Instant,
+    /// Bumped when the half-open timer is armed or the circuit closes, so stale timers do nothing.
+    timer: u64,
     window: Instant,
     count: u32,
     failures: u32,
 }
 
 impl State {
-    fn closed(now: Instant) -> Self {
+    fn closed(now: Instant, timer: u64) -> Self {
         Self {
             mode: Mode::Closed,
-            since: now,
+            timer,
             window: now,
             count: 0,
             failures: 0,
@@ -70,11 +71,14 @@ impl State {
     }
 }
 
-/// A state change to broadcast.
+/// A state change to broadcast, and a half-open timer to arm.
 pub(crate) struct Change {
-    pub event: &'static str,
+    /// Event to broadcast; none when only the timer is armed.
+    pub event: Option<&'static str>,
     /// Failures and calls, when the circuit opened.
     pub stats: Option<(u32, u32)>,
+    /// Arm the half-open timer; hand this back to [`Circuit::half_open`] when it fires.
+    pub timer: Option<u64>,
 }
 
 /// Circuit of one action endpoint.
@@ -82,7 +86,7 @@ pub(crate) struct Circuit(Mutex<State>);
 
 impl Circuit {
     pub fn new() -> Self {
-        Self(Mutex::new(State::closed(Instant::now())))
+        Self(Mutex::new(State::closed(Instant::now(), 0)))
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -90,30 +94,38 @@ impl Circuit {
     }
 
     /// Whether balancing may pick the endpoint.
-    pub fn available(&self, cb: &CircuitBreaker) -> bool {
-        let mut s = self.lock();
-        match s.mode {
-            Mode::Closed | Mode::HalfOpen => true,
-            // Open waits for the half-open time; a stuck probe gets the same timeout.
-            _ if s.since.elapsed() >= cb.half_open_time => {
-                s.mode = Mode::HalfOpen;
-                true
-            }
-            _ => false,
-        }
+    pub fn available(&self) -> bool {
+        matches!(self.lock().mode, Mode::Closed | Mode::HalfOpen)
     }
 
-    /// Marks the first call after the half-open time as the probe.
+    /// Marks the first call after the half-open timer as the probe. A probe that never
+    /// answers is released by a new timer.
     pub fn enter(&self) -> Option<Change> {
         let mut s = self.lock();
         if s.mode != Mode::HalfOpen {
             return None;
         }
         s.mode = Mode::HalfOpenWait;
-        s.since = Instant::now();
+        s.timer += 1;
         Some(Change {
-            event: "$circuit-breaker.half-opened",
+            event: None,
             stats: None,
+            timer: Some(s.timer),
+        })
+    }
+
+    /// The half-open timer armed as `timer` fired.
+    pub fn half_open(&self, timer: u64) -> Option<Change> {
+        let mut s = self.lock();
+        if s.timer != timer || !matches!(s.mode, Mode::Open | Mode::HalfOpenWait) {
+            return None;
+        }
+        s.mode = Mode::HalfOpen;
+        s.timer += 1;
+        Some(Change {
+            event: Some("$circuit-breaker.half-opened"),
+            stats: None,
+            timer: None,
         })
     }
 
@@ -126,10 +138,11 @@ impl Circuit {
         }
         s.count += 1;
         if !failed && s.mode == Mode::HalfOpenWait {
-            *s = State::closed(now);
+            *s = State::closed(now, s.timer + 1);
             return Some(Change {
-                event: "$circuit-breaker.closed",
+                event: Some("$circuit-breaker.closed"),
                 stats: None,
+                timer: None,
             });
         }
         s.failures += u32::from(failed);
@@ -137,10 +150,12 @@ impl Circuit {
         if s.mode == Mode::Open || s.count < cb.min_request_count || rate < cb.threshold {
             return None;
         }
-        (s.mode, s.since) = (Mode::Open, now);
+        s.mode = Mode::Open;
+        s.timer += 1;
         Some(Change {
-            event: "$circuit-breaker.opened",
+            event: Some("$circuit-breaker.opened"),
             stats: Some((s.failures, s.count)),
+            timer: Some(s.timer),
         })
     }
 }

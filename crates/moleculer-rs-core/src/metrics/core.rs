@@ -43,6 +43,7 @@ pub(crate) struct CoreMetrics {
     broadcast: Arc<Metric>,
     broadcast_local: Arc<Metric>,
     pub transit: TransitMetrics,
+    pub fault: crate::fault::FaultMetrics,
 }
 
 pub(crate) struct TransitMetrics {
@@ -71,6 +72,7 @@ impl CoreMetrics {
                 "Number of local broadcast events",
             ),
             transit: TransitMetrics::new(r),
+            fault: crate::fault::FaultMetrics::new(r),
         }
     }
 
