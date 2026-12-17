@@ -19,14 +19,15 @@ Rust and Node.js services can share one cluster: they discover each other, call 
 
 ## Features
 
-- **Services**: actions, events (wildcards, groups), versions, settings, metadata, mixins, dependencies, lifecycle and action hooks (`before`, `after`, `error`), params validation with Moleculer's schemas.
+- **Services**: actions, events (wildcards, groups), versions, action visibility, settings, metadata, mixins, dependencies, lifecycle and action hooks (`before`, `after`, `error`), params validation with Moleculer's schemas.
 - **Transporters**: NATS, TCP (gossip, UDP discovery), Redis, MQTT, AMQP, Kafka and an in-process `Fake`; TLS; compression and encryption compatible with Moleculer's transmit middlewares.
-- **Serializers**: JSON and MessagePack.
-- **Balancing**: round-robin, random, CPU usage, latency and shard strategies.
+- **Serializers**: JSON, MessagePack (also Moleculer's Notepack) and CBOR.
+- **Balancing**: round-robin, random, CPU usage, latency and shard strategies, or the transporter's own queues (`disable_balancer`, NATS and AMQP).
+- **Namespaces**: several projects can share one transporter without seeing each other.
 - **Fault tolerance**: timeouts, retries, circuit breaker, bulkhead, fallbacks, graceful stop.
 - **Caching**: memory, LRU and Redis cachers with Moleculer's cache keys and locks.
 - **Streams**, `mcall`, `ping`, internal events and the `$node` service (`list`, `services`, `actions`, `events`, `health`, `options`).
-- **Observability**: metrics with a Prometheus reporter, tracing with an OpenTelemetry bridge.
+- **Observability**: metrics with a Prometheus reporter, tracing with an OpenTelemetry bridge whose trace and span IDs match the Moleculer Jaeger exporter, so mixed traces join. Logs go through `tracing`: set levels per module with `RUST_LOG`, as Moleculer's `logLevel` per module.
 
 ```rust,no_run
 use moleculer_rs::prelude::*;
