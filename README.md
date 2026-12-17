@@ -10,6 +10,10 @@ Rust and Node.js services can share one cluster: they discover each other, call 
 
 > **Status:** early development. The API will change before 1.0. Not ready for production.
 
+## Relationship to Moleculer
+
+moleculer-rs is an independent Rust implementation of the Moleculer microservices framework. It speaks Moleculer's protocol (v5) and follows Moleculer's behaviour for balancing, fault tolerance, caching and discovery. The API is written for Rust (traits, macros, typed params), not translated line by line. Parts of the code are derived from Moleculer (MIT). It is a community project and is not affiliated with MoleculerJS.
+
 ## Goals
 
 - **Compatible** with Moleculer 0.15 nodes (protocol v5), so services can move to Rust one at a time.
@@ -87,4 +91,4 @@ See [CONTRIBUTING.md](https://github.com/hotdream1990/moleculer-rs/blob/main/CON
 
 [MIT](https://github.com/hotdream1990/moleculer-rs/blob/main/LICENSE). Portions are derived from [Moleculer](https://github.com/moleculerjs/moleculer) (MIT).
 
-moleculer-rs is a community project and is not affiliated with MoleculerJS. Thanks to [avencera/moleculer-rs](https://github.com/avencera/moleculer-rs) for the earlier Rust implementation.
+Thanks to the Moleculer project and its contributors.
