@@ -15,7 +15,7 @@ use std::{
     future::Future,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicU16, AtomicU64},
+        atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -63,6 +63,9 @@ pub(crate) struct Transit {
     /// Set on connect when metrics are enabled.
     metrics: OnceLock<MetricRegistry>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
+    /// The transporter is connected; while it is not, requests, events and pings fail with
+    /// BrokerDisconnectedError and other packets are dropped, as Moleculer's `prepublish`.
+    connected: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -99,6 +102,7 @@ impl Transit {
             load: load::Load::default(),
             metrics: OnceLock::new(),
             tasks: Mutex::default(),
+            connected: AtomicBool::new(false),
         }
     }
 
@@ -149,6 +153,14 @@ impl Transit {
         kind: PacketType,
         packet: &T,
     ) -> Result<BoxFuture<Result<()>>> {
+        if !self.connected.load(Ordering::Acquire) {
+            return match kind {
+                PacketType::Request | PacketType::Event | PacketType::Ping => {
+                    Err(Error::broker_disconnected())
+                }
+                _ => Ok(Box::pin(async { Ok(()) })),
+            };
+        }
         let data = self.serializer.encode(packet)?;
         if let Some(registry) = self.metrics.get() {
             self.count_sent(registry, kind, data.len());
@@ -231,6 +243,7 @@ impl Transit {
         });
         self.tx.attach(Cluster::new(broker));
         self.tx.connect(subscriptions, incoming).await?;
+        self.connected.store(true, Ordering::Release);
         self.set_gauges(1.0, 0.0);
         let discovery = self.tx.discovery();
         lock(&self.tasks).extend(load::spawn_timers(broker, discovery));
@@ -252,6 +265,7 @@ impl Transit {
         self.publish(PacketType::Disconnect, None, &self.header(broker))
             .await?;
         self.tx.disconnect().await?;
+        self.connected.store(false, Ordering::Release);
         self.set_gauges(0.0, 0.0);
         let event = serde_json::json!({ "graceFul": true });
         broker

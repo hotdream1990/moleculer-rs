@@ -172,6 +172,19 @@ impl Error {
         Self::of("QueueIsFullError", message, 429, "QUEUE_FULL", Some(data)).retryable()
     }
 
+    /// The transporter lost its connection (`BrokerDisconnectedError`, 502, retryable).
+    pub fn broker_disconnected() -> Self {
+        let message = "The broker's transporter has disconnected. Please try again when a connection is reestablished.";
+        Self::of(
+            "BrokerDisconnectedError",
+            message.into(),
+            502,
+            "BAD_GATEWAY",
+            None,
+        )
+        .retryable()
+    }
+
     /// The parent context ran out of time before this call started.
     pub fn request_skipped(action: &str, node_id: &str) -> Self {
         let message =

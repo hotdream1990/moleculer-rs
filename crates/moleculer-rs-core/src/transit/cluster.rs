@@ -11,7 +11,7 @@ use super::{lock, nodes::Node};
 use crate::{
     Result, ServiceBroker,
     broker::Inner,
-    packets::{InfoPacket, PROTOCOL_VERSION},
+    packets::{InfoPacket, PROTOCOL_VERSION, PacketType},
 };
 
 /// A node of the cluster, as the transporter sees it.
@@ -58,6 +58,45 @@ impl Cluster {
         let broker = self.broker()?;
         let mut nodes = lock(&broker.transit()?.nodes);
         nodes.get_mut(id).map(f)
+    }
+
+    /// The transporter lost its connection: requests, events and pings fail with
+    /// BrokerDisconnectedError until [`reconnected`](Self::reconnected).
+    pub fn connection_lost(&self) {
+        let Some(broker) = self.broker() else { return };
+        if let Some(transit) = broker.transit() {
+            transit.connected.store(false, Ordering::Release);
+            transit.set_gauges(0.0, 0.0);
+            tracing::warn!("transporter disconnected");
+        }
+    }
+
+    /// The transporter is connected again, as Moleculer's `afterConnect(true)`: this node's INFO
+    /// goes out, all nodes are asked for theirs, then `$transporter.connected` is emitted with
+    /// `wasReconnect: true`.
+    pub fn reconnected(&self) {
+        let Some(broker) = self.broker() else { return };
+        tokio::spawn(async move {
+            let Some(transit) = broker.transit() else {
+                return;
+            };
+            transit.connected.store(true, Ordering::Release);
+            transit.set_gauges(1.0, 0.0);
+            tracing::info!("transporter reconnected");
+            if !transit.tx.discovery() {
+                if let Err(err) = broker.send_info(None).await {
+                    tracing::warn!(%err, "unable to send INFO after reconnecting");
+                }
+                let discover = transit.header(&broker);
+                if let Err(err) = transit.publish(PacketType::Discover, None, &discover).await {
+                    tracing::warn!(%err, "unable to send DISCOVER after reconnecting");
+                }
+                tokio::time::sleep(super::DISCOVER_WAIT).await;
+            }
+            transit.set_gauges(1.0, 1.0);
+            let event = serde_json::json!({ "wasReconnect": true });
+            broker.emit_internal("$transporter.connected", event).await;
+        });
     }
 
     /// Local node ID.
