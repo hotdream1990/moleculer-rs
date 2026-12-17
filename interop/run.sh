@@ -6,7 +6,8 @@
 # MQTT_URL (mqtt://host:1883), AMQP_URL (amqp://host:5672), AMQP10_URL (amqp10://host:5672, an
 # AMQP 1.0 broker such as ActiveMQ), KAFKA_URL (kafka://host:9092) and
 # ETCD_URL (etcd3://host:2379, for the etcd discoverer) are set,
-# and TLS passes when TLS_CA and REDIS_TLS_URL / MQTT_TLS_URL / AMQP_TLS_URL / KAFKA_TLS_URL are set.
+# and TLS passes when TLS_CA and REDIS_TLS_URL / MQTT_TLS_URL / AMQP_TLS_URL / AMQP10_TLS_URL /
+# KAFKA_TLS_URL are set.
 set -uo pipefail
 cd "$(dirname "$0")"
 
@@ -14,7 +15,7 @@ cd "$(dirname "$0")"
 # TLS_CA turns TLS on in the nodes, so it is given to the TLS passes only.
 tls_ca="${TLS_CA:-}"
 unset TLS_CA
-features=(--example interop --features msgpack,cbor,etcd,tcp,redis-tls,mqtt-tls,amqp-tls,amqp10,kafka-tls,compression,encryption)
+features=(--example interop --features msgpack,cbor,etcd,tcp,redis-tls,mqtt-tls,amqp-tls,amqp10-tls,kafka-tls,compression,encryption)
 cargo build -q "${features[@]}" || exit 1
 
 servers=()
@@ -86,6 +87,8 @@ if [ -n "$tls_ca" ]; then
 	optional Redis REDIS_TLS_URL "${REDIS_TLS_URL:-}"
 	optional MQTT MQTT_TLS_URL "${MQTT_TLS_URL:-}"
 	optional AMQP AMQP_TLS_URL "${AMQP_TLS_URL:-}"
+	# Moleculer's amqp10 transporter has no TLS URL: the JS node joins the same broker in plain.
+	[ -z "${AMQP10_TLS_URL:-}" ] || JS_URL="${AMQP10_URL:-}" run JSON AMQP10 "$AMQP10_TLS_URL"
 	optional Kafka KAFKA_TLS_URL "${KAFKA_TLS_URL:-}"
 	unset TLS_CA NODE_EXTRA_CA_CERTS
 fi

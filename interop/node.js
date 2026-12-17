@@ -4,7 +4,8 @@ const { ServiceBroker, Errors, Middlewares } = require("moleculer");
 const Validator = require("fastest-validator");
 const { PassThrough, Readable } = require("stream");
 
-const url = process.argv[2] || "nats://127.0.0.1:4222";
+// JS_URL: the JS node's own URL when it differs from the Rust node's (AMQP 1.0 over TLS).
+const url = process.env.JS_URL || process.argv[2] || "nats://127.0.0.1:4222";
 const tcp = process.env.TRANSPORTER === "TCP";
 const udp = process.env.TRANSPORTER === "TCP-UDP";
 // With TLS_CA (also given to Node.js as NODE_EXTRA_CA_CERTS) Kafka needs TLS turned on per client.

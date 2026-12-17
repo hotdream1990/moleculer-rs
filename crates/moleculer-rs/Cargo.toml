@@ -21,6 +21,7 @@ amqp = ["dep:moleculer-rs-transporter-amqp"]
 web = ["dep:moleculer-rs-web"]
 # AMQP 1.0 (ActiveMQ, Artemis), Moleculer's `amqp10` transporter.
 amqp10 = ["dep:moleculer-rs-transporter-amqp10"]
+amqp10-tls = ["amqp10", "moleculer-rs-transporter-amqp10/tls"]
 kafka = ["dep:moleculer-rs-transporter-kafka"]
 redis = ["dep:moleculer-rs-transporter-redis"]
 redis-tls = ["redis", "moleculer-rs-transporter-redis/tls"]
@@ -97,7 +98,7 @@ required-features = ["nats", "web"]
 
 [[example]]
 name = "interop"
-required-features = ["nats", "redis-tls", "tcp", "mqtt-tls", "amqp-tls", "amqp10", "kafka-tls", "macros", "msgpack", "cbor", "compression", "encryption", "etcd"]
+required-features = ["nats", "redis-tls", "tcp", "mqtt-tls", "amqp-tls", "amqp10-tls", "kafka-tls", "macros", "msgpack", "cbor", "compression", "encryption", "etcd"]
 
 [package.metadata.docs.rs]
 all-features = true

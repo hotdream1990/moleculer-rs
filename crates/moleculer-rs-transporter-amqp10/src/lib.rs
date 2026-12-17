@@ -5,13 +5,14 @@
 // Ported from moleculerjs/moleculer src/transporters/amqp10.js
 
 mod link;
+mod open;
 
 use std::{
     sync::{Arc, Mutex as StdMutex},
     time::Duration,
 };
 
-use fe2o3_amqp::{Connection, Session};
+use fe2o3_amqp::Session;
 use link::{Consumer, Links, amqp_error};
 use moleculer_rs_core::{
     BalancedSubscription, BoxFuture, Error, Incoming, PacketType, Result, Subscription, Transporter,
@@ -22,13 +23,15 @@ use tokio::sync::Mutex;
 ///
 /// Targeted packets go to a queue named like the topic, broadcasts to the address
 /// `topic://<topic>`, one receiver per node. Requests are settled after they were handled.
-/// There is no TLS yet.
+/// With the `tls` feature `amqps://` and `amqp10s://` URLs connect over TLS.
 pub struct Amqp10 {
     url: String,
     prefetch: u32,
     topic_prefix: String,
     event_ttl: Option<u32>,
     heartbeat_ttl: Option<u32>,
+    #[cfg(feature = "tls")]
+    ca_file: Option<std::path::PathBuf>,
     state: Arc<StdMutex<Option<State>>>,
 }
 
@@ -43,7 +46,7 @@ struct State {
 
 impl Amqp10 {
     /// Creates a transporter for `url`, e.g. `amqp10://guest:guest@localhost:5672`
-    /// (`amqp://` works too).
+    /// (`amqp://` works too). With the `tls` feature use `amqps://` or `amqp10s://`.
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: url.into(),
@@ -51,6 +54,8 @@ impl Amqp10 {
             topic_prefix: "topic://".into(),
             event_ttl: None,
             heartbeat_ttl: None,
+            #[cfg(feature = "tls")]
+            ca_file: None,
             state: Arc::default(),
         }
     }
@@ -83,6 +88,14 @@ impl Amqp10 {
         self
     }
 
+    /// Trusts the PEM certificates in `path` instead of the native roots (TLS URLs only).
+    #[cfg(feature = "tls")]
+    #[must_use]
+    pub fn tls_ca_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.ca_file = Some(path.into());
+        self
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, Option<State>> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -97,14 +110,6 @@ fn targeted(topic: &str) -> bool {
     topic.splitn(3, '.').count() == 3
 }
 
-/// `amqp10://` is the Moleculer name of the plain `amqp://` scheme.
-fn plain_url(url: &str) -> String {
-    match url.strip_prefix("amqp10://") {
-        Some(rest) => format!("amqp://{rest}"),
-        None => url.to_owned(),
-    }
-}
-
 impl Transporter for Amqp10 {
     fn balances(&self) -> bool {
         true
@@ -116,11 +121,9 @@ impl Transporter for Amqp10 {
         incoming: Incoming,
     ) -> BoxFuture<Result<()>> {
         let slot = self.state.clone();
-        let (url, prefix, prefetch) = (
-            plain_url(&self.url),
-            self.topic_prefix.clone(),
-            self.prefetch,
-        );
+        let (url, prefix, prefetch) = (self.url.clone(), self.topic_prefix.clone(), self.prefetch);
+        #[cfg(feature = "tls")]
+        let ca_file = self.ca_file.clone();
         Box::pin(async move {
             // The node id is the tail of the REQ topic.
             let node = subscriptions
@@ -129,11 +132,13 @@ impl Transporter for Amqp10 {
                 .and_then(|s| s.topic.splitn(3, '.').nth(2))
                 .unwrap_or_default()
                 .to_owned();
-            let mut connection = Connection::builder()
-                .container_id(format!("moleculer-{node}"))
-                .open(url.as_str())
-                .await
-                .map_err(amqp_error)?;
+            let mut connection = open::open(
+                &url,
+                format!("moleculer-{node}"),
+                #[cfg(feature = "tls")]
+                ca_file.as_deref(),
+            )
+            .await?;
             let session = Session::begin(&mut connection).await.map_err(amqp_error)?;
             let links = Arc::new(Links::new(Arc::new(Mutex::new(session)), node.clone()));
             let mut consumers = Vec::with_capacity(subscriptions.len());

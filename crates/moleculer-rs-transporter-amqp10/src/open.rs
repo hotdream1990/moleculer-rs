@@ -1,0 +1,113 @@
+//! Opens the AMQP connection: plain, or over TLS with the `tls` feature.
+
+use fe2o3_amqp::{Connection, connection::ConnectionHandle};
+use moleculer_rs_core::Result;
+
+use crate::link::amqp_error;
+
+/// `amqp10://` is the Moleculer name of `amqp://`, `amqp10s://` of `amqps://`.
+fn normalize(url: &str) -> String {
+    for (name, scheme) in [("amqp10s://", "amqps://"), ("amqp10://", "amqp://")] {
+        if let Some(rest) = url.strip_prefix(name) {
+            return format!("{scheme}{rest}");
+        }
+    }
+    url.to_owned()
+}
+
+pub async fn open(
+    url: &str,
+    container: String,
+    #[cfg(feature = "tls")] ca_file: Option<&std::path::Path>,
+) -> Result<ConnectionHandle<()>> {
+    let url = normalize(url);
+    if url.starts_with("amqps://") {
+        #[cfg(feature = "tls")]
+        return tls::open(&url, container, ca_file).await;
+        #[cfg(not(feature = "tls"))]
+        return Err(moleculer_rs_core::Error::server(
+            "AMQP 1.0: TLS URLs need the `tls` feature of moleculer-rs-transporter-amqp10",
+        ));
+    }
+    Connection::builder()
+        .container_id(container)
+        .open(url.as_str())
+        .await
+        .map_err(amqp_error)
+}
+
+// The ring provider lacks post-quantum groups, which is fine here.
+#[cfg(feature = "tls")]
+#[allow(deprecated)]
+mod tls {
+    use std::{path::Path, sync::Arc};
+
+    use fe2o3_amqp::{Connection, connection::ConnectionHandle, sasl_profile::SaslProfile};
+    use moleculer_rs_core::{Error, Result};
+    use tokio::net::TcpStream;
+    use tokio_rustls::{
+        TlsConnector,
+        rustls::{
+            ClientConfig, RootCertStore,
+            crypto::ring::default_provider as ring_provider,
+            pki_types::{CertificateDer, ServerName, pem::PemObject},
+        },
+    };
+    use url::Url;
+
+    use crate::link::amqp_error;
+
+    const SECURE_PORT: u16 = 5671;
+
+    fn tls_error(msg: impl std::fmt::Display) -> Error {
+        Error::server(format!("AMQP 1.0 TLS: {msg}"))
+    }
+
+    /// Client config trusting the PEM file `ca_file`, or the native roots when `None`.
+    fn client_config(ca_file: Option<&Path>) -> Result<ClientConfig> {
+        let mut roots = RootCertStore::empty();
+        match ca_file {
+            Some(path) => {
+                let pem = std::fs::read(path)
+                    .map_err(|e| tls_error(format!("read {}: {e}", path.display())))?;
+                for cert in CertificateDer::pem_slice_iter(&pem) {
+                    roots.add(cert.map_err(tls_error)?).map_err(tls_error)?;
+                }
+            }
+            None => {
+                roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+            }
+        }
+        Ok(
+            ClientConfig::builder_with_provider(Arc::new(ring_provider()))
+                .with_safe_default_protocol_versions()
+                .map_err(tls_error)?
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        )
+    }
+
+    pub async fn open(
+        url: &str,
+        container: String,
+        ca_file: Option<&Path>,
+    ) -> Result<ConnectionHandle<()>> {
+        let url = Url::parse(url).map_err(tls_error)?;
+        let host = url.host_str().ok_or_else(|| tls_error("URL has no host"))?;
+        let connector = TlsConnector::from(Arc::new(client_config(ca_file)?));
+        let tcp = TcpStream::connect((host, url.port().unwrap_or(SECURE_PORT)))
+            .await
+            .map_err(tls_error)?;
+        let name = ServerName::try_from(host.to_owned()).map_err(tls_error)?;
+        let stream = connector.connect(name, tcp).await.map_err(tls_error)?;
+        // The TLS handshake is done, so AMQP starts as on a plain stream.
+        let mut builder = Connection::builder()
+            .container_id(container)
+            .scheme("amqp")
+            .hostname(host);
+        if let Ok(profile) = SaslProfile::try_from(&url) {
+            builder = builder.sasl_profile(profile);
+        }
+        builder.open_with_stream(stream).await.map_err(amqp_error)
+    }
+}

@@ -307,7 +307,10 @@ async fn main() -> Result<()> {
             Some(ca) => builder.transporter(Amqp::new(url).tls_ca_file(ca)),
             None => builder.transporter(Amqp::new(url)),
         },
-        Ok("AMQP10") => builder.transporter(Amqp10::new(url)),
+        Ok("AMQP10") => match tls_ca() {
+            Some(ca) => builder.transporter(Amqp10::new(url).tls_ca_file(ca)),
+            None => builder.transporter(Amqp10::new(url)),
+        },
         Ok("Kafka") => match tls_ca() {
             Some(ca) => builder.transporter(Kafka::new(url).tls_ca_file(ca)),
             None => builder.transporter(Kafka::new(url)),
