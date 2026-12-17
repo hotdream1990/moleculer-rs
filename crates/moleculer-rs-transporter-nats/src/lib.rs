@@ -6,12 +6,15 @@
 
 use std::{
     fmt,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use futures_util::StreamExt;
 use moleculer_rs_core::{
-    BalancedSubscription, BoxFuture, Error, Incoming, Result, Subscription, Transporter,
+    BalancedSubscription, BoxFuture, Cluster, Error, Incoming, Result, Subscription, Transporter,
 };
 use tokio::task::JoinHandle;
 
@@ -19,6 +22,9 @@ use tokio::task::JoinHandle;
 pub struct Nats {
     url: String,
     state: Arc<Mutex<Option<State>>>,
+    cluster: Arc<Mutex<Option<Cluster>>>,
+    /// Set on our own `disconnect`, so the client closing is not a lost connection.
+    closing: Arc<AtomicBool>,
 }
 
 struct State {
@@ -36,6 +42,8 @@ impl Nats {
         Self {
             url: url.into(),
             state: Arc::default(),
+            cluster: Arc::default(),
+            closing: Arc::default(),
         }
     }
 
@@ -45,16 +53,42 @@ impl Nats {
 }
 
 impl Transporter for Nats {
+    fn attach(&self, cluster: Cluster) {
+        *self.cluster.lock().unwrap_or_else(|e| e.into_inner()) = Some(cluster);
+    }
+
     fn connect(
         &self,
         subscriptions: Vec<Subscription>,
         incoming: Incoming,
     ) -> BoxFuture<Result<()>> {
         let (url, slot) = (self.url.clone(), self.state.clone());
+        let (cluster, closing) = (self.cluster.clone(), self.closing.clone());
+        self.closing.store(false, Ordering::Release);
         Box::pin(async move {
-            let client = async_nats::connect(url.as_str())
-                .await
-                .map_err(nats_error)?;
+            // The client reconnects and resubscribes by itself; only report it to the broker.
+            let down = Arc::new(AtomicBool::new(false));
+            let options = async_nats::ConnectOptions::new().event_callback(move |event| {
+                let (cluster, closing, down) = (cluster.clone(), closing.clone(), down.clone());
+                async move {
+                    if closing.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let cluster = cluster.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let Some(cluster) = cluster else { return };
+                    match event {
+                        async_nats::Event::Disconnected => {
+                            down.store(true, Ordering::Release);
+                            cluster.connection_lost();
+                        }
+                        async_nats::Event::Connected if down.swap(false, Ordering::AcqRel) => {
+                            cluster.reconnected();
+                        }
+                        _ => {}
+                    }
+                }
+            });
+            let client = options.connect(url.as_str()).await.map_err(nats_error)?;
             let mut readers = Vec::with_capacity(subscriptions.len());
             for Subscription { topic, kind } in subscriptions {
                 let subscriber = client.subscribe(topic).await.map_err(nats_error)?;
@@ -124,6 +158,7 @@ impl Transporter for Nats {
     }
 
     fn disconnect(&self) -> BoxFuture<Result<()>> {
+        self.closing.store(true, Ordering::Release);
         let state = self.state().take();
         Box::pin(async move {
             let Some(state) = state else { return Ok(()) };

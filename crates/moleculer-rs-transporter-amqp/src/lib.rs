@@ -9,6 +9,7 @@ mod queues;
 use std::{
     fmt,
     sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 
 use futures_util::StreamExt;
@@ -18,12 +19,17 @@ use lapin::{
     types::FieldTable,
 };
 use moleculer_rs_core::{
-    BalancedSubscription, BoxFuture, Error, Incoming, PacketType, Result, Subscription, Transporter,
+    BalancedSubscription, BoxFuture, Cluster, Error, Incoming, PacketType, Result, Subscription,
+    Transporter,
 };
 use queues::{bind_exchange, declare_balanced_queue, declare_queue, targeted};
+use tokio::task::JoinHandle;
 
 /// Messages a node handles at once (JS `prefetch`).
 const PREFETCH: u16 = 1;
+/// How often the connection is checked, and the wait between reconnect attempts.
+const WATCH_INTERVAL: Duration = Duration::from_secs(1);
+const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 
 /// AMQP transporter, wire-compatible with the Moleculer JS `AmqpTransporter`.
 ///
@@ -34,6 +40,8 @@ pub struct Amqp {
     #[cfg(feature = "tls")]
     ca_file: Option<std::path::PathBuf>,
     state: Arc<Mutex<Option<State>>>,
+    cluster: Arc<Mutex<Option<Cluster>>>,
+    watcher: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
 struct State {
@@ -44,6 +52,17 @@ struct State {
     bindings: Vec<(String, String)>,
     /// Consumer tags of the `disable_balancer` queues.
     balanced: Vec<String>,
+    /// What to consume again after a reconnect.
+    subscriptions: Vec<Subscription>,
+    balanced_subs: Vec<BalancedSubscription>,
+}
+
+/// Where to connect.
+#[derive(Clone)]
+struct Target {
+    url: String,
+    #[cfg(feature = "tls")]
+    ca_file: Option<std::path::PathBuf>,
 }
 
 impl Amqp {
@@ -55,6 +74,8 @@ impl Amqp {
             #[cfg(feature = "tls")]
             ca_file: None,
             state: Arc::default(),
+            cluster: Arc::default(),
+            watcher: Arc::default(),
         }
     }
 
@@ -66,18 +87,24 @@ impl Amqp {
         self
     }
 
+    fn target(&self) -> Target {
+        Target {
+            url: self.url.clone(),
+            #[cfg(feature = "tls")]
+            ca_file: self.ca_file.clone(),
+        }
+    }
+
     fn state(&self) -> MutexGuard<'_, Option<State>> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
-async fn open(
-    url: String,
-    #[cfg(feature = "tls")] ca_file: Option<std::path::PathBuf>,
-) -> Result<Connection> {
+async fn open(target: &Target) -> Result<Connection> {
+    let url = target.url.as_str();
     let props = ConnectionProperties::default();
     #[cfg(feature = "tls")]
-    if let Some(path) = ca_file {
+    if let Some(path) = &target.ca_file {
         let pem = std::fs::read_to_string(&path)
             .map_err(|e| Error::server(format!("AMQP: read {}: {e}", path.display())))?;
         let config = lapin::tcp::OwnedTLSConfig {
@@ -85,63 +112,33 @@ async fn open(
             ..Default::default()
         };
         let runtime = lapin::runtime::default_runtime().map_err(amqp_error)?;
-        return Connection::connect_with_config(&url, props, config, runtime)
+        return Connection::connect_with_config(url, props, config, runtime)
             .await
             .map_err(amqp_error);
     }
-    Connection::connect(&url, props).await.map_err(amqp_error)
+    Connection::connect(url, props).await.map_err(amqp_error)
 }
 
 impl Transporter for Amqp {
+    fn attach(&self, cluster: Cluster) {
+        *self.cluster.lock().unwrap_or_else(|e| e.into_inner()) = Some(cluster);
+    }
+
     fn connect(
         &self,
         subscriptions: Vec<Subscription>,
         incoming: Incoming,
     ) -> BoxFuture<Result<()>> {
         let slot = self.state.clone();
-        let url = self.url.clone();
-        #[cfg(feature = "tls")]
-        let ca_file = self.ca_file.clone();
+        let cluster = self.cluster.clone();
+        let watcher = self.watcher.clone();
+        let target = self.target();
         Box::pin(async move {
-            let connection = open(
-                url,
-                #[cfg(feature = "tls")]
-                ca_file,
-            )
-            .await?;
-            let channel = connection.create_channel().await.map_err(amqp_error)?;
-            channel
-                .basic_qos(PREFETCH, BasicQosOptions::default())
-                .await
-                .map_err(amqp_error)?;
-            // Own broadcast queues carry the node id: the tail of the REQ topic.
-            let node = subscriptions
-                .iter()
-                .find(|s| s.kind == PacketType::Request)
-                .and_then(|s| s.topic.splitn(3, '.').nth(2))
-                .unwrap_or_default()
-                .to_owned();
-            let mut bindings = Vec::new();
-            for Subscription { topic, kind } in subscriptions {
-                let queue = if targeted(&topic) {
-                    topic
-                } else {
-                    let queue = format!("{topic}.{node}");
-                    bind_exchange(&channel, &topic, &queue, kind).await?;
-                    bindings.push((queue.clone(), topic));
-                    queue
-                };
-                declare_queue(&channel, &queue, kind).await?;
-                let ack = kind == PacketType::Request;
-                consume(&channel, &queue, kind, ack, incoming.clone()).await?;
-            }
-            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(State {
-                connection,
-                channel,
-                incoming,
-                bindings,
-                balanced: Vec::new(),
-            });
+            let state = establish(&target, subscriptions, Vec::new(), incoming).await?;
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
+            // lapin never reconnects: watch the connection and rebuild it, as JS does.
+            let task = tokio::spawn(watch(target, slot, cluster));
+            *watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
             Ok(())
         })
     }
@@ -171,12 +168,13 @@ impl Transporter for Amqp {
                     .await;
             }
             let mut tags = Vec::with_capacity(subscriptions.len());
-            for BalancedSubscription { topic, kind, .. } in subscriptions {
+            for BalancedSubscription { topic, kind, .. } in subscriptions.clone() {
                 declare_balanced_queue(&channel, &topic, kind).await?;
                 tags.push(consume(&channel, &topic, kind, true, incoming.clone()).await?);
             }
             if let Some(state) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                 state.balanced = tags;
+                state.balanced_subs = subscriptions;
             }
             Ok(())
         })
@@ -207,6 +205,14 @@ impl Transporter for Amqp {
     }
 
     fn disconnect(&self) -> BoxFuture<Result<()>> {
+        if let Some(task) = self
+            .watcher
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            task.abort();
+        }
         let state = self.state().take();
         Box::pin(async move {
             if let Some(state) = state {
@@ -256,6 +262,100 @@ async fn consume(
         }
     });
     Ok(tag)
+}
+
+/// Opens the connection and consumes every queue.
+async fn establish(
+    target: &Target,
+    subscriptions: Vec<Subscription>,
+    balanced_subs: Vec<BalancedSubscription>,
+    incoming: Incoming,
+) -> Result<State> {
+    let connection = open(target).await?;
+    let channel = connection.create_channel().await.map_err(amqp_error)?;
+    channel
+        .basic_qos(PREFETCH, BasicQosOptions::default())
+        .await
+        .map_err(amqp_error)?;
+    // Own broadcast queues carry the node id: the tail of the REQ topic.
+    let node = subscriptions
+        .iter()
+        .find(|s| s.kind == PacketType::Request)
+        .and_then(|s| s.topic.splitn(3, '.').nth(2))
+        .unwrap_or_default()
+        .to_owned();
+    let mut bindings = Vec::new();
+    for Subscription { topic, kind } in subscriptions.clone() {
+        let queue = if targeted(&topic) {
+            topic
+        } else {
+            let queue = format!("{topic}.{node}");
+            bind_exchange(&channel, &topic, &queue, kind).await?;
+            bindings.push((queue.clone(), topic));
+            queue
+        };
+        declare_queue(&channel, &queue, kind).await?;
+        let ack = kind == PacketType::Request;
+        consume(&channel, &queue, kind, ack, incoming.clone()).await?;
+    }
+    let mut balanced = Vec::with_capacity(balanced_subs.len());
+    for BalancedSubscription { topic, kind, .. } in balanced_subs.clone() {
+        declare_balanced_queue(&channel, &topic, kind).await?;
+        balanced.push(consume(&channel, &topic, kind, true, incoming.clone()).await?);
+    }
+    Ok(State {
+        connection,
+        channel,
+        incoming,
+        bindings,
+        balanced,
+        subscriptions,
+        balanced_subs,
+    })
+}
+
+/// Reports a closed connection and rebuilds it, consumers included, until it works.
+async fn watch(
+    target: Target,
+    slot: Arc<Mutex<Option<State>>>,
+    cluster: Arc<Mutex<Option<Cluster>>>,
+) {
+    loop {
+        tokio::time::sleep(WATCH_INTERVAL).await;
+        let lock = || slot.lock().unwrap_or_else(|e| e.into_inner());
+        if lock()
+            .as_ref()
+            .is_none_or(|s| s.connection.status().connected())
+        {
+            continue;
+        }
+        let cluster = cluster.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(cluster) = &cluster {
+            cluster.connection_lost();
+        }
+        loop {
+            tokio::time::sleep(RECONNECT_DELAY).await;
+            let Some((subs, balanced, incoming)) = lock().as_ref().map(|s| {
+                (
+                    s.subscriptions.clone(),
+                    s.balanced_subs.clone(),
+                    s.incoming.clone(),
+                )
+            }) else {
+                return;
+            };
+            match establish(&target, subs, balanced, incoming).await {
+                Ok(state) => {
+                    *lock() = Some(state);
+                    if let Some(cluster) = &cluster {
+                        cluster.reconnected();
+                    }
+                    break;
+                }
+                Err(err) => tracing::warn!(%err, "AMQP reconnect failed"),
+            }
+        }
+    }
 }
 
 fn amqp_error(err: impl fmt::Display) -> Error {

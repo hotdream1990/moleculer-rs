@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use moleculer_rs_core::{BoxFuture, Error, Incoming, Result, Subscription, Transporter};
+use moleculer_rs_core::{BoxFuture, Cluster, Error, Incoming, Result, Subscription, Transporter};
 use rumqttc::{AsyncClient, Event, EventLoop, MqttOptions, Packet, QoS};
 use tokio::task::JoinHandle;
 
@@ -25,6 +25,7 @@ pub struct Mqtt {
     #[cfg(feature = "tls")]
     ca_file: Option<std::path::PathBuf>,
     state: Arc<Mutex<Option<State>>>,
+    cluster: Arc<Mutex<Option<Cluster>>>,
 }
 
 struct State {
@@ -41,6 +42,7 @@ impl Mqtt {
             #[cfg(feature = "tls")]
             ca_file: None,
             state: Arc::default(),
+            cluster: Arc::default(),
         }
     }
 
@@ -70,6 +72,10 @@ impl Mqtt {
 }
 
 impl Transporter for Mqtt {
+    fn attach(&self, cluster: Cluster) {
+        *self.cluster.lock().unwrap_or_else(|e| e.into_inner()) = Some(cluster);
+    }
+
     fn connect(
         &self,
         subscriptions: Vec<Subscription>,
@@ -77,6 +83,11 @@ impl Transporter for Mqtt {
     ) -> BoxFuture<Result<()>> {
         let slot = self.state.clone();
         let options = self.options();
+        let cluster = self
+            .cluster
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         Box::pin(async move {
             let options = options?;
             let (client, mut events) = AsyncClient::new(options, 256);
@@ -90,7 +101,14 @@ impl Transporter for Mqtt {
                 .iter()
                 .map(|s| (s.topic.clone(), s.kind))
                 .collect();
-            let task = tokio::spawn(run(client.clone(), events, subscriptions, kinds, incoming));
+            let task = tokio::spawn(run(
+                client.clone(),
+                events,
+                subscriptions,
+                kinds,
+                incoming,
+                cluster,
+            ));
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(State { client, task });
             Ok(())
         })
@@ -129,7 +147,9 @@ async fn run(
     subscriptions: Vec<Subscription>,
     kinds: HashMap<String, moleculer_rs_core::PacketType>,
     incoming: Incoming,
+    cluster: Option<Cluster>,
 ) {
+    let mut down = false;
     loop {
         match events.poll().await {
             Ok(Event::Incoming(Packet::Publish(msg))) => {
@@ -141,11 +161,23 @@ async fn run(
                 if let Err(err) = subscribe_all(&client, &subscriptions).await {
                     tracing::warn!(%err, "MQTT resubscribe failed");
                 }
+                if down {
+                    down = false;
+                    if let Some(cluster) = &cluster {
+                        cluster.reconnected();
+                    }
+                }
             }
             Ok(Event::Outgoing(rumqttc::Outgoing::Disconnect)) => return,
             Ok(_) => {}
             Err(err) => {
                 tracing::warn!(%err, "MQTT connection error");
+                if !down {
+                    down = true;
+                    if let Some(cluster) = &cluster {
+                        cluster.connection_lost();
+                    }
+                }
                 tokio::time::sleep(RECONNECT_DELAY).await;
             }
         }
