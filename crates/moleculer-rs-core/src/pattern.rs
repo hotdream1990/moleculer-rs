@@ -5,9 +5,13 @@
 /// mixed cluster picks the same subscribers: `prefix*` only looks for a `.` from the pattern's
 /// length on (`a*` matches `a.b`), and a `.` in a pattern matches any char.
 pub fn matches(text: &str, pattern: &str) -> bool {
+    // A pattern always matches its own text, whatever wildcards it has.
+    if text == pattern {
+        return true;
+    }
     if !pattern.contains('?') {
         let Some(first_star) = pattern.find('*') else {
-            return text == pattern;
+            return false;
         };
         let len = pattern.len();
         if len > 2 && pattern.ends_with("**") && first_star > len - 3 {
