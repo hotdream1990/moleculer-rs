@@ -2,9 +2,44 @@
 
 // Ported from moleculer-web src/errors.js and the error half of `sendError`.
 
-use moleculer_rs_core::{Error, Map, Value};
+use moleculer_rs_core::{Error, Map, Value, json};
 
 use crate::response::to_json;
+
+/// Type of an `UnAuthorizedError` for a request without a token (`ERR_NO_TOKEN`).
+pub const ERR_NO_TOKEN: &str = "NO_TOKEN";
+/// Type of an `UnAuthorizedError` for a token that is not valid (`ERR_INVALID_TOKEN`); the
+/// default type of [`unauthorized`].
+pub const ERR_INVALID_TOKEN: &str = "INVALID_TOKEN";
+/// Type of the `BadRequestError` for a path param that cannot be decoded
+/// (`ERR_UNABLE_DECODE_PARAM`).
+pub const ERR_UNABLE_DECODE_PARAM: &str = "UNABLE_DECODE_PARAM";
+/// `ERR_ORIGIN_NOT_FOUND`; exported by moleculer-web, which never throws it.
+pub const ERR_ORIGIN_NOT_FOUND: &str = "ORIGIN_NOT_FOUND";
+/// Type of the `ForbiddenError` for an origin CORS does not allow (`ERR_ORIGIN_NOT_ALLOWED`).
+pub const ERR_ORIGIN_NOT_ALLOWED: &str = "ORIGIN_NOT_ALLOWED";
+
+/// `InvalidRequestBodyError`: 400, `INVALID_REQUEST_BODY`, with the body and the error as data.
+pub fn invalid_request_body(body: Value, error: Value) -> Error {
+    make(
+        "InvalidRequestBodyError",
+        "Invalid request body",
+        400,
+        Some("INVALID_REQUEST_BODY"),
+        Some(json!({ "body": body, "error": error })),
+    )
+}
+
+/// `InvalidResponseTypeError`: 500, `INVALID_RESPONSE_TYPE`, with the data type as data.
+pub fn invalid_response_type(data_type: &str) -> Error {
+    make(
+        "InvalidResponseTypeError",
+        format!("Invalid response type '{data_type}'"),
+        500,
+        Some("INVALID_RESPONSE_TYPE"),
+        Some(json!({ "dataType": data_type })),
+    )
+}
 
 /// `UnAuthorizedError`: 401, type `INVALID_TOKEN` unless given.
 pub fn unauthorized(kind: Option<&str>, data: Option<Value>) -> Error {
@@ -12,7 +47,7 @@ pub fn unauthorized(kind: Option<&str>, data: Option<Value>) -> Error {
         "UnAuthorizedError",
         "Unauthorized",
         401,
-        kind.or(Some("INVALID_TOKEN")),
+        kind.or(Some(ERR_INVALID_TOKEN)),
         data,
     )
 }
@@ -77,13 +112,13 @@ pub(crate) fn zlib_error(message: &str, zcode: &str) -> Error {
 const ZLIB_KEY: &str = "$zlib";
 
 /// `PayloadTooLarge`: 413, `PAYLOAD_TOO_LARGE`.
-pub(crate) fn payload_too_large(data: Value) -> Error {
+pub fn payload_too_large(data: Option<Value>) -> Error {
     make(
         "PayloadTooLarge",
         "Payload too large",
         413,
         Some("PAYLOAD_TOO_LARGE"),
-        Some(data),
+        data,
     )
 }
 

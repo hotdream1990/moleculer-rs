@@ -70,6 +70,42 @@ pub struct BusboyConfig {
     pub empty: bool,
 }
 
+impl BusboyConfig {
+    /// This config over `base`, as the `defaultsDeep` of moleculer-web: what is set here wins.
+    /// An `empty` set on either side counts.
+    pub(crate) fn over(&self, base: &Self) -> Self {
+        let (own, all) = (&self.limits, &base.limits);
+        Self {
+            on_parts_limit: self
+                .on_parts_limit
+                .clone()
+                .or_else(|| base.on_parts_limit.clone()),
+            on_files_limit: self
+                .on_files_limit
+                .clone()
+                .or_else(|| base.on_files_limit.clone()),
+            on_fields_limit: self
+                .on_fields_limit
+                .clone()
+                .or_else(|| base.on_fields_limit.clone()),
+            on_file_size_limit: self
+                .on_file_size_limit
+                .clone()
+                .or_else(|| base.on_file_size_limit.clone()),
+            limits: BusboyLimits {
+                files: own.files.or(all.files),
+                fields: own.fields.or(all.fields),
+                parts: own.parts.or(all.parts),
+                file_size: own.file_size.or(all.file_size),
+                field_size: own.field_size.or(all.field_size),
+                field_name_size: own.field_name_size.or(all.field_name_size),
+                header_pairs: own.header_pairs.or(all.header_pairs),
+            },
+            empty: self.empty || base.empty,
+        }
+    }
+}
+
 /// What a multipart call needs from the route.
 pub(crate) struct Upload<'a> {
     pub ctx: &'a Context,
@@ -275,7 +311,7 @@ impl Run {
                     .on_file_size_limit
                     .as_ref()
                     .and_then(|h| (h.0)(&data));
-                let err = hooked.unwrap_or_else(|| payload_too_large(Value::Object(data)));
+                let err = hooked.unwrap_or_else(|| payload_too_large(Some(Value::Object(data))));
                 tx.fail(err.clone()).await;
                 return Err(err);
             }

@@ -4,7 +4,7 @@ use hyper::HeaderMap;
 use moleculer_rs_core::{Error, Value};
 
 use crate::{
-    errors::forbidden,
+    errors::{ERR_ORIGIN_NOT_ALLOWED, forbidden},
     response::set_header,
     settings::{Cors, Origin},
 };
@@ -53,7 +53,7 @@ pub(crate) fn write(cors: &Cors, req: &HeaderMap, out: &mut HeaderMap) -> Result
             put(out, "Access-Control-Allow-Origin", origin);
             put(out, "Vary", "Origin");
         }
-        Some(_) => return Err(forbidden(Some("ORIGIN_NOT_ALLOWED"), None)),
+        Some(_) => return Err(forbidden(Some(ERR_ORIGIN_NOT_ALLOWED), None)),
     }
     if cors.credentials == Some(true) {
         put(out, "Access-Control-Allow-Credentials", "true");
