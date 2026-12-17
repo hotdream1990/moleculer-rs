@@ -84,6 +84,14 @@ impl ServiceBroker {
         }
     }
 
+    /// The first round of pings for the latency strategy. The timer's own first round runs
+    /// at connect, before any node answered `DISCOVER`, so this one follows the wait.
+    pub(super) async fn first_ping(&self) {
+        if matches!(self.options().strategy, Strategy::Latency(_)) {
+            self.ping_hosts().await;
+        }
+    }
+
     /// Records the round trip of a `PONG` for the latency strategy.
     pub(super) fn pong_received(&self, pong: &PingPacket) {
         let Strategy::Latency(opts) = &self.options().strategy else {

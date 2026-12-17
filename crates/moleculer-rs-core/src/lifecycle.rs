@@ -8,12 +8,25 @@ use serde_json::{Value, json};
 
 use crate::{Error, Result, ServiceBroker, prepare::Prepared};
 
-const SERVICE_POLL: Duration = Duration::from_millis(100);
+/// Whether a service waited for by [`ServiceBroker::wait_for_services`] is published by some
+/// node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceStatus {
+    /// Full service name.
+    pub name: String,
+    /// Whether some node publishes it.
+    pub available: bool,
+}
 
 impl ServiceBroker {
     /// Connects the transporter, starts the services, then publishes them.
+    ///
+    /// Without `disable_reconnect`, a transporter that does not connect is tried again every
+    /// 5 s, so `start` waits until it does or [`stop`](Self::stop) is called.
     pub async fn start(&self) -> Result<()> {
         tracing::info!(node_id = self.node_id(), "starting broker");
+        *self.0.fatal.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.0.stopped.send_replace(false);
         if let Some(registry) = self.metrics() {
             try_join_all(
                 self.0
@@ -59,7 +72,9 @@ impl ServiceBroker {
             let timeout = svc
                 .dependency_timeout
                 .unwrap_or(self.options().dependency_timeout);
-            self.wait_for_services(&deps, timeout).await?;
+            let interval = self.options().dependency_interval;
+            self.wait_for_services_every(&deps, timeout, interval)
+                .await?;
         }
         for hook in &svc.started {
             hook(self.clone()).await?;
@@ -72,14 +87,17 @@ impl ServiceBroker {
 
     /// Unpublishes the services, waits for running requests, runs the `stopped` hooks, then
     /// disconnects.
+    ///
+    /// As in Moleculer, it always finishes the stop and resolves: a failing `stopped` hook
+    /// is logged and sent as `$broker.error` (type `failedServicesStop`), other failures are
+    /// logged. A `start` still trying to connect to the transporter ends with an error.
     pub async fn stop(&self) -> Result<()> {
         self.0.started.store(false, Ordering::Release);
         if let Some(transit) = self.transit() {
-            if self.options().disable_balancer {
-                transit.subscribe_balanced(&[]).await?;
+            transit.interrupt_connect();
+            if let Err(err) = self.unpublish().await {
+                tracing::error!(%err, "unable to unpublish the services");
             }
-            transit.services_changed();
-            self.send_info(None).await?;
             tokio::time::sleep(self.options().stop_delay).await;
         }
         self.0.stopping.store(true, Ordering::Release);
@@ -93,30 +111,61 @@ impl ServiceBroker {
         }
         let services = self.local_services();
         let results = join_all(services.iter().map(|svc| self.run_stopped(svc))).await;
+        // Like `Promise.all`, only the first failure is reported.
+        if let Some(err) = results.into_iter().find_map(Result::err) {
+            tracing::error!(%err, "unable to stop all services");
+            let error = json!({
+                "name": err.name,
+                "message": err.message,
+                "code": err.code,
+                "type": err.kind,
+                "data": err.data,
+            });
+            let payload =
+                json!({ "error": error, "module": "broker", "type": "failedServicesStop" });
+            self.emit_internal("$broker.error", payload).await;
+        }
         // Reporters stop first: a last report must not hit a closed transporter.
         let reporters = join_all(self.0.reporters.iter().map(|r| r.stop())).await;
-        if let Some(transit) = self.transit() {
-            transit.disconnect(self).await?;
+        for err in reporters.into_iter().filter_map(Result::err) {
+            tracing::error!(%err, "unable to stop a metrics reporter");
+        }
+        if let Some(transit) = self.transit()
+            && let Err(err) = transit.disconnect(self).await
+        {
+            tracing::error!(%err, "unable to disconnect the transporter");
         }
         if let Some(tracer) = self.tracer() {
             tracer.stop();
         }
+        for mw in self.middlewares().iter().rev() {
+            if let Err(err) = mw.stopped(self).await {
+                tracing::error!(%err, "a middleware failed to stop");
+            }
+        }
+        tracing::info!("broker stopped");
+        // After the middlewares and while the services are still registered, so their
+        // `$broker.stopped` handlers run, as in Moleculer.
         self.emit_internal("$broker.stopped", Value::Null).await;
         for svc in &services {
             self.0
                 .registry
                 .unregister(&svc.entry.node_id, &svc.entry.name);
         }
-        let mut stopped = Vec::new();
-        for mw in self.middlewares().iter().rev() {
-            stopped.push(mw.stopped(self).await);
+        self.0.stopped.send_replace(true);
+        Ok(())
+    }
+
+    /// Tells the other nodes that this one no longer serves requests.
+    async fn unpublish(&self) -> Result<()> {
+        let Some(transit) = self.transit() else {
+            return Ok(());
+        };
+        if self.options().disable_balancer {
+            transit.subscribe_balanced(&[]).await?;
         }
-        tracing::info!("broker stopped");
-        results
-            .into_iter()
-            .chain(reporters)
-            .chain(stopped)
-            .collect()
+        transit.services_changed();
+        self.send_info(None).await
     }
 
     /// Runs the `stopped` hooks of a service one after another, the last added (the service's
@@ -137,32 +186,90 @@ impl ServiceBroker {
         Ok(())
     }
 
-    /// Waits until every service (full name) is published by some node. A zero timeout waits
-    /// forever.
-    pub async fn wait_for_services(&self, services: &[&str], timeout: Duration) -> Result<()> {
+    /// Waits until every service (full name) is published by some node, and tells which are.
+    /// A zero timeout waits forever. Services are looked for every
+    /// [`dependency_interval`](crate::BrokerOptions::dependency_interval), and one last time
+    /// when the timeout ends.
+    pub async fn wait_for_services(
+        &self,
+        services: &[&str],
+        timeout: Duration,
+    ) -> Result<Vec<ServiceStatus>> {
+        let interval = self.options().dependency_interval;
+        self.wait_for_services_every(services, timeout, interval)
+            .await
+    }
+
+    /// [`wait_for_services`](Self::wait_for_services) with its own check interval.
+    pub async fn wait_for_services_every(
+        &self,
+        services: &[&str],
+        timeout: Duration,
+        interval: Duration,
+    ) -> Result<Vec<ServiceStatus>> {
+        let mut names: Vec<&str> = Vec::with_capacity(services.len());
+        for name in services {
+            if !names.contains(name) {
+                names.push(name);
+            }
+        }
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        tracing::info!(services = ?names, "waiting for services");
+        let status = || -> Vec<ServiceStatus> {
+            let published = |name: &&str| self.0.registry.has_service(name);
+            let available = |name| ServiceStatus {
+                name: String::from(name),
+                available: published(&name),
+            };
+            names.iter().copied().map(available).collect()
+        };
         let deadline = (!timeout.is_zero()).then(|| tokio::time::Instant::now() + timeout);
-        while !services.iter().all(|s| self.0.registry.has_service(s)) {
-            if deadline.is_some_and(|d| tokio::time::Instant::now() >= d) {
-                let statuses: Vec<_> = services
-                    .iter()
-                    .map(|s| json!({ "name": s, "available": self.0.registry.has_service(s) }))
-                    .collect();
+        loop {
+            let statuses = status();
+            if statuses.iter().all(|s| s.available) {
+                tracing::info!(services = ?names, "services are available");
+                return Ok(statuses);
+            }
+            let remaining =
+                deadline.map(|d| d.saturating_duration_since(tokio::time::Instant::now()));
+            if remaining.is_some_and(|left| left.is_zero()) {
                 let message = "Services waiting is timed out.";
-                let data = json!({ "services": services, "statuses": statuses });
+                let list: Vec<Value> = statuses
+                    .iter()
+                    .map(|s| json!({ "name": s.name, "available": s.available }))
+                    .collect();
+                let data = json!({ "services": names, "statuses": list });
                 return Err(Error::server(message)
                     .with_kind("WAITFOR_SERVICES")
                     .with_data(data));
             }
-            tokio::time::sleep(SERVICE_POLL).await;
+            // Never sleep past the deadline: the last check happens when it ends.
+            let pause = remaining.map_or(interval, |left| interval.min(left));
+            tokio::time::sleep(pause).await;
         }
-        Ok(())
     }
 
-    /// Starts, waits for Ctrl+C or SIGTERM, then stops.
+    /// Starts, waits for Ctrl+C or SIGTERM, then stops. It also returns when the broker
+    /// stops itself: with an error when another node has the same node ID, which Moleculer
+    /// answers by exiting the process.
     pub async fn run(&self) -> Result<()> {
-        self.start().await?;
-        shutdown_signal().await;
-        self.stop().await
+        let mut stopped = self.0.stopped.subscribe();
+        let signal = shutdown_signal();
+        tokio::pin!(signal);
+        // A signal while starting (e.g. the transporter does not connect) also stops.
+        tokio::select! {
+            result = self.start() => result?,
+            () = &mut signal => return self.stop().await,
+        }
+        tokio::select! {
+            () = &mut signal => self.stop().await,
+            _ = stopped.wait_for(|stopped| *stopped) => {
+                let fatal = self.0.fatal.lock().unwrap_or_else(|e| e.into_inner()).take();
+                fatal.map_or(Ok(()), |reason| Err(Error::new(reason, 500, "NODEID_CONFLICT")))
+            }
+        }
     }
 }
 

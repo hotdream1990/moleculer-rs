@@ -11,6 +11,7 @@ mod context;
 mod debugging;
 mod dispatch;
 mod error;
+mod error_handler;
 mod fake;
 mod fault;
 mod fxhash;
@@ -40,7 +41,7 @@ mod validator;
 mod wire;
 
 pub use action::{Action, ActionHandler, BoxFuture, Event, EventHandler, FallbackHandler};
-pub use broker::{BrokerOptions, ServiceBroker};
+pub use broker::{BrokerOptions, EventListener, ServiceBroker};
 pub use builder::{BrokerBuilder, ErrorRegenerator, UidGenerator};
 pub use cacher::{
     CacheOptions, Cacher, Keygen, LockOptions, MemoryCacher, MemoryLruCacher, Unlock,
@@ -48,9 +49,11 @@ pub use cacher::{
 pub use context::{CallOptions, Context, EventInfo, EventOptions, EventType};
 pub use debugging::{ActionLogger, TransitLogger};
 pub use error::{Error, ErrorDetails, Result};
+pub use error_handler::{ErrorHandler, ErrorInfo};
 pub use fake::Fake;
 pub use fault::{Bulkhead, CircuitBreaker, RetryPolicy};
 pub use hooks::{AfterHook, BeforeHook, ErrorHook};
+pub use lifecycle::ServiceStatus;
 pub use meta::Meta;
 pub use middleware::{
     ActionDef, CallHandler, CallRequest, EmitHandler, EventDef, EventRequest, Middleware,

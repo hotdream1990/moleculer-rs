@@ -9,13 +9,15 @@ use std::{
 };
 
 use serde_json::{Map, Value};
+use tokio::sync::watch;
 
 use crate::{
-    ActionDef, BrokerBuilder, Bulkhead, Cacher, CircuitBreaker, Middleware, RetryPolicy, Strategy,
-    Tracer,
+    ActionDef, BrokerBuilder, Bulkhead, Cacher, CircuitBreaker, EventDef, Middleware, RetryPolicy,
+    Strategy, Tracer,
     metrics::{MetricRegistry, MetricsReporter},
     prepare::Prepared,
     registry::Registry,
+    strategy::Hint,
     tracker::Tracker,
     transit::Transit,
 };
@@ -69,6 +71,26 @@ pub struct BrokerOptions {
     pub max_chunk_size: usize,
     /// Published with the node (`metadata` in INFO and `$node.list`).
     pub metadata: Map<String, Value>,
+    /// Fails `start` at once when the first transporter connect fails, instead of retrying
+    /// every 5 s. Moleculer's `transit.disableReconnect`, which waits forever in that case.
+    pub disable_reconnect: bool,
+    /// Never marks a node offline for a missing heartbeat. Moleculer's
+    /// `registry.discoverer.disableHeartbeatChecks`.
+    pub disable_heartbeat_checks: bool,
+    /// Keeps offline nodes in the node list forever. Moleculer's
+    /// `registry.discoverer.disableOfflineNodeRemoving`.
+    pub disable_offline_node_removing: bool,
+    /// Offline nodes whose last heartbeat is older than this are forgotten; zero keeps them.
+    /// Moleculer's `registry.discoverer.cleanOfflineNodesTimeout`.
+    pub clean_offline_nodes_timeout: Duration,
+    /// How often to look for the services a service depends on, and for
+    /// [`wait_for_services`](ServiceBroker::wait_for_services). Moleculer's
+    /// `dependencyInterval`.
+    pub dependency_interval: Duration,
+    /// Registers the `$node` service. Moleculer's `internalServices`.
+    pub internal_services: bool,
+    /// Validates action and event params against their schemas. Moleculer's `validator`.
+    pub validator: bool,
 }
 
 impl Default for BrokerOptions {
@@ -95,6 +117,13 @@ impl Default for BrokerOptions {
             max_queue_size: 50_000,
             max_chunk_size: 256 * 1024,
             metadata: Map::new(),
+            disable_reconnect: false,
+            disable_heartbeat_checks: false,
+            disable_offline_node_removing: false,
+            clean_offline_nodes_timeout: Duration::from_secs(600),
+            dependency_interval: Duration::from_secs(1),
+            internal_services: true,
+            validator: true,
         }
     }
 }
@@ -118,10 +147,16 @@ pub(crate) struct Inner {
     pub tracer: Option<Tracer>,
     pub tracker: Option<Arc<Tracker>>,
     pub transit: Option<Transit>,
+    /// Identifies this run of the broker; published in INFO packets.
+    pub instance_id: Arc<str>,
     pub started: AtomicBool,
     /// Set once services are unpublished on `stop`: requests from other nodes are refused and
     /// their events dropped, as Moleculer's `broker.stopping`.
     pub stopping: AtomicBool,
+    /// `true` once `stop` has finished; what [`ServiceBroker::run`] waits for.
+    pub stopped: watch::Sender<bool>,
+    /// Why the broker stopped itself, when it did (a nodeID conflict).
+    pub fatal: Mutex<Option<String>>,
 }
 
 /// Hosts services and routes calls and events. Cheap to clone.
@@ -161,8 +196,42 @@ impl ServiceBroker {
         self.0.registry.with_action(name, f)
     }
 
-    pub(crate) fn tracer(&self) -> Option<&Tracer> {
+    /// The tracer, when tracing is enabled with [`BrokerBuilder::tracing`], e.g. to start
+    /// spans of your own.
+    pub fn tracer(&self) -> Option<&Tracer> {
         self.0.tracer.as_ref()
+    }
+
+    /// Identifies this run of the broker, as Moleculer's `instanceID`: it changes on every
+    /// restart of the process, and other nodes use it to notice one.
+    pub fn instance_id(&self) -> &str {
+        &self.0.instance_id
+    }
+
+    /// Whether the broker is started: `start` has finished and `stop` has not begun.
+    pub fn is_started(&self) -> bool {
+        self.0.started.load(Ordering::Acquire)
+    }
+
+    /// Whether any node, this one included, has a handler for the event or a pattern that
+    /// matches it, as Moleculer's `hasEventListener`.
+    pub fn has_event_listener(&self, event: &str) -> bool {
+        !self.event_listeners(event).is_empty()
+    }
+
+    /// The handlers of every node that listen to the event, as Moleculer's
+    /// `getEventListeners`.
+    pub fn event_listeners(&self, event: &str) -> Vec<EventListener> {
+        let endpoints = self
+            .0
+            .registry
+            .events(event, &[], true, false, &Hint::none());
+        let listeners = endpoints.into_iter().map(|ep| EventListener {
+            node_id: ep.node_id.clone(),
+            local: ep.handler.is_some(),
+            def: ep.def.clone(),
+        });
+        listeners.collect()
     }
 
     pub(crate) fn node_id_arc(&self) -> Arc<str> {
@@ -180,8 +249,15 @@ impl ServiceBroker {
     pub(crate) fn transit(&self) -> Option<&Transit> {
         self.0.transit.as_ref()
     }
+}
 
-    pub(crate) fn is_started(&self) -> bool {
-        self.0.started.load(Ordering::Acquire)
-    }
+/// A subscription to an event, as [`ServiceBroker::event_listeners`] lists it.
+#[derive(Debug, Clone)]
+pub struct EventListener {
+    /// Node that runs the handler.
+    pub node_id: Arc<str>,
+    /// Whether that is this node.
+    pub local: bool,
+    /// The subscribed event name or pattern, group and service.
+    pub def: EventDef,
 }

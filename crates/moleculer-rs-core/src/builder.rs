@@ -1,17 +1,21 @@
 // Ported from moleculerjs/moleculer src/service-broker.js (options and service creation)
 
 use std::{
-    sync::{Arc, atomic::AtomicBool},
+    future::Future,
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
 };
 
 use serde_json::{Map, Value};
+use tokio::sync::watch;
 
 use crate::{
-    BrokerOptions, Bulkhead, Cacher, CircuitBreaker, Error, Middleware, RetryPolicy, Serializer,
-    Service, ServiceBroker, Strategy, Tracer, Tracing, Transporter,
+    BrokerOptions, Bulkhead, Cacher, CircuitBreaker, Error, ErrorHandler, ErrorInfo, Middleware,
+    Result, RetryPolicy, Serializer, Service, ServiceBroker, Strategy, Tracer, Tracing,
+    Transporter,
     broker::Inner,
     cacher::CacherMiddleware,
+    error_handler::ErrorHandlerMiddleware,
     metrics::{MetricRegistry, MetricsMiddleware, MetricsReporter},
     middleware::Timeout,
     prepare::prepare,
@@ -35,6 +39,7 @@ pub struct BrokerBuilder {
     reporters: Vec<Arc<dyn MetricsReporter>>,
     uid_generator: Option<UidGenerator>,
     error_regenerator: Option<ErrorRegenerator>,
+    error_handler: Option<ErrorHandler>,
 }
 
 /// Makes context, event and ping IDs; see [`BrokerBuilder::uid_generator`].
@@ -190,6 +195,74 @@ impl BrokerBuilder {
         self
     }
 
+    /// Sets the global error handler, as Moleculer's `errorHandler`. It gets every error of a
+    /// local action, a remote action request and a local event handler, with where it
+    /// happened. Return a value to swallow the error (an event handler's value is dropped),
+    /// or an error, usually the same, to raise it further. Without a handler errors are
+    /// raised as they are.
+    ///
+    /// Retries and fallbacks wrap the handlers, so the handler also sees the failed attempts
+    /// that are retried. It costs a copy of the [`Context`](crate::Context) per request,
+    /// so set it only when needed.
+    pub fn error_handler<F, Fut>(mut self, handler: F) -> Self
+    where
+        F: Fn(Error, ErrorInfo) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value>> + Send + 'static,
+    {
+        self.error_handler = Some(crate::error_handler::boxed(handler));
+        self
+    }
+
+    /// Fails `start` with the error when the first transporter connect fails. By default
+    /// the broker logs a warning and tries again every 5 s until it connects or `stop` is
+    /// called. Moleculer's `transit.disableReconnect`, which waits forever instead.
+    pub fn disable_reconnect(mut self, disable: bool) -> Self {
+        self.options.disable_reconnect = disable;
+        self
+    }
+
+    /// Never marks a node offline for a missing heartbeat. Default: `false`. Moleculer's
+    /// `registry.discoverer.disableHeartbeatChecks`.
+    pub fn disable_heartbeat_checks(mut self, disable: bool) -> Self {
+        self.options.disable_heartbeat_checks = disable;
+        self
+    }
+
+    /// Keeps offline nodes in the node list forever. Default: `false`. Moleculer's
+    /// `registry.discoverer.disableOfflineNodeRemoving`.
+    pub fn disable_offline_node_removing(mut self, disable: bool) -> Self {
+        self.options.disable_offline_node_removing = disable;
+        self
+    }
+
+    /// Forgets offline nodes whose last heartbeat is older than this; zero keeps them.
+    /// Default: 10 minutes. Moleculer's `registry.discoverer.cleanOfflineNodesTimeout`.
+    pub fn clean_offline_nodes_timeout(mut self, timeout: Duration) -> Self {
+        self.options.clean_offline_nodes_timeout = timeout;
+        self
+    }
+
+    /// How often to look for the services that a service depends on and that
+    /// [`wait_for_services`](ServiceBroker::wait_for_services) waits for. Default: 1 s, as
+    /// Moleculer's `dependencyInterval`.
+    pub fn dependency_interval(mut self, interval: Duration) -> Self {
+        self.options.dependency_interval = interval;
+        self
+    }
+
+    /// Registers the `$node` service. Default: `true`. Moleculer's `internalServices`.
+    pub fn internal_services(mut self, enabled: bool) -> Self {
+        self.options.internal_services = enabled;
+        self
+    }
+
+    /// Validates action and event params against their `params` schemas. Default: `true`.
+    /// Moleculer's `validator`.
+    pub fn validator(mut self, enabled: bool) -> Self {
+        self.options.validator = enabled;
+        self
+    }
+
     /// Adds a service, or a type made into one by `#[service]`.
     pub fn service(mut self, service: impl Into<Service>) -> Self {
         self.services.push(service.into());
@@ -247,6 +320,9 @@ impl BrokerBuilder {
             middlewares.push(Arc::new(Tracking(tracker.clone())));
         }
         middlewares.push(Arc::new(Timeout(self.options.request_timeout)));
+        if let Some(handler) = self.error_handler {
+            middlewares.push(Arc::new(ErrorHandlerMiddleware(handler)));
+        }
         let tracer = self.tracing.map(Tracer::new);
         if let Some(tracer) = &tracer {
             middlewares.push(Arc::new(TracingMiddleware(tracer.clone())));
@@ -258,7 +334,12 @@ impl BrokerBuilder {
             middlewares.push(Arc::new(MetricsMiddleware::new(registry)));
         }
         let node_id: Arc<str> = self.options.node_id.as_str().into();
-        let services = std::iter::once(crate::internal::node_service())
+        let internal = self
+            .options
+            .internal_services
+            .then(crate::internal::node_service);
+        let services = internal
+            .into_iter()
             .chain(self.services)
             .map(|svc| Arc::new(prepare(svc, &node_id, &middlewares, user)))
             .collect();
@@ -267,9 +348,15 @@ impl BrokerBuilder {
         if self.options.disable_balancer && !balances {
             tracing::warn!("the transporter cannot balance, so disable_balancer is ignored");
         }
-        let transit = self
-            .transporter
-            .map(|tx| Transit::new(tx, self.serializer, &self.options.namespace));
+        let instance_id: Arc<str> = crate::context::uid();
+        let transit = self.transporter.map(|tx| {
+            Transit::new(
+                tx,
+                self.serializer,
+                &self.options.namespace,
+                instance_id.clone(),
+            )
+        });
         ServiceBroker(Arc::new_cyclic(|broker| Inner {
             outgoing: crate::outgoing::Outgoing::new(broker, &middlewares),
             options: BrokerOptions {
@@ -289,8 +376,11 @@ impl BrokerBuilder {
             tracer,
             tracker,
             transit,
+            instance_id,
             started: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
+            stopped: watch::channel(false).0,
+            fatal: Mutex::new(None),
         }))
     }
 }

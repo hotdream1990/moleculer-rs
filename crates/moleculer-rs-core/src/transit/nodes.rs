@@ -15,8 +15,7 @@ use crate::{
     packets::{ClientInfo, HeartbeatPacket, PacketType},
 };
 
-/// Offline nodes are forgotten after this long.
-const OFFLINE_TIMEOUT: Duration = Duration::from_secs(600);
+/// How often offline nodes are looked for.
 const OFFLINE_CHECK: Duration = Duration::from_secs(60);
 
 /// A remote node.
@@ -114,6 +113,9 @@ impl ServiceBroker {
         let Some(transit) = self.transit() else {
             return;
         };
+        if self.options().disable_heartbeat_checks {
+            return;
+        }
         let timeout = self.options().heartbeat_timeout;
         let expired: Vec<Arc<str>> = lock(&transit.nodes)
             .iter()
@@ -167,13 +169,23 @@ impl ServiceBroker {
         list
     }
 
+    /// Forgets the offline nodes whose last heartbeat is older than the cleaning timeout.
     fn remove_offline_nodes(&self) {
         let Some(transit) = self.transit() else {
             return;
         };
-        lock(&transit.nodes).retain(|_, n| {
-            n.offline_since
-                .is_none_or(|since| since.elapsed() < OFFLINE_TIMEOUT)
+        let timeout = self.options().clean_offline_nodes_timeout;
+        // Moleculer turns the timers off for the TCP transporter, which gossips about its
+        // offline nodes and sets the port; they must stay known.
+        if transit.port.load(Ordering::Relaxed) != 0 {
+            return;
+        }
+        lock(&transit.nodes).retain(|id, n| {
+            let expired = !n.available && n.last_heartbeat.elapsed() > timeout;
+            if expired {
+                tracing::warn!(node = %id, ?timeout, "removing the offline node from the registry: no heartbeat");
+            }
+            !expired
         });
     }
 }
@@ -241,6 +253,7 @@ pub(super) fn spawn_timers(broker: &ServiceBroker) -> JoinHandle<()> {
     let mut beat = tokio::time::interval(Duration::from_millis(beat_ms.max(1) as u64));
     let mut check = tokio::time::interval(timeout.max(Duration::from_millis(1)));
     let mut clean = tokio::time::interval(OFFLINE_CHECK);
+    let (checking, cleaning) = (!broker.options().disable_heartbeat_checks, cleaning(broker));
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -250,15 +263,39 @@ pub(super) fn spawn_timers(broker: &ServiceBroker) -> JoinHandle<()> {
                         tracing::warn!(%err, "heartbeat failed");
                     }
                 }
-                _ = check.tick() => {
+                _ = check.tick(), if checking => {
                     let Some(inner) = weak.upgrade() else { break };
                     ServiceBroker(inner).check_nodes();
                 }
-                _ = clean.tick() => {
+                _ = clean.tick(), if cleaning => {
                     let Some(inner) = weak.upgrade() else { break };
                     ServiceBroker(inner).remove_offline_nodes();
                 }
             }
+        }
+    })
+}
+
+/// Whether offline nodes are forgotten at all.
+fn cleaning(broker: &ServiceBroker) -> bool {
+    let o = broker.options();
+    !o.disable_offline_node_removing && !o.clean_offline_nodes_timeout.is_zero()
+}
+
+/// Removal of offline nodes alone, for transporters that find the nodes and check their
+/// heartbeats themselves (Redis and etcd discovery). As the timers, it needs a heartbeat
+/// interval.
+pub(super) fn spawn_cleaner(broker: &ServiceBroker) -> JoinHandle<()> {
+    if broker.options().heartbeat_interval.is_zero() || !cleaning(broker) {
+        return tokio::spawn(async {});
+    }
+    let weak = Arc::downgrade(&broker.0);
+    let mut clean = tokio::time::interval(OFFLINE_CHECK);
+    tokio::spawn(async move {
+        loop {
+            clean.tick().await;
+            let Some(inner) = weak.upgrade() else { break };
+            ServiceBroker(inner).remove_offline_nodes();
         }
     })
 }

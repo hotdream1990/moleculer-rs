@@ -22,7 +22,10 @@ use std::{
 
 use serde::Serialize;
 use serde_json::json;
-use tokio::{sync::oneshot, task::JoinHandle};
+use tokio::{
+    sync::{oneshot, watch},
+    task::JoinHandle,
+};
 
 use crate::{
     BoxFuture, Error, Result, Serializer, ServiceBroker, Transporter,
@@ -38,6 +41,8 @@ pub(crate) use remote::remote_handler;
 
 /// Time given to other nodes to answer the first `DISCOVER`.
 const DISCOVER_WAIT: Duration = Duration::from_millis(500);
+/// Pause before the next try when the transporter does not connect, as Moleculer.
+const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 
 struct Pending {
     node_id: Arc<str>,
@@ -66,6 +71,10 @@ pub(crate) struct Transit {
     /// The transporter is connected; while it is not, requests, events and pings fail with
     /// BrokerDisconnectedError and other packets are dropped, as Moleculer's `prepublish`.
     connected: AtomicBool,
+    /// The transporter connected at least once and was not disconnected since.
+    opened: AtomicBool,
+    /// Set by `stop` to end a connect that is still trying.
+    interrupt: watch::Sender<bool>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -81,7 +90,12 @@ fn spawn_logged(fut: impl Future<Output = Result<()>> + Send + 'static) {
 }
 
 impl Transit {
-    pub fn new(tx: Arc<dyn Transporter>, serializer: Serializer, namespace: &str) -> Self {
+    pub fn new(
+        tx: Arc<dyn Transporter>,
+        serializer: Serializer,
+        namespace: &str,
+        instance_id: Arc<str>,
+    ) -> Self {
         let prefix = match namespace {
             "" => "MOL".to_owned(),
             ns => format!("MOL-{ns}"),
@@ -91,7 +105,7 @@ impl Transit {
             serializer,
             prefix,
             ver: PROTOCOL_VERSION.into(),
-            instance_id: crate::context::uid(),
+            instance_id,
             seq: AtomicU64::new(1),
             port: AtomicU16::new(0),
             pending: Mutex::default(),
@@ -103,6 +117,8 @@ impl Transit {
             metrics: OnceLock::new(),
             tasks: Mutex::default(),
             connected: AtomicBool::new(false),
+            opened: AtomicBool::new(false),
+            interrupt: watch::channel(false).0,
         }
     }
 
@@ -211,6 +227,7 @@ impl Transit {
 
     pub async fn connect(&self, broker: &ServiceBroker) -> Result<()> {
         use PacketType::*;
+        self.interrupt.send_replace(false);
         let node = broker.node_id();
         if let Some(registry) = broker.metrics() {
             let _ = self.metrics.set(registry.clone());
@@ -242,14 +259,19 @@ impl Transit {
             }
         });
         self.tx.attach(Cluster::new(broker));
-        self.tx.connect(subscriptions, incoming).await?;
+        let retry = !broker.options().disable_reconnect;
+        self.open(subscriptions, incoming, retry).await?;
         self.connected.store(true, Ordering::Release);
         self.set_gauges(1.0, 0.0);
         let discovery = self.tx.discovery();
         lock(&self.tasks).extend(load::spawn_timers(broker, discovery));
-        if !discovery {
+        if discovery {
+            // The discoverer finds the nodes and their heartbeats; offline ones still go.
+            lock(&self.tasks).push(nodes::spawn_cleaner(broker));
+        } else {
             self.publish(Discover, None, &self.header(broker)).await?;
             tokio::time::sleep(DISCOVER_WAIT).await;
+            broker.first_ping().await;
             lock(&self.tasks).push(nodes::spawn_timers(broker));
         }
         self.set_gauges(1.0, 1.0);
@@ -258,21 +280,79 @@ impl Transit {
         Ok(())
     }
 
+    /// Connects the transporter. A failure is logged and tried again every 5 s, as Moleculer,
+    /// until `stop` interrupts it; without `retry` the error ends the connect.
+    async fn open(
+        &self,
+        subscriptions: Vec<Subscription>,
+        incoming: Incoming,
+        retry: bool,
+    ) -> Result<()> {
+        let mut interrupt = self.interrupt.subscribe();
+        loop {
+            let attempt = self.tx.connect(subscriptions.clone(), incoming.clone());
+            let err = tokio::select! {
+                result = attempt => match result {
+                    Ok(()) => {
+                        self.opened.store(true, Ordering::Release);
+                        return Ok(());
+                    }
+                    Err(err) => err,
+                },
+                () = interrupted(&mut interrupt) => return Err(connect_interrupted()),
+            };
+            tracing::warn!(%err, "connection to the transporter is failed");
+            if !retry {
+                return Err(err);
+            }
+            tokio::select! {
+                () = tokio::time::sleep(RECONNECT_DELAY) => {}
+                () = interrupted(&mut interrupt) => return Err(connect_interrupted()),
+            }
+            tracing::info!("reconnecting to the transporter");
+        }
+    }
+
+    /// Ends a connect that is still trying; it fails with `CONNECT_INTERRUPTED`.
+    pub fn interrupt_connect(&self) {
+        self.interrupt.send_replace(true);
+    }
+
     pub async fn disconnect(&self, broker: &ServiceBroker) -> Result<()> {
         for task in lock(&self.tasks).drain(..) {
             task.abort();
         }
-        self.publish(PacketType::Disconnect, None, &self.header(broker))
-            .await?;
-        self.tx.disconnect().await?;
+        // Not being able to say goodbye must not keep the connection open.
+        let header = self.header(broker);
+        if let Err(err) = self.publish(PacketType::Disconnect, None, &header).await {
+            tracing::warn!(%err, "unable to send DISCONNECT");
+        }
+        // A transporter that never connected has nothing to close.
+        let closed = match self.opened.swap(false, Ordering::AcqRel) {
+            true => self.tx.disconnect().await,
+            false => Ok(()),
+        };
         self.connected.store(false, Ordering::Release);
         self.set_gauges(0.0, 0.0);
         let event = serde_json::json!({ "graceFul": true });
         broker
             .emit_internal("$transporter.disconnected", event)
             .await;
-        Ok(())
+        closed
     }
+}
+
+async fn interrupted(interrupt: &mut watch::Receiver<bool>) {
+    // The sender lives in the transit, so waiting cannot fail.
+    let _ = interrupt.wait_for(|stop| *stop).await;
+}
+
+fn connect_interrupted() -> Error {
+    Error::new(
+        "The broker was stopped while connecting to the transporter.",
+        500,
+        "CONNECT_INTERRUPTED",
+    )
 }
 
 impl ServiceBroker {
@@ -321,8 +401,11 @@ impl ServiceBroker {
         if **sender == *self.node_id() {
             match &packet {
                 Packet::Info(p) if *p.instance_id != *transit.instance_id => {
-                    // Moleculer's `broker.fatal` ends the process; this stops the broker.
+                    // Moleculer's `broker.fatal` ends the process; this stops the broker, and
+                    // `run` returns this error.
                     tracing::error!(%sender, "nodeID conflict, use unique node IDs; stopping");
+                    let reason = format!("nodeID conflict: '{sender}' is used by another node");
+                    *lock(&self.0.fatal) = Some(reason);
                     let broker = self.clone();
                     tokio::spawn(async move { broker.stop().await });
                     return;
