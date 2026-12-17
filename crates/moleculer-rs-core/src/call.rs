@@ -35,6 +35,7 @@ impl ServiceBroker {
     }
 
     /// A call; `hooks` runs it through the middlewares' `call` hooks first.
+    #[inline(always)]
     pub(crate) fn call_inner<'a>(
         &'a self,
         action: &'a str,
@@ -48,7 +49,9 @@ impl ServiceBroker {
     }
 
     /// Picks the endpoint right away, as Moleculer does, and returns the request. The common
-    /// case is the bare `invoke` future; retries, fallbacks and errors are boxed.
+    /// case is the bare `invoke` future; retries, fallbacks and errors are boxed. Inlined, so a
+    /// call with default options drops the option checks.
+    #[inline(always)]
     pub(crate) fn call_full<'a>(
         &'a self,
         action: &'a str,
