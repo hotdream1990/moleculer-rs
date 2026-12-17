@@ -1,8 +1,9 @@
 // Moleculer (Node.js) side of the interop check. Driven by run.sh.
 
-const { ServiceBroker, Errors, Middlewares } = require("moleculer");
+const { ServiceBroker, Errors, Middlewares, Strategies } = require("moleculer");
 const Validator = require("fastest-validator");
 const { PassThrough, Readable } = require("stream");
+const { isDeepStrictEqual } = require("util");
 
 // JS_URL: the JS node's own URL when it differs from the Rust node's (AMQP 1.0 over TLS).
 const url = process.env.JS_URL || process.argv[2] || "nats://127.0.0.1:4222";
@@ -137,6 +138,346 @@ broker.createService({
 // Named as Moleculer names them: `js-plain` despite version 2, and a bare `js-bare-hi`.
 broker.createService({ name: "js-plain", version: 2, settings: { $noVersionPrefix: true }, actions: { hi: () => "plain" } });
 broker.createService({ name: "js-bare", settings: { $noServiceNamePrefix: true }, actions: { "js-bare-hi": () => "bare" } });
+
+// --- Parity checks: services that the Rust node calls or emits to, and what they saw ------------
+const parity = { groups: { jsgrp: [], jsother: [] }, events: {} };
+const grpEvent = group => ({
+	group,
+	handler: ctx => parity.groups[group].push({ n: ctx.params.n, type: ctx.eventType, groups: ctx.eventGroups })
+});
+broker.createService({ name: "js-grp-a", events: { "grp.js": grpEvent("jsgrp") } });
+broker.createService({ name: "js-grp-b", events: { "grp.js": grpEvent("jsother") } });
+const noteEvent = ctx => {
+	const { eventType, eventGroups, level, caller, parentID, requestID, nodeID } = ctx;
+	parity.events[ctx.eventName] = { eventType, eventGroups, level, caller, parentID, requestID, nodeID };
+};
+broker.createService({ name: "js-evt", events: { "ev.emit": noteEvent, "ev.broadcast": noteEvent, "ev.groups": noteEvent } });
+
+// Two versions of one service: `v3.js-ver` and `beta.js-ver`.
+broker.createService({ name: "js-ver", version: 3, actions: { hi: () => "v3" } });
+broker.createService({ name: "js-ver", version: "beta", actions: { hi: () => "beta" } });
+
+const seenBy = ctx => ({ id: ctx.id, level: ctx.level, parentID: ctx.parentID, caller: ctx.caller, requestID: ctx.requestID });
+broker.createService({
+	name: "js-feat",
+	actions: {
+		inspect: seenBy,
+		async relay(ctx) {
+			return { js: seenBy(ctx), rust: await ctx.call("rust-chain.inspect") };
+		}
+	}
+});
+
+// `rust-eq` in interop_parity/options.rs is defined with the same options: its `$node.*` items
+// must get the same keys.
+const eqBulkhead = { enabled: true, concurrency: 2, maxQueueSize: 3 };
+broker.createService({
+	name: "js-eq",
+	settings: { a: 1 },
+	metadata: { m: 1 },
+	actions: {
+		plain: () => 1,
+		full: {
+			params: { n: "number" },
+			timeout: 1000,
+			cache: false,
+			visibility: "public",
+			bulkhead: eqBulkhead,
+			retryPolicy: { enabled: true, retries: 2, delay: 10, maxDelay: 1000, factor: 2 },
+			circuitBreaker: { enabled: true, threshold: 0.5, windowTime: 60, minRequestCount: 20, halfOpenTime: 10000 },
+			strategy: "Random",
+			tracing: false,
+			rest: "GET /eq/full",
+			custom: { x: 1 },
+			handler: () => 1
+		}
+	},
+	events: {
+		"js-eq.ev": {
+			group: "g1",
+			params: { n: "number" },
+			bulkhead: eqBulkhead,
+			strategy: "Random",
+			tracing: false,
+			handler() {}
+		},
+		"js-eq.ev2"() {}
+	}
+});
+
+// A node with metrics on and no transporter: what `$node.metrics` answers there.
+const metricsNode = new ServiceBroker({ nodeID: "js-metrics", logLevel: "error", metrics: { enabled: true } });
+metricsNode.createService({ name: "js-metered", actions: { ok: () => 1, fail: () => { throw new Errors.MoleculerClientError("no", 400, "JS_NO"); } } });
+
+// --- Parity checks -------------------------------------------------------------------------------
+const same = isDeepStrictEqual;
+const sorted = list => [...list].sort();
+const keys = obj => Object.keys(obj || {}).sort();
+// What a call over the transporter delivers: keys with an undefined value are gone.
+const wire = value => JSON.parse(JSON.stringify(value));
+
+// Differences between the key sets of two objects, as `label: only in js [..], only in rust [..]`.
+function keyDiff(label, js, rs) {
+	const [a, b] = [keys(js), keys(rs)];
+	const only = [a.filter(k => !b.includes(k)), b.filter(k => !a.includes(k))];
+	return only[0].length || only[1].length ? [`${label}: only in js ${only[0]}, only in rust ${only[1]}`] : [];
+}
+
+// The Rust node learns Node.js services at its own pace (over TCP, on a gossip round).
+async function rustKnows(names) {
+	for (let i = 0; i < 50; i++) {
+		const seen = await broker.call("$node.services", { skipInternal: true }, { nodeID: "rust-node" });
+		if (names.every(name => seen.some(s => s.fullName === name))) return true;
+		await delay(200);
+	}
+	return false;
+}
+
+async function parityChecks() {
+	const rustServices = ["rust-grp", "rust-grp-b", "rust-chain", "rust-err", "v2.rust-ver", "staging.rust-ver"];
+	await broker.waitForServices([...rustServices, "rust-mixed", "rust-opt", "rust-eq"], 10000);
+	const known = await rustKnows(["js-grp-a", "js-grp-b", "js-evt", "js-feat", "v3.js-ver", "beta.js-ver"]);
+	check("Rust knows the parity services of node.js", known);
+	await groupChecks();
+	await chainChecks();
+	await errorChecks();
+	await versionChecks();
+	await mixinChecks();
+	await optionChecks();
+	await listChecks();
+	await metricsShapeChecks();
+}
+
+async function groupChecks() {
+	// Node.js emits with groups; the Rust handlers have their own groups.
+	const emits = [
+		["grp.rust", 1, ["rustgrp"]],
+		["grp.rust", 2, ["jsgrp"]],
+		["grp.rust", 3, ["rustgrp", "rustother"]],
+		["grp.rust", 4],
+		["grp.def", 5, ["rust-grp"]],
+		["grp.def", 6, ["rustgrp"]]
+	];
+	for (const [name, n, groups] of emits) await broker.emit(name, { n }, groups ? { groups } : undefined);
+	await delay(500);
+	const got = await broker.call("rust-grp.seen");
+	const want = ["default:5", "rustgrp:1", "rustgrp:3", "rustgrp:4", "rustother:3", "rustother:4"];
+	check("event groups: js emit reaches only the Rust handlers of its groups", same(sorted(got.map(e => `${e.group}:${e.n}`)), want), got);
+
+	// Rust emits with groups; the JS handlers `jsgrp` and `jsother` listen to the same event.
+	const p = broker.call("rust-grp.emit", {}, { requestID: "parity-req" });
+	await p;
+	await delay(500);
+	const ns = group => sorted(parity.groups[group].map(e => e.n));
+	const reached = { jsgrp: ns("jsgrp"), jsother: ns("jsother") };
+	check(
+		"event groups: rust emit reaches only the js handlers of its groups",
+		same(reached, { jsgrp: [1, 3, 4], jsother: [2, 3, 4, 5] }),
+		reached
+	);
+	const broadcast = parity.groups.jsother.find(e => e.n === 5);
+	check("broadcast with groups: eventType and eventGroups", broadcast && broadcast.type === "broadcast" && same(broadcast.groups, ["jsother"]), broadcast);
+
+	const events = await broker.call("$node.events", { skipInternal: true }, { nodeID: "js-node" });
+	const viaRust = await broker.call("$node.events", { skipInternal: true, onlyLocal: true }, { nodeID: "rust-node" });
+	for (const [via, list] of [["js", events], ["rust", viaRust]]) {
+		const groupsOf = name => sorted(list.filter(e => e.name === name && !e.hasLocal === (via === "js")).map(e => e.group));
+		const handler = list.find(e => e.name === "grp.rust" && e.group === "rustgrp");
+		check(
+			`event group override of a Rust handler in $node.events (asked ${via})`,
+			same(groupsOf("grp.rust"), ["rustgrp", "rustother"]) && same(groupsOf("grp.def"), ["rust-grp"]) && handler.event.group === "rustgrp",
+			list.filter(e => e.name.startsWith("grp."))
+		);
+	}
+
+	// ctx.eventType and ctx.eventGroups of the events that Rust emitted in `rust-grp.emit`.
+	const seen = parity.events;
+	const kinds = { "ev.emit": ["emit", ["js-evt"]], "ev.broadcast": ["broadcast", null], "ev.groups": ["emit", ["js-evt"]] };
+	for (const [name, [type, groups]] of Object.entries(kinds)) {
+		const e = seen[name] || {};
+		check(`eventType and eventGroups of ${name} from rust`, e.eventType === type && (groups ? same(e.eventGroups, groups) : e.eventGroups == null), e);
+	}
+	const e = seen["ev.emit"] || {};
+	const child = e.level === 2 && e.caller === "rust-grp" && e.parentID === p.ctx.id && e.requestID === "parity-req" && e.nodeID === "rust-node";
+	check("event emitted by a Rust action: level, caller, parentID, requestID", child, { e, id: p.ctx.id });
+}
+
+async function chainChecks() {
+	// js -> rust -> js: the Rust handler is level 1, what it calls is level 2.
+	const p = broker.call("rust-chain.relay", {}, { requestID: "chain-req" });
+	const r = await p;
+	const rustSees = r.rust.level === 1 && r.rust.caller == null && r.rust.parentID == null && r.rust.id === p.ctx.id;
+	const jsSees = r.js.level === 2 && r.js.caller === "rust-chain" && r.js.parentID === r.rust.id;
+	check("call chain js -> rust -> js: level, parentID, caller, requestID", rustSees && jsSees && r.js.requestID === "chain-req" && r.rust.requestID === "chain-req", r);
+	// js -> js -> rust.
+	const q = broker.call("js-feat.relay");
+	const s = await q;
+	const fromJs = s.rust.level === 2 && s.rust.caller === "js-feat" && s.rust.parentID === s.js.id && s.rust.requestID === q.ctx.requestID;
+	check("call chain js -> js -> rust: level, parentID, caller, requestID", fromJs, s);
+	const named = await broker.call("rust-chain.inspect", {}, { caller: "someone" });
+	check("caller call option reaches Rust", named.caller === "someone", named);
+}
+
+// A request for an action that the node does not have, sent as a Moleculer node would send it.
+async function rawRequest(action, nodeID) {
+	const endpoint = broker.registry.getActionEndpoints("rust-greeter.hello").endpoints[0];
+	const ctx = broker.ContextFactory.create(broker, endpoint, {}, {});
+	ctx.action = { ...ctx.action, name: action };
+	ctx.nodeID = nodeID;
+	const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error("no answer")), 3000));
+	return Promise.race([broker.transit.request(ctx), timeout]);
+}
+
+async function errorChecks() {
+	const missing = { action: "rust-greeter.nope", nodeID: "rust-node" };
+	await expectError("ServiceNotFound from an unknown action on Rust", () => rawRequest(missing.action, missing.nodeID), err =>
+		err instanceof Errors.ServiceNotFoundError &&
+		err.code === 404 && err.type === "SERVICE_NOT_FOUND" && err.retryable === true &&
+		same(err.data, missing) && err.message === new Errors.ServiceNotFoundError(missing).message
+	);
+
+	// concurrency 1 and a queue of 1: the first call runs, the second waits, the third is turned away.
+	const calls = await Promise.allSettled([1, 2, 3].map(() => broker.call("rust-err.bulk")));
+	const failed = calls.filter(c => c.status === "rejected").map(c => c.reason);
+	const full = failed[0] || {};
+	// As in Moleculer, the bulkhead names the sender: a remote context's `nodeID` is the caller.
+	const data = { action: "rust-err.bulk", nodeID: "js-node" };
+	check(
+		"QueueIsFull from the bulkhead of a Rust action",
+		failed.length === 1 && full instanceof Errors.QueueIsFullError && full.code === 429 && full.type === "QUEUE_FULL" &&
+			full.retryable === true && full.data.action === data.action && full.data.nodeID === data.nodeID &&
+			full.message === new Errors.QueueIsFullError(full.data).message,
+		failed
+	);
+
+	await expectError("MaxCallLevel from the maxCallLevel option of the Rust node", () => broker.call("rust-chain.deep"), err =>
+		err instanceof Errors.MaxCallLevelError &&
+		err.code === 500 && err.type === "MAX_CALL_LEVEL" && err.retryable === false &&
+		same(err.data, { nodeID: "rust-node", level: 4 }) && err.message === new Errors.MaxCallLevelError(err.data).message
+	);
+
+	const start = Date.now();
+	await expectError("a panic in a Rust action answers an error, not a timeout", () => broker.call("rust-err.panic"), err =>
+		Date.now() - start < 2000 && err instanceof Errors.MoleculerServerError && err.code === 500 &&
+		err.nodeID === "rust-node" && /rust handler panics/.test(err.message)
+	);
+	check("Rust still answers after a panic", (await broker.call("rust-err.panic", { panic: false })) === true);
+}
+
+async function versionChecks() {
+	check("call v2.rust-ver.hi", (await broker.call("v2.rust-ver.hi")) === "v2");
+	check("call staging.rust-ver.hi", (await broker.call("staging.rust-ver.hi")) === "staging");
+	await expectError("Rust versioned service needs its version", () => broker.call("rust-ver.hi"), err => err instanceof Errors.ServiceNotFoundError);
+	const listed = broker.registry.getServiceList({}).filter(s => s.name === "rust-ver");
+	const versions = sorted(listed.map(s => `${s.fullName}=${JSON.stringify(s.version)}`));
+	check("version and fullName of Rust services", same(versions, ['staging.rust-ver="staging"', "v2.rust-ver=2"]), versions);
+	const seen = await broker.call("$node.services", { skipInternal: true, onlyLocal: true }, { nodeID: "rust-node" });
+	const answered = sorted(seen.filter(s => s.name === "rust-ver").map(s => `${s.fullName}=${JSON.stringify(s.version)}`));
+	check("version and fullName in $node.services answered by Rust", same(answered, versions), answered);
+}
+
+async function mixinChecks() {
+	const list = broker.registry.getActionEndpoints("rust-mixed.act");
+	const nodes = list ? list.endpoints.map(ep => ep.id) : [];
+	check("Rust mixin action is one endpoint", nodes.length === 1 && list.count() === 1, nodes);
+	check("Rust mixin keeps the params schema of the mixin", same(list.endpoints[0].action.params, { n: "number|integer|min:1" }), list.endpoints[0].action);
+	await expectError("mixin params validated on Rust", () => broker.call("rust-mixed.act", { n: 0 }), err =>
+		err.name === "ValidationError" && err.code === 422 && err.data[0].type === "numberMin" && err.data[0].field === "n"
+	);
+	check("service handler wins over the mixin's", (await broker.call("rust-mixed.act", { n: 1 })) === "service");
+	check("mixin action not overridden", (await broker.call("rust-mixed.kept")) === "kept");
+	await broker.emit("mix.ev", {});
+	await delay(300);
+	const ran = await broker.call("rust-mixed.events");
+	check("event handlers of the mixin and of the service both run", same(sorted(ran), ["mixin", "service"]), ran);
+}
+
+async function optionChecks() {
+	const fallback = await broker.call("rust-opt.broken");
+	check("fallback of a Rust action answers a remote caller", same(fallback, { fallback: true, type: "BROKEN" }), fallback);
+
+	const flaky = broker.registry.getActionEndpoints("rust-opt.flaky");
+	const action = flaky.endpoints[0].action;
+	check("strategy of a Rust action in INFO", action.strategy === "Random" && flaky.strategy instanceof Strategies.Random, action);
+	const retry = action.retryPolicy || {};
+	check("retryPolicy of a Rust action in INFO", retry.enabled === true && retry.retries === 2 && retry.delay === 10, retry);
+	check("retry by the policy of a Rust action, 2 retries", (await broker.call("rust-opt.flaky", { fails: 2 })) === 3);
+	await expectError("Rust retry policy gives up after its retries", () => broker.call("rust-opt.flaky", { fails: 3 }), err => err.name === "MoleculerServerError");
+
+	// `retryPolicy: { retries: 2 }` alone: Moleculer publishes just that, the caller's own options fill the rest.
+	await expectError("retries alone do not turn retries on", () => broker.call("rust-opt.partial", { fails: 1 }), err => err.name === "MoleculerServerError");
+
+	const shard = broker.registry.getActionEndpoints("rust-opt.sharded");
+	const shardOpts = shard.endpoints[0].action.strategyOptions || {};
+	check("Shard strategy and options of a Rust action in INFO", shard.strategy instanceof Strategies.Shard && shardOpts.shardKey === "id" && shardOpts.vnodes === 10, shard.endpoints[0].action);
+	check("call through the Shard strategy of a Rust action", (await broker.call("rust-opt.sharded", { id: "a" })) === true);
+}
+
+const ask = (action, params, nodeID) => broker.call(action, params, { nodeID });
+
+async function listChecks() {
+	await actionListChecks();
+	await listFlagChecks();
+}
+
+// `rust-eq` is defined like `js-eq`: a `$node.*` answer of Rust must have the keys of node.js's.
+async function actionListChecks() {
+	const diffs = [];
+	for (const withEndpoints of [false, true]) {
+		const params = { onlyLocal: true, skipInternal: true, withEndpoints };
+		const [js, rs] = [wire(await ask("$node.actions", params, "js-node")), await ask("$node.actions", params, "rust-node")];
+		for (const name of ["plain", "full"]) {
+			const [a, b] = [js.find(i => i.name === `js-eq.${name}`), rs.find(i => i.name === `rust-eq.${name}`)];
+			diffs.push(...keyDiff(`$node.actions ${name} item (withEndpoints ${withEndpoints})`, a, b));
+			diffs.push(...keyDiff(`$node.actions ${name} action`, a.action, b.action));
+			if (withEndpoints) diffs.push(...keyDiff(`$node.actions ${name} endpoint`, a.endpoints[0], b.endpoints[0]));
+		}
+	}
+	check("$node.actions answered by Rust has the keys of a JS node", diffs.length === 0, diffs);
+}
+
+
+async function listFlagChecks() {
+	const all = await ask("$node.services", {}, "rust-node");
+	const local = await ask("$node.services", { onlyLocal: true, skipInternal: true }, "rust-node");
+	const ungrouped = await ask("$node.services", { grouping: false, withActions: true }, "rust-node");
+	check(
+		"$node.services flags onlyLocal, skipInternal, grouping, withActions on Rust",
+		all.some(s => !s.local) && all.some(s => s.name.startsWith("$")) &&
+			local.length > 0 && local.every(s => s.local && !s.name.startsWith("$") && Array.isArray(s.nodes) && !("actions" in s)) &&
+			ungrouped.every(s => s.nodeID && !("nodes" in s) && s.actions && typeof s.available === "boolean"),
+		{ all: all.map(s => s.name), local: local.map(s => s.name) }
+	);
+}
+
+async function metricsShapeChecks() {
+	await metricsNode.start();
+	await metricsNode.call("js-metered.ok");
+	await metricsNode.call("js-metered.ok");
+	await metricsNode.call("js-metered.fail").catch(() => {});
+	const filter = { includes: "moleculer.request.**" };
+	const js = wire(await metricsNode.call("$node.metrics", filter));
+	await metricsNode.stop();
+	const rs = await broker.call("$node.metrics", filter, { nodeID: "rust-node" });
+	// Moleculer's key of a value: its labels in the order of `labelNames`, strings in quotes.
+	const keyOf = (names, labels) => names.map(n => (typeof labels[n] === "string" ? `"${labels[n]}"` : typeof labels[n] === "number" || typeof labels[n] === "boolean" ? labels[n] : "")).join("|");
+	const diffs = [];
+	const names = ["moleculer.request.total", "moleculer.request.active", "moleculer.request.error.total", "moleculer.request.time"];
+	for (const name of names) {
+		const [a, b] = [js.find(m => m.name === name), rs.find(m => m.name === name)];
+		if (!a || !b) {
+			diffs.push(`${name}: missing in ${a ? "rust" : "js"}`);
+			continue;
+		}
+		diffs.push(...keyDiff(`${name} metric`, a, b), ...keyDiff(`${name} value`, a.values[0], b.values[0]));
+		for (const field of ["type", "labelNames", "unit"]) if (!same(a[field], b[field])) diffs.push(`${name} ${field}: js ${JSON.stringify(a[field])}, rust ${JSON.stringify(b[field])}`);
+		for (const nested of ["quantiles", "buckets", "labels"]) {
+			if (a.values[0][nested]) diffs.push(...keyDiff(`${name} value.${nested}`, a.values[0][nested], b.values[0][nested]));
+		}
+		for (const v of b.values) if (v.key !== keyOf(b.labelNames, v.labels)) diffs.push(`${name} key ${JSON.stringify(v.key)} for labels ${JSON.stringify(v.labels)}`);
+	}
+	check("$node.metrics answered by Rust has the shape of a JS node", diffs.length === 0, diffs);
+}
 
 (async () => {
 	if (decoy) await decoy.start();
@@ -291,6 +632,8 @@ broker.createService({ name: "js-bare", settings: { $noServiceNamePrefix: true }
 	check("$node.list fields on rust", missingKeys.length === 0, missingKeys);
 	const blob = await broker.call("rust-greeter.add", { a: 2, b: 3 }, { meta: { blob: Buffer.from("ab") } });
 	check("binary meta to rust", blob === 5, blob);
+
+	await parityChecks();
 
 	await broker.emit("js.hello", { from: "js" });
 	await broker.emit("js.headers", {}, { headers: { h: "js" } });

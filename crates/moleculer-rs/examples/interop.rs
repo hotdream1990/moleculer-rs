@@ -29,6 +29,8 @@ use moleculer_rs::{
 use serde::Deserialize;
 use tokio::sync::Notify;
 
+mod interop_parity;
+
 static FAILURES: AtomicUsize = AtomicUsize::new(0);
 static FLAKY_CALLS: AtomicUsize = AtomicUsize::new(0);
 static CHECKED_EVENTS: AtomicUsize = AtomicUsize::new(0);
@@ -264,6 +266,8 @@ async fn main() -> Result<()> {
         .node_id("rust-node")
         .serializer(serializer)
         .request_timeout(Duration::from_secs(5))
+        // `rust-chain.deep` calls itself until this stops it.
+        .max_call_level(4)
         .metadata(Map::from_iter([("region".to_owned(), json!("test"))]))
         .metrics_reporter(EventReporter::new().interval(Duration::from_millis(300)))
         .middleware(ActionLogger::new().whitelist(vec!["rust-greeter.*".into()]))
@@ -292,6 +296,7 @@ async fn main() -> Result<()> {
         .service(typed_service());
     let builder = naming_services()
         .into_iter()
+        .chain(interop_parity::services())
         .fold(builder, |b, svc| b.service(svc));
     let broker = match std::env::var("TRANSPORTER").as_deref() {
         Ok("TCP") => builder.transporter(Tcp::new(TcpOptions {
@@ -356,7 +361,10 @@ async fn main() -> Result<()> {
     .build();
     broker.start().await?;
     broker
-        .wait_for_services(&["js-math", "js-plain"], Duration::from_secs(10))
+        .wait_for_services(
+            &["js-math", "js-plain", "v3.js-ver", "beta.js-ver", "js-feat"],
+            Duration::from_secs(10),
+        )
         .await?;
     // A service added at run time; the JS node removes it through `drop_late`.
     let late =
@@ -485,6 +493,8 @@ async fn main() -> Result<()> {
     broker
         .broadcast("rust.broadcast", json!({ "from": "rust" }))
         .await?;
+
+    interop_parity::checks(&broker).await;
 
     let finished = tokio::time::timeout(Duration::from_secs(20), done.notified()).await;
     check("node.js finished its checks", finished.is_ok(), "timed out");
