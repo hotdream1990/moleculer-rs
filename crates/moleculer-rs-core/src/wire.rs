@@ -1,7 +1,10 @@
 //! Decoding of payload values. MessagePack `bin` (a Node.js `Buffer`) has no JSON form, so it
 //! becomes the shape `Buffer.toJSON()` gives: `{ "type": "Buffer", "data": [...] }`.
 
-use std::{fmt, sync::Arc};
+use std::{
+    fmt,
+    sync::{Arc, OnceLock},
+};
 
 use serde::{
     Deserialize, Deserializer,
@@ -13,6 +16,36 @@ use serde_json::{Map, Number, Value, json};
 /// `Box<str>`, which allocates and copies twice; this runs for every ID of every packet.
 pub(crate) fn arc_str<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
     d.deserialize_str(ArcStr)
+}
+
+/// `ver` of a packet: nodes of one cluster send the same one, so it shares one allocation
+/// instead of making one per packet.
+pub(crate) fn protocol_ver<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<str>, D::Error> {
+    d.deserialize_str(Ver)
+}
+
+struct Ver;
+
+impl Visitor<'_> for Ver {
+    type Value = Arc<str>;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a string")
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Arc<str>, E> {
+        static SHARED: OnceLock<Arc<str>> = OnceLock::new();
+        match v == crate::packets::PROTOCOL_VERSION {
+            true => Ok(SHARED.get_or_init(|| v.into()).clone()),
+            false => Ok(Arc::from(v)),
+        }
+    }
+
+    fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Arc<str>, E> {
+        let s =
+            std::str::from_utf8(v).map_err(|_| E::invalid_value(Unexpected::Bytes(v), &self))?;
+        self.visit_str(s)
+    }
 }
 
 /// [`arc_str`] for optional fields: `null` is `None`.

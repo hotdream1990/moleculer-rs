@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use crate::{
     Error, Result, Serializer,
     error::or_default,
-    wire::{any_obj, any_value, arc_str, flag, opt_arc_str, truthy},
+    wire::{any_obj, any_value, arc_str, flag, opt_arc_str, protocol_ver, truthy},
 };
 
 pub(crate) const PROTOCOL_VERSION: &str = "5";
@@ -59,7 +59,7 @@ type Obj = Map<String, Value>;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Header {
-    #[serde(deserialize_with = "arc_str")]
+    #[serde(deserialize_with = "protocol_ver")]
     pub ver: Arc<str>,
     #[serde(deserialize_with = "arc_str")]
     pub sender: Arc<str>,
@@ -67,7 +67,7 @@ pub(crate) struct Header {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct RequestPacket {
-    #[serde(deserialize_with = "arc_str")]
+    #[serde(deserialize_with = "protocol_ver")]
     pub ver: Arc<str>,
     #[serde(deserialize_with = "arc_str")]
     pub sender: Arc<str>,
@@ -128,7 +128,7 @@ pub(crate) struct RequestPacket {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct ResponsePacket {
-    #[serde(deserialize_with = "arc_str")]
+    #[serde(deserialize_with = "protocol_ver")]
     pub ver: Arc<str>,
     #[serde(deserialize_with = "arc_str")]
     pub sender: Arc<str>,
@@ -163,7 +163,7 @@ pub(crate) struct ResponsePacket {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct EventPacket {
-    #[serde(deserialize_with = "arc_str")]
+    #[serde(deserialize_with = "protocol_ver")]
     pub ver: Arc<str>,
     #[serde(deserialize_with = "arc_str")]
     pub sender: Arc<str>,
@@ -247,7 +247,7 @@ pub(crate) struct ServiceInfo {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct InfoPacket {
-    #[serde(deserialize_with = "arc_str")]
+    #[serde(deserialize_with = "protocol_ver")]
     pub ver: Arc<str>,
     #[serde(deserialize_with = "arc_str")]
     pub sender: Arc<str>,
@@ -274,7 +274,7 @@ pub(crate) struct InfoPacket {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct HeartbeatPacket {
-    #[serde(deserialize_with = "arc_str")]
+    #[serde(deserialize_with = "protocol_ver")]
     pub ver: Arc<str>,
     #[serde(deserialize_with = "arc_str")]
     pub sender: Arc<str>,
@@ -285,7 +285,7 @@ pub(crate) struct HeartbeatPacket {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct PingPacket {
-    #[serde(deserialize_with = "arc_str")]
+    #[serde(deserialize_with = "protocol_ver")]
     pub ver: Arc<str>,
     #[serde(deserialize_with = "arc_str")]
     pub sender: Arc<str>,
