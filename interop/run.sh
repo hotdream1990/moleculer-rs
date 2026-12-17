@@ -10,6 +10,9 @@ set -uo pipefail
 cd "$(dirname "$0")"
 
 [ -d node_modules ] || npm install --no-audit --no-fund
+# TLS_CA turns TLS on in the nodes, so it is given to the TLS passes only.
+tls_ca="${TLS_CA:-}"
+unset TLS_CA
 features=(--example interop --features msgpack,cbor,etcd,tcp,redis-tls,mqtt-tls,amqp-tls,kafka-tls,compression,encryption)
 cargo build -q "${features[@]}" || exit 1
 
@@ -66,8 +69,8 @@ optional AMQP AMQP_URL "${AMQP_URL:-}"
 [ -z "${AMQP_URL:-}" ] || run JSON AMQP "$AMQP_URL" "" 1 # disableBalancer over AMQP queues
 optional Kafka KAFKA_URL "${KAFKA_URL:-}"
 # TLS passes: TLS_CA is a PEM CA trusted by both sides; *_TLS_URL point to TLS-only servers.
-if [ -n "${TLS_CA:-}" ]; then
-	export TLS_CA NODE_EXTRA_CA_CERTS="$TLS_CA"
+if [ -n "$tls_ca" ]; then
+	export TLS_CA="$tls_ca" NODE_EXTRA_CA_CERTS="$tls_ca"
 	optional Redis REDIS_TLS_URL "${REDIS_TLS_URL:-}"
 	optional MQTT MQTT_TLS_URL "${MQTT_TLS_URL:-}"
 	optional AMQP AMQP_TLS_URL "${AMQP_TLS_URL:-}"
