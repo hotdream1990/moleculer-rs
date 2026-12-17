@@ -4,34 +4,29 @@
 
 // Ported from moleculerjs/moleculer src/transporters/kafka.js
 
+mod session;
 #[cfg(feature = "tls")]
 mod tls;
 mod topics;
 
 use std::{
-    collections::HashMap,
     fmt,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
 use chrono::Utc;
-use futures_util::StreamExt;
-use moleculer_rs_core::{BoxFuture, Error, Incoming, Result, Subscription, Transporter};
-use rskafka::{
-    client::{
-        Client, ClientBuilder,
-        consumer::{StartOffset, StreamConsumerBuilder},
-        partition::{Compression, OffsetAt, PartitionClient, UnknownTopicHandling},
-    },
-    record::Record,
-};
-use tokio::task::JoinHandle;
-use topics::create_topics;
+use moleculer_rs_core::{BoxFuture, Cluster, Error, Incoming, Result, Subscription, Transporter};
+use rskafka::{client::partition::Compression, record::Record};
+use session::{Connector, Cursor, Session, Watch, unreachable, watch};
+use tokio::{sync::Notify, task::JoinHandle};
 
 /// Moleculer publishes everything to partition 0.
 const PARTITION: i32 = 0;
-const FETCH_MAX_WAIT_MS: i32 = 500;
+/// A produce that takes longer says the brokers are gone.
+const PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
+/// Gives up a first connect that hangs; the node tries again.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Kafka transporter, wire-compatible with the Moleculer JS `KafkaTransporter`.
 ///
@@ -41,14 +36,11 @@ pub struct Kafka {
     brokers: Vec<String>,
     replication_factor: i16,
     #[cfg(feature = "tls")]
-    tls: Option<Option<std::path::PathBuf>>,
-    state: Arc<Mutex<Option<State>>>,
-}
-
-struct State {
-    client: Arc<Client>,
-    producers: Arc<Mutex<HashMap<String, Arc<PartitionClient>>>>,
-    readers: Vec<JoinHandle<()>>,
+    tls: Option<tls::Files>,
+    session: Arc<Mutex<Option<Arc<Session>>>>,
+    cluster: Arc<Mutex<Option<Cluster>>>,
+    supervisor: Arc<Mutex<Option<JoinHandle<()>>>>,
+    failed: Arc<Notify>,
 }
 
 impl Kafka {
@@ -74,8 +66,11 @@ impl Kafka {
             tls: ["ssl://", "kafkas://"]
                 .iter()
                 .any(|p| brokers_src.contains(p))
-                .then_some(None),
-            state: Arc::default(),
+                .then(Default::default),
+            session: Arc::default(),
+            cluster: Arc::default(),
+            supervisor: Arc::default(),
+            failed: Arc::default(),
         }
     }
 
@@ -90,127 +85,126 @@ impl Kafka {
     #[cfg(feature = "tls")]
     #[must_use]
     pub fn tls(mut self) -> Self {
-        self.tls.get_or_insert(None);
+        self.tls.get_or_insert_default();
         self
     }
 
-    /// Connects over TLS trusting the PEM certificates in `path` instead of the native roots.
+    /// Connects over TLS trusting the PEM certificates in `path` instead of the native roots
+    /// (JS `tls.ca`).
     #[cfg(feature = "tls")]
     #[must_use]
     pub fn tls_ca_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
-        self.tls = Some(Some(path.into()));
+        self.tls.get_or_insert_default().ca = Some(path.into());
         self
     }
 
-    fn client_builder(&self) -> Result<ClientBuilder> {
-        let builder = ClientBuilder::new(self.brokers.clone());
-        #[cfg(feature = "tls")]
-        if let Some(ca) = &self.tls {
-            return Ok(builder.tls_config(tls::client_config(ca.as_deref())?));
-        }
-        Ok(builder)
+    /// Connects over TLS with a PEM client certificate (JS `tls.cert`); needs
+    /// [`tls_client_key`](Self::tls_client_key).
+    #[cfg(feature = "tls")]
+    #[must_use]
+    pub fn tls_client_cert(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.tls.get_or_insert_default().cert = Some(path.into());
+        self
     }
 
-    fn state(&self) -> MutexGuard<'_, Option<State>> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    /// PEM private key of the client certificate (JS `tls.key`).
+    #[cfg(feature = "tls")]
+    #[must_use]
+    pub fn tls_client_key(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.tls.get_or_insert_default().key = Some(path.into());
+        self
+    }
+
+    /// How to reach the brokers.
+    fn connector(&self) -> Result<Connector> {
+        Ok(Connector {
+            brokers: self.brokers.clone(),
+            replication_factor: self.replication_factor,
+            #[cfg(feature = "tls")]
+            tls: self.tls.as_ref().map(tls::client_config).transpose()?,
+        })
     }
 }
 
 impl Transporter for Kafka {
+    fn attach(&self, cluster: Cluster) {
+        *lock(&self.cluster) = Some(cluster);
+    }
+
     fn connect(
         &self,
         subscriptions: Vec<Subscription>,
         incoming: Incoming,
     ) -> BoxFuture<Result<()>> {
-        let (builder, factor) = (self.client_builder(), self.replication_factor);
-        let slot = self.state.clone();
+        let connector = self.connector();
+        let cluster = lock(&self.cluster).clone();
+        let (slot, failed) = (self.session.clone(), self.failed.clone());
+        let supervisor = self.supervisor.clone();
+        let subscriptions: Vec<(Subscription, Cursor)> = subscriptions
+            .into_iter()
+            .map(|s| (s, Cursor::new((-1).into())))
+            .collect();
         Box::pin(async move {
-            let client = Arc::new(builder?.build().await.map_err(kafka_error)?);
-            create_topics(&client, &subscriptions, factor).await?;
-            let mut readers = Vec::with_capacity(subscriptions.len());
-            // Start offsets are read now, so nothing sent after connect is missed.
-            for Subscription { topic, kind } in subscriptions {
-                let part = client
-                    .partition_client(&topic, PARTITION, UnknownTopicHandling::Retry)
-                    .await
-                    .map_err(kafka_error)?;
-                let latest = part
-                    .get_offset(OffsetAt::Latest)
-                    .await
-                    .map_err(kafka_error)?;
-                let mut stream =
-                    StreamConsumerBuilder::new(Arc::new(part), StartOffset::At(latest))
-                        .with_max_wait_ms(FETCH_MAX_WAIT_MS)
-                        .build();
-                let incoming = incoming.clone();
-                readers.push(tokio::spawn(async move {
-                    loop {
-                        match stream.next().await {
-                            Some(Ok((record, _))) => {
-                                if let Some(value) = record.record.value {
-                                    incoming(kind, &value);
-                                }
-                            }
-                            Some(Err(err)) => {
-                                tracing::warn!(%err, topic, "Kafka consumer error");
-                                tokio::time::sleep(Duration::from_secs(1)).await;
-                            }
-                            None => return,
-                        }
-                    }
-                }));
-            }
-            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(State {
-                client,
-                producers: Arc::default(),
-                readers,
-            });
+            let connector = connector?;
+            let opened = tokio::time::timeout(
+                CONNECT_TIMEOUT,
+                Session::open(&connector, &subscriptions, &incoming),
+            )
+            .await
+            .map_err(|_| Error::server("Kafka: connecting timed out"))??;
+            *lock(&slot) = Some(Arc::new(opened));
+            let task = tokio::spawn(watch(Watch {
+                connector,
+                subscriptions,
+                incoming,
+                slot,
+                cluster,
+                failed,
+            }));
+            *lock(&supervisor) = Some(task);
             Ok(())
         })
     }
 
     fn publish(&self, topic: String, data: Vec<u8>) -> BoxFuture<Result<()>> {
-        let state = self
-            .state()
-            .as_ref()
-            .map(|s| (s.client.clone(), s.producers.clone()));
+        let session = lock(&self.session).clone();
+        let failed = self.failed.clone();
         Box::pin(async move {
-            let (client, producers) =
-                state.ok_or_else(|| Error::server("Kafka transporter is not connected"))?;
-            let cached = lock(&producers).get(&topic).cloned();
-            let part = match cached {
-                Some(part) => part,
-                None => {
-                    let part = client
-                        .partition_client(&topic, PARTITION, UnknownTopicHandling::Error)
-                        .await
-                        .map_err(kafka_error)?;
-                    let part = Arc::new(part);
-                    lock(&producers).insert(topic, part.clone());
-                    part
-                }
-            };
+            let session =
+                session.ok_or_else(|| Error::server("Kafka transporter is not connected"))?;
             let record = Record {
                 key: None,
                 value: Some(data),
                 headers: Default::default(),
                 timestamp: Utc::now(),
             };
-            part.produce(vec![record], Compression::NoCompression)
-                .await
-                .map_err(kafka_error)?;
-            Ok(())
+            let sent = async {
+                let part = session.producer(&topic).await?;
+                part.produce(vec![record], Compression::NoCompression).await
+            };
+            match tokio::time::timeout(PUBLISH_TIMEOUT, sent).await {
+                Ok(Ok(_)) => Ok(()),
+                Ok(Err(err)) => {
+                    if unreachable(&err) {
+                        failed.notify_one();
+                    }
+                    Err(kafka_error(err))
+                }
+                Err(_) => {
+                    failed.notify_one();
+                    Err(Error::server("Kafka: publish timed out"))
+                }
+            }
         })
     }
 
     fn disconnect(&self) -> BoxFuture<Result<()>> {
-        let state = self.state().take();
-        Box::pin(async move {
-            for reader in state.iter().flat_map(|s| &s.readers) {
-                reader.abort();
-            }
-            Ok(())
-        })
+        if let Some(task) = lock(&self.supervisor).take() {
+            task.abort();
+        }
+        // The readers stop as the session is dropped.
+        drop(lock(&self.session).take());
+        Box::pin(async { Ok(()) })
     }
 }
 
