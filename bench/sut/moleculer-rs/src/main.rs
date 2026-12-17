@@ -72,6 +72,15 @@ where
     }
 }
 
+/// The measured call must answer 1 + 2 = 3, so a subject that fails fast cannot look quick.
+async fn expect_sum(broker: &ServiceBroker) -> Result<()> {
+    let sum = broker.call("math.add", json!({ "a": 1, "b": 2 })).await?;
+    match sum == json!(3) {
+        true => Ok(()),
+        false => Err(Error::server(format!("math.add(1, 2) answered {sum}, expected 3"))),
+    }
+}
+
 async fn local(duration: Duration, events: bool) -> Result<()> {
     let sink = Service::new("sink").event(Event::new("bench.event", |_| async { Ok(()) }));
     let broker = ServiceBroker::builder()
@@ -79,6 +88,9 @@ async fn local(duration: Duration, events: bool) -> Result<()> {
         .service(sink)
         .build();
     broker.start().await?;
+    if !events {
+        expect_sum(&broker).await?;
+    }
     let op = || async {
         if events {
             broker.emit("bench.event", json!({ "a": 1 })).await
@@ -115,6 +127,7 @@ async fn client(url: &str, duration: Duration, concurrency: usize) -> Result<()>
     broker
         .wait_for_services(&["math"], Duration::from_secs(10))
         .await?;
+    expect_sum(&broker).await?;
     load(&broker, WARMUP, concurrency).await?;
     let mut latencies = load(&broker, duration, concurrency).await?;
     latencies.sort_unstable();

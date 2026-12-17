@@ -15,6 +15,12 @@ const sink = { name: "sink", events: { "bench.event"() {} } };
 const broker = opts => new ServiceBroker({ logger: false, ...opts });
 const now = () => performance.now() / 1000;
 
+/** The measured call must answer 1 + 2 = 3, so a subject that fails fast cannot look quick. */
+async function expectSum(call) {
+	const sum = await call();
+	if (sum !== 3) throw new Error(`math.add(1, 2) answered ${JSON.stringify(sum)}, expected 3`);
+}
+
 async function count(secs, op) {
 	const end = now() + secs;
 	let ops = 0;
@@ -41,6 +47,7 @@ async function local(secs, events) {
 	const op = events
 		? () => b.emit("bench.event", { a: 1 })
 		: () => b.call("math.add", { a: 1, b: 2 });
+	if (!events) await expectSum(() => b.call("math.add", { a: 1, b: 2 }));
 	await count(WARMUP, op);
 	const ops = await count(secs, op);
 	console.log(JSON.stringify({ ops, secs }));
@@ -72,6 +79,7 @@ async function client(url, secs, concurrency) {
 	const b = broker({ nodeID: `bench-js-client-${process.pid}`, transporter: url });
 	await b.start();
 	await b.waitForServices(["math"], 10000);
+	await expectSum(() => b.call("math.add", { a: 1, b: 2 }));
 	await load(b, WARMUP, concurrency);
 	const latencies = (await load(b, secs, concurrency)).sort((x, y) => x - y);
 	const pct = p => latencies[Math.floor((latencies.length - 1) * p)];

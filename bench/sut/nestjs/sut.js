@@ -10,6 +10,12 @@ const { EventEmitterModule, EventEmitter2, OnEvent } = require("@nestjs/event-em
 const { firstValueFrom } = require("rxjs");
 
 const WARMUP = 1;
+
+/** The measured call must answer 1 + 2 = 3, so a subject that fails fast cannot look quick. */
+async function expectSum(call) {
+	const sum = await call();
+	if (sum !== 3) throw new Error(`math.add(1, 2) answered ${JSON.stringify(sum)}, expected 3`);
+}
 const CLOCK_EVERY = 256;
 
 class MathController {
@@ -85,6 +91,7 @@ async function load(client, secs, concurrency) {
 async function clientRun(url, secs, concurrency) {
 	const client = ClientProxyFactory.create(nats(url));
 	await client.connect();
+	await expectSum(() => firstValueFrom(client.send("math.add", { a: 1, b: 2 })));
 	await load(client, WARMUP, concurrency);
 	const latencies = (await load(client, secs, concurrency)).sort((x, y) => x - y);
 	const pct = p => latencies[Math.floor((latencies.length - 1) * p)];
