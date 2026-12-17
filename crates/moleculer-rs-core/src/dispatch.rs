@@ -393,19 +393,28 @@ impl ServiceBroker {
             let sent = self.emit_balanced(&base, groups).await;
             return sent.or_else(|err| swallow(err, throw));
         }
-        let sent = match endpoints.iter().any(|ep| ep.handler.is_none()) {
-            true => self.send_remote_events(&base, &endpoints, broadcast).await,
-            false => Ok(()),
-        };
-        // Remote nodes got `broadcast`; as in Moleculer, the handlers here see `broadcastLocal`.
+        // Only local handlers (the common case): nothing is sent, so nothing but the handlers'
+        // outcome is kept across the await.
+        if endpoints.iter().all(|ep| ep.handler.is_some()) {
+            self.mark_local_broadcast(&mut base, kind);
+            let handled = deliver_local(base, &endpoints, false).await;
+            return handled.or_else(|err| swallow(err, throw));
+        }
+        let sent = self.send_remote_events(&base, &endpoints, broadcast).await;
+        self.mark_local_broadcast(&mut base, kind);
+        let handled = deliver_local(base, &endpoints, false).await;
+        sent.and(handled).or_else(|err| swallow(err, throw))
+    }
+
+    /// Remote nodes got `broadcast`; as in Moleculer, the handlers here see `broadcastLocal`.
+    #[inline(always)]
+    fn mark_local_broadcast(&self, base: &mut Context, kind: EventType) {
         if kind == EventType::Broadcast
             && !self.options().disable_balancer
             && let Some(event) = base.event.as_mut()
         {
             event.kind = EventType::BroadcastLocal;
         }
-        let handled = deliver_local(base, &endpoints, false).await;
-        sent.and(handled).or_else(|err| swallow(err, throw))
     }
 }
 
@@ -437,7 +446,11 @@ pub(crate) async fn deliver_local(
         }
         ctx.service = Some(ep.def.service.clone());
         let event = ctx.event.as_ref().map(|e| e.name.clone());
-        let res = start_event(handler, ctx, remote).await;
+        // Local handlers run as they are: no guard, and no extra move of the context.
+        let res = match remote {
+            false => handler(ctx).await,
+            true => guarded_event(handler, ctx).await,
+        };
         if let Err(err) = &res {
             tracing::error!(event = event.as_deref(), %err, "event handler failed");
         }
@@ -448,7 +461,10 @@ pub(crate) async fn deliver_local(
         let mut ctx = base.clone();
         ctx.id = ctx.broker.uid();
         ctx.service = Some(ep.def.service.clone());
-        Some(start_event(handler, ctx, remote))
+        Some(match remote {
+            false => handler(ctx),
+            true => guarded_event(handler, ctx),
+        })
     });
     let mut first = Ok(());
     for err in join_all(deliveries)
@@ -465,12 +481,9 @@ pub(crate) async fn deliver_local(
     first
 }
 
-/// Starts an event handler. One from another node is guarded: a panic, while it starts or
-/// later, ends it with an error, as a throw does in Moleculer. Local ones run as they are.
-fn start_event(handler: &EventHandler, ctx: Context, remote: bool) -> BoxFuture<Result<()>> {
-    if !remote {
-        return handler(ctx);
-    }
+/// Starts an event handler from another node, guarded: a panic, while it starts or later,
+/// ends it with an error, as a throw does in Moleculer.
+fn guarded_event(handler: &EventHandler, ctx: Context) -> BoxFuture<Result<()>> {
     match panic::catch_unwind(AssertUnwindSafe(|| handler(ctx))) {
         Ok(fut) => Box::pin(async move {
             CatchPanic(fut)
