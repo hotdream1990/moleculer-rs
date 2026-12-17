@@ -26,6 +26,15 @@ impl Serializer {
             // Sized for a typical packet, so it is not grown while writing.
             Self::Json => {
                 let mut out = Vec::with_capacity(PACKET_CAPACITY);
+                #[cfg(all(
+                    feature = "simd-json",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                sonic_rs::to_writer(&mut out, value).map_err(|e| Error::server(e.to_string()))?;
+                #[cfg(not(all(
+                    feature = "simd-json",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )))]
                 serde_json::to_writer(&mut out, value)?;
                 Ok(out)
             }
