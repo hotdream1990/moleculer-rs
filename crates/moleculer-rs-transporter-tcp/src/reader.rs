@@ -34,7 +34,11 @@ impl Reader {
                     Ok((stream, _)) => {
                         tokio::spawn(self.clone().handle(stream, shutdown.clone()));
                     }
-                    Err(err) => tracing::warn!(%err, "TCP accept failed"),
+                    Err(err) => {
+                        // Out of file descriptors, say: do not spin on the same error.
+                        tracing::warn!(%err, "TCP accept failed");
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
                 },
                 _ = shutdown.changed() => break,
             }
