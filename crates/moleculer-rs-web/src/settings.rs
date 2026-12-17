@@ -6,11 +6,15 @@ use hyper::HeaderMap;
 use moleculer_rs_core::{BoxFuture, CallOptions, Context, Error, Map, Result, Value};
 
 use crate::{
+    alias_spec::AliasSpec,
     assets::Assets,
+    callback::Callback,
     etag::Etag,
     multipart::BusboyConfig,
     on_error::{ErrorReply, OnError},
     pattern::Mask,
+    query::QsOptions,
+    rate_limit::StoreFactory,
     tls::Https,
 };
 
@@ -69,6 +73,8 @@ pub struct Settings {
     pub http2: bool,
     /// How long receiving a request may take; zero turns it off. Default: 300 s.
     pub request_timeout: Duration,
+    /// Options of the query string parser (moleculer-web's `qsOptions`).
+    pub qs_options: QsOptions,
     pub(crate) middlewares: Vec<Middleware>,
     pub(crate) on_error: Option<OnError>,
 }
@@ -105,6 +111,7 @@ impl Default for Settings {
             https: None,
             http2: false,
             request_timeout: Duration::from_millis(300_000),
+            qs_options: QsOptions::default(),
             middlewares: Vec::new(),
             on_error: None,
         }
@@ -196,6 +203,12 @@ impl Settings {
     /// Sets the request timeout.
     pub fn request_timeout(mut self, timeout: Duration) -> Self {
         self.request_timeout = timeout;
+        self
+    }
+
+    /// Sets the options of the query string parser.
+    pub fn qs_options(mut self, options: QsOptions) -> Self {
+        self.qs_options = options;
         self
     }
 

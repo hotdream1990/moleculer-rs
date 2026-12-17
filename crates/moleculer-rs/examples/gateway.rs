@@ -48,7 +48,7 @@ fn routes() -> Vec<RouteConfig> {
         window: Duration::from_secs(60),
         limit: 2,
         headers: true,
-        key: None,
+        ..Default::default()
     });
     let mut plain = RouteConfig::new("/plain");
     plain.merge_params = false;

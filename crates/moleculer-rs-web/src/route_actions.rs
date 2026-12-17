@@ -2,14 +2,9 @@
 
 use std::sync::Arc;
 
-use moleculer_rs_core::{Action, Context, Error, Map, Value, Visibility, json};
+use moleculer_rs_core::{Action, Context, Error, Value, Visibility, json};
 
-use crate::{
-    auto_aliases,
-    pattern::Mask,
-    server::Server,
-    settings::{MappingPolicy, RouteConfig},
-};
+use crate::{route_json, server::Server};
 
 /// `addRoute`: `{ route, toBottom = true }`; answers with the path and name of the route.
 pub(crate) fn add(server: &Arc<Server>) -> Action {
@@ -25,12 +20,11 @@ pub(crate) fn add(server: &Arc<Server>) -> Action {
                 Some(Value::Bool(b)) => *b,
                 Some(_) => return Err(invalid("toBottom", "boolean")),
             };
-            let cfg = route_config(route);
-            let (path, name, auto) = (cfg.path.clone(), cfg.name.clone(), cfg.auto_aliases);
-            server.gateway.add_route(cfg, to_bottom);
-            if auto && let Err(err) = auto_aliases::refresh(&server.gateway, &ctx.broker).await {
-                tracing::warn!("Unable to generate the auto aliases: {err}");
-            }
+            let cfg = route_json::route_config(route)?;
+            let (path, name) = (cfg.path.clone(), cfg.name.clone());
+            server
+                .add_route(cfg, to_bottom, Some(ctx.broker.clone()))
+                .await?;
             Ok(json!({ "path": path, "name": name }))
         }
     })
@@ -64,39 +58,4 @@ fn invalid(field: &str, kind: &str) -> Error {
             "field": field,
         }])),
     )
-}
-
-/// The serializable options of a route; hooks and function aliases need Rust closures.
-fn route_config(opts: &Map<String, Value>) -> RouteConfig {
-    let text = |key: &str| opts.get(key).and_then(Value::as_str).map(str::to_owned);
-    let flag = |key: &str| opts.get(key).and_then(Value::as_bool);
-    let list = |key: &str| {
-        opts.get(key).and_then(Value::as_array).map(|items| {
-            items
-                .iter()
-                .filter_map(|i| i.as_str().map(Mask::from))
-                .collect()
-        })
-    };
-    let mut cfg = RouteConfig::new(text("path").unwrap_or_default());
-    cfg.name = text("name");
-    cfg.whitelist = list("whitelist");
-    cfg.blacklist = list("blacklist");
-    cfg.mapping_policy = match text("mappingPolicy").as_deref() {
-        Some("all") => Some(MappingPolicy::All),
-        Some("restrict") => Some(MappingPolicy::Restrict),
-        _ => None,
-    };
-    cfg.merge_params = flag("mergeParams").unwrap_or(true);
-    cfg.auto_aliases = flag("autoAliases").unwrap_or(false);
-    cfg.camel_case_names = flag("camelCaseNames").unwrap_or(false);
-    cfg.logging = flag("logging").unwrap_or(true);
-    if let Some(Value::Object(aliases)) = opts.get("aliases") {
-        for (path, action) in aliases {
-            if let Some(action) = action.as_str() {
-                cfg.aliases.push((path.clone(), action.to_owned()));
-            }
-        }
-    }
-    cfg
 }

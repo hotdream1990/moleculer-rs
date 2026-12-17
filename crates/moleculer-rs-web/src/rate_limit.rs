@@ -2,7 +2,9 @@
 
 use std::{
     collections::HashMap,
-    sync::Mutex,
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -16,8 +18,28 @@ use crate::{
     settings::{RateLimit, Request},
 };
 
-/// Counts hits per key; every window the counts start over.
-pub(crate) struct MemoryStore {
+/// The future of a [`RateLimitStore`] call.
+pub type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Counters of a rate limit, like the store classes of moleculer-web (`RateLimitStores`). Set a
+/// custom one with [`RateLimit::store`], e.g. to share the counters of several gateways.
+pub trait RateLimitStore: Send + Sync {
+    /// Counts a hit of `key` in the current window and returns its count.
+    fn inc<'a>(&'a self, key: &'a str) -> StoreFuture<'a, Result<u64, Error>>;
+
+    /// Forgets all counters; the window starts over.
+    fn reset(&self) -> StoreFuture<'_, Result<(), Error>>;
+
+    /// When the current window ends, as epoch milliseconds (`store.resetTime`); sent as
+    /// `X-Rate-Limit-Reset`.
+    fn reset_time(&self) -> u64;
+}
+
+/// Makes the store of a route from the window of its rate limit (moleculer-web's `StoreFactory`).
+pub type StoreFactory = Arc<dyn Fn(Duration) -> Arc<dyn RateLimitStore> + Send + Sync>;
+
+/// The default store: counts per key in memory; every window the counts start over.
+pub struct MemoryStore {
     window: Duration,
     state: Mutex<State>,
 }
@@ -29,7 +51,8 @@ struct State {
 }
 
 impl MemoryStore {
-    pub(crate) fn new(window: Duration) -> Self {
+    /// A store whose counters start over every `window`.
+    pub fn new(window: Duration) -> Self {
         let state = State {
             next_reset: Instant::now() + window,
             reset_ms: epoch_ms() + window.as_millis(),
@@ -41,9 +64,11 @@ impl MemoryStore {
         }
     }
 
-    /// Counts a hit; returns the count and the epoch millis the window ends at.
-    pub(crate) fn inc(&self, key: &str) -> (u64, u128) {
-        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn roll(&self, s: &mut State) {
         let now = Instant::now();
         if now >= s.next_reset {
             s.hits.clear();
@@ -52,26 +77,51 @@ impl MemoryStore {
                 s.reset_ms += self.window.as_millis().max(1);
             }
         }
+    }
+}
+
+impl RateLimitStore for MemoryStore {
+    fn inc<'a>(&'a self, key: &'a str) -> StoreFuture<'a, Result<u64, Error>> {
+        let mut s = self.lock();
+        self.roll(&mut s);
         let count = s.hits.entry(key.to_owned()).or_insert(0);
         *count += 1;
-        (*count, s.reset_ms)
+        let count = *count;
+        Box::pin(std::future::ready(Ok(count)))
+    }
+
+    fn reset(&self) -> StoreFuture<'_, Result<(), Error>> {
+        let mut s = self.lock();
+        s.hits.clear();
+        s.next_reset = Instant::now() + self.window;
+        s.reset_ms = epoch_ms() + self.window.as_millis();
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn reset_time(&self) -> u64 {
+        let mut s = self.lock();
+        self.roll(&mut s);
+        s.reset_ms as u64
     }
 }
 
 /// A route's limit with its store.
 pub(crate) struct Limiter {
     pub opts: RateLimit,
-    pub store: MemoryStore,
+    pub store: Arc<dyn RateLimitStore>,
 }
 
 impl Limiter {
     pub(crate) fn new(opts: RateLimit) -> Self {
-        let store = MemoryStore::new(opts.window);
+        let store = match &opts.store {
+            Some(factory) => factory(opts.window),
+            None => Arc::new(MemoryStore::new(opts.window)),
+        };
         Self { opts, store }
     }
 
     /// Counts the request; fails with `RateLimitExceeded` over the limit.
-    pub(crate) fn hit(&self, req: &Request, out: &mut HeaderMap) -> Result<(), Error> {
+    pub(crate) async fn hit(&self, req: &Request, out: &mut HeaderMap) -> Result<(), Error> {
         let key = match &self.opts.key {
             Some(key) => key(req),
             None => default_key(req),
@@ -79,12 +129,12 @@ impl Limiter {
         let Some(key) = key.filter(|k| !k.is_empty()) else {
             return Ok(());
         };
-        let (count, reset) = self.store.inc(&key);
+        let count = self.store.inc(&key).await?;
         let remaining = self.opts.limit as i64 - count as i64;
         if self.opts.headers {
             set_header(out, "X-Rate-Limit-Limit", &self.opts.limit.into());
             set_header(out, "X-Rate-Limit-Remaining", &remaining.max(0).into());
-            set_header(out, "X-Rate-Limit-Reset", &(reset as u64).into());
+            set_header(out, "X-Rate-Limit-Reset", &self.store.reset_time().into());
         }
         match remaining < 0 {
             true => Err(rate_limit_exceeded()),

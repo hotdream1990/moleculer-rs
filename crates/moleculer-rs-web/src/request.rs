@@ -88,5 +88,9 @@ pub(crate) fn request_of(
         remote_addr: remote,
         route: route.unwrap_or_default(),
         action: None,
+        body: None,
+        params: Value::Null,
+        alias: None,
+        action_props: Map::new(),
     }
 }

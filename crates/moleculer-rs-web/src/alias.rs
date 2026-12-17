@@ -1,15 +1,23 @@
 // Ported from moleculer-web src/alias.js: an alias maps a method and path to an action or a function.
 
+use moleculer_rs_core::Error;
+
 use crate::{
+    alias_spec::AliasSpec,
+    errors::type_error,
+    multipart::BusboyConfig,
     pattern::Pattern,
-    settings::{AliasFn, RouteConfig},
+    settings::{AliasFn, Middleware, RouteConfig},
 };
 
-/// How an alias passes the request: `svc.action`, `stream:svc.action` or `multipart:svc.action`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AliasKind {
+/// How an alias passes the request to its action (the alias `type` of moleculer-web).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AliasKind {
+    /// A plain call: `svc.action`.
     Call,
+    /// The request body is the stream of the call: `stream:svc.action`.
     Stream,
+    /// One call per file of a multipart form: `multipart:svc.action`.
     Multipart,
 }
 
@@ -25,6 +33,10 @@ pub(crate) struct Spec {
     pub path: String,
     pub full: Option<String>,
     pub kind: AliasKind,
+    /// Run in order before the call.
+    pub hooks: Vec<Middleware>,
+    /// Busboy config of the alias, already over the route's.
+    pub busboy: Option<BusboyConfig>,
 }
 
 impl Spec {
@@ -43,6 +55,8 @@ impl Spec {
             path: path.to_owned(),
             full: None,
             kind: AliasKind::Call,
+            hooks: Vec::new(),
+            busboy: None,
         }
     }
 }
@@ -58,6 +72,8 @@ pub(crate) struct Alias {
     pub action: Option<String>,
     pub handler: Option<AliasFn>,
     pub kind: AliasKind,
+    pub hooks: Vec<Middleware>,
+    pub busboy: Option<BusboyConfig>,
     /// Made from an action's `rest` property.
     pub generated: bool,
 }
@@ -69,7 +85,18 @@ impl Alias {
         format!("{:>6} {} => {target}", self.method, self.full)
     }
 
-    pub(crate) fn new(route: usize, route_path: &str, spec: Spec, target: Target) -> Self {
+    /// Whether the call runs code that gets the request: a function or hooks.
+    pub(crate) fn runs_hooks(&self) -> bool {
+        self.handler.is_some() || !self.hooks.is_empty()
+    }
+
+    /// Fails with path-to-regexp's error for a path it does not accept.
+    pub(crate) fn new(
+        route: usize,
+        route_path: &str,
+        spec: Spec,
+        target: Target,
+    ) -> Result<Self, Error> {
         let path = remove_trailing_slashes(&spec.path).to_owned();
         let mut full = spec
             .full
@@ -81,64 +108,142 @@ impl Alias {
             Target::Action(a) => (Some(a), None),
             Target::Func(f) => (None, Some(f)),
         };
-        Self {
+        Ok(Self {
             route,
             method: spec.method,
             path,
-            pattern: Pattern::new(&full),
+            pattern: Pattern::new(&full).map_err(|msg| type_error(&msg))?,
             full,
             action,
             handler,
             kind: spec.kind,
+            hooks: spec.hooks,
+            busboy: spec.busboy,
             generated: false,
-        }
+        })
     }
 }
 
-/// The aliases of a route's own config: strings, `REST` shortcuts and function aliases, in order.
-pub(crate) fn of_config(route: usize, route_path: &str, cfg: &RouteConfig) -> Vec<Alias> {
-    let mut out = Vec::new();
-    let mut funcs = cfg.fn_aliases.iter().peekable();
-    let func = |out: &mut Vec<Alias>, spec: &str, f: &AliasFn| {
-        let target = Target::Func(f.clone());
-        out.push(Alias::new(route, route_path, Spec::parse(spec), target));
+/// Where the aliases of a route are made.
+struct Scope<'a> {
+    route: usize,
+    route_path: &'a str,
+    /// The route's busboy config.
+    busboy: &'a BusboyConfig,
+}
+
+/// The aliases of a route's own config: strings, `REST` shortcuts, specs and function aliases,
+/// in order.
+pub(crate) fn of_config(
+    route: usize,
+    route_path: &str,
+    cfg: &RouteConfig,
+) -> Result<Vec<Alias>, Error> {
+    let scope = Scope {
+        route,
+        route_path,
+        busboy: &cfg.busboy_config,
     };
+    let mut out = Vec::new();
+    let mut specs = cfg.specs.iter().peekable();
     for (i, (key, action)) in cfg.aliases.iter().enumerate() {
-        while let Some((_, spec, f)) = funcs.next_if(|(at, ..)| *at <= i) {
-            func(&mut out, spec, f);
+        while let Some((_, key, spec)) = specs.next_if(|(at, ..)| *at <= i) {
+            from_spec(&mut out, &scope, key, spec)?;
         }
         if key.starts_with("REST ") {
-            let name = key.split_whitespace().nth(1).unwrap_or_default();
-            let bare = name.strip_suffix('/').unwrap_or(name);
-            let rest = [
-                ("list", format!("GET {name}")),
-                ("get", format!("GET {bare}/:id")),
-                ("create", format!("POST {name}")),
-                ("update", format!("PUT {bare}/:id")),
-                ("patch", format!("PATCH {bare}/:id")),
-                ("remove", format!("DELETE {bare}/:id")),
-            ];
-            for (op, path) in &rest {
-                out.push(action_alias(
-                    route,
-                    route_path,
-                    path,
-                    &format!("{action}.{op}"),
-                ));
-            }
+            rest_aliases(&mut out, &scope, key, action, (None, None))?;
         } else {
-            out.push(action_alias(route, route_path, key, action));
+            out.push(action_alias(&scope, key, action)?);
         }
     }
-    for (_, spec, f) in funcs {
-        func(&mut out, spec, f);
+    for (_, key, spec) in specs {
+        from_spec(&mut out, &scope, key, spec)?;
     }
-    out
+    Ok(out)
 }
 
-fn action_alias(route: usize, route_path: &str, spec: &str, action: &str) -> Alias {
-    // An action may carry a type prefix, `stream:` or `multipart:`; other types act as calls.
-    let (kind, action) = match action.find(':') {
+/// The `list`, `get`, `create`, `update`, `patch` and `remove` aliases of `"REST path"`.
+fn rest_aliases(
+    out: &mut Vec<Alias>,
+    scope: &Scope,
+    key: &str,
+    action: &str,
+    (only, except): (Option<&[String]>, Option<&[String]>),
+) -> Result<(), Error> {
+    let name = key.split_whitespace().nth(1).unwrap_or_default();
+    let bare = name.strip_suffix('/').unwrap_or(name);
+    let rest = [
+        ("list", format!("GET {name}")),
+        ("get", format!("GET {bare}/:id")),
+        ("create", format!("POST {name}")),
+        ("update", format!("PUT {bare}/:id")),
+        ("patch", format!("PATCH {bare}/:id")),
+        ("remove", format!("DELETE {bare}/:id")),
+    ];
+    for (op, path) in &rest {
+        let listed = |names: &[String]| names.iter().any(|n| n == op);
+        if only.is_some_and(|o| !listed(o)) || except.is_some_and(listed) {
+            continue;
+        }
+        out.push(action_alias(scope, path, &format!("{action}.{op}"))?);
+    }
+    Ok(())
+}
+
+/// The alias of a spec: its options over what the key says.
+fn from_spec(
+    out: &mut Vec<Alias>,
+    scope: &Scope,
+    key: &str,
+    spec: &AliasSpec,
+) -> Result<(), Error> {
+    if key.starts_with("REST ") {
+        let action = spec.action.as_deref().unwrap_or_default();
+        let only_except = (spec.only.as_deref(), spec.except.as_deref());
+        return rest_aliases(out, scope, key, action, only_except);
+    }
+    let mut made = Spec::parse(key);
+    if let Some(method) = &spec.method {
+        made.method = method.clone();
+    }
+    if let Some(path) = &spec.path {
+        made.path = path.clone();
+    }
+    made.full = spec.full_path.clone();
+    made.hooks = spec.hooks.clone();
+    made.busboy = spec.busboy.as_ref().map(|b| b.over(scope.busboy));
+    let target = match (&spec.handler, &spec.action) {
+        (Some(f), _) => Target::Func(f.clone()),
+        (None, action) => {
+            let (kind, action) = split_type(action.as_deref().unwrap_or_default());
+            made.kind = kind;
+            Target::Action(action.to_owned())
+        }
+    };
+    if let Some(kind) = spec.kind {
+        made.kind = kind;
+    }
+    out.push(Alias::new(scope.route, scope.route_path, made, target)?);
+    Ok(())
+}
+
+fn action_alias(scope: &Scope, spec: &str, action: &str) -> Result<Alias, Error> {
+    let (kind, action) = split_type(action);
+    let spec = Spec {
+        kind,
+        ..Spec::parse(spec)
+    };
+    Alias::new(
+        scope.route,
+        scope.route_path,
+        spec,
+        Target::Action(action.to_owned()),
+    )
+}
+
+/// An action may carry a type prefix, `stream:` or `multipart:`; other types act as calls.
+fn split_type(action: &str) -> (AliasKind, &str) {
+    match action.find(':') {
         Some(i) if i > 0 => {
             let kind = match &action[..i] {
                 "stream" => AliasKind::Stream,
@@ -148,12 +253,7 @@ fn action_alias(route: usize, route_path: &str, spec: &str, action: &str) -> Ali
             (kind, action.split(':').nth(1).unwrap_or_default())
         }
         _ => (AliasKind::Call, action),
-    };
-    let spec = Spec {
-        kind,
-        ..Spec::parse(spec)
-    };
-    Alias::new(route, route_path, spec, Target::Action(action.to_owned()))
+    }
 }
 
 /// Removes one slash from each side.

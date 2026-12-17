@@ -7,7 +7,7 @@ use moleculer_rs_core::{CallOptions, Error, Value, json};
 use crate::{
     alias::{self, Alias, add_slashes, normalize_path},
     auto_aliases, cors,
-    errors::bad_request,
+    errors::{ERR_UNABLE_DECODE_PARAM, bad_request},
     etag::Etag,
     multipart::BusboyConfig,
     on_error::OnError,
@@ -43,6 +43,9 @@ pub(crate) struct Route {
     pub middlewares: Vec<Middleware>,
     pub on_error: Option<OnError>,
     pub logging: bool,
+    /// Whether a hook of the route reads the params, body, alias and action of the request, so
+    /// they are put into it.
+    pub wants_req: bool,
 }
 
 /// Which routes a build logs the registration of (`logRouteRegistration`).
@@ -63,13 +66,21 @@ pub(crate) struct Router {
 pub(crate) type Params = Vec<(String, String)>;
 
 impl Router {
+    /// No routes: what a gateway whose routes do not compile serves.
+    pub(crate) fn empty() -> Self {
+        Self {
+            routes: Vec::new(),
+            aliases: Vec::new(),
+        }
+    }
+
     /// Compiles the routes; `services` is the `$node.services` list that auto aliases come from.
     pub(crate) fn build(
         settings: &Settings,
         configs: &[RouteConfig],
         services: &Value,
         register: Register,
-    ) -> Self {
+    ) -> Result<Self, Error> {
         let log = |msg: &str| log_opt(settings.log_route_registration, msg);
         let global = settings
             .path
@@ -107,7 +118,7 @@ impl Router {
                 }
             };
             let first = aliases.len();
-            aliases.extend(alias::of_config(idx, &routes[idx].path, cfg));
+            aliases.extend(alias::of_config(idx, &routes[idx].path, cfg)?);
             if logged {
                 aliases[first..]
                     .iter()
@@ -129,7 +140,7 @@ impl Router {
             }
         }
         if !settings.optimize_order {
-            return Self { routes, aliases };
+            return Ok(Self { routes, aliases });
         }
         // Optimized order: deeper paths first, then fewer params.
         let mut order: Vec<usize> = (0..routes.len()).collect();
@@ -144,7 +155,7 @@ impl Router {
         aliases.sort_by(|a, b| {
             depth_order(&a.path, &b.path).then_with(|| locale_cmp(&a.path, &b.path))
         });
-        Self { routes, aliases }
+        Ok(Self { routes, aliases })
     }
 
     /// First alias matching the URL and method, with its decoded params.
@@ -163,7 +174,7 @@ impl Router {
                     .map(|(k, raw)| match decode_strict(&raw) {
                         Some(v) => Ok((k, v)),
                         None => Err(bad_request(
-                            Some("UNABLE_DECODE_PARAM"),
+                            Some(ERR_UNABLE_DECODE_PARAM),
                             Some(json!({ "param": raw })),
                         )),
                     })
@@ -178,12 +189,13 @@ impl Router {
 fn compile(cfg: &RouteConfig, settings: &Settings, path: &str) -> Route {
     let restrict = match cfg.mapping_policy {
         Some(policy) => policy == MappingPolicy::Restrict,
-        None => !cfg.aliases.is_empty() || !cfg.fn_aliases.is_empty() || cfg.auto_aliases,
+        None => !cfg.aliases.is_empty() || !cfg.specs.is_empty() || cfg.auto_aliases,
     };
     let limit = cfg
         .rate_limit
         .clone()
         .or_else(|| settings.rate_limit.clone());
+    let limit_key = limit.as_ref().is_some_and(|l| l.key.is_some());
     Route {
         name: cfg.name.clone(),
         path: path.to_owned(),
@@ -210,6 +222,11 @@ fn compile(cfg: &RouteConfig, settings: &Settings, path: &str) -> Route {
             .collect(),
         on_error: cfg.on_error.clone(),
         logging: cfg.logging,
+        wants_req: cfg.before.is_some()
+            || cfg.after.is_some()
+            || cfg.authenticate.is_some()
+            || cfg.authorize.is_some()
+            || limit_key,
     }
 }
 

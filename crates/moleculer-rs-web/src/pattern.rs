@@ -1,5 +1,6 @@
 // Matcher for the path syntax of path-to-regexp 8: `:name`, `*name` and `{optional}` parts.
 // Matching is case-insensitive and accepts one trailing slash, like moleculer-web's routes.
+// Paths that path-to-regexp rejects are rejected with its error text.
 
 #[derive(Debug, Clone)]
 enum Atom {
@@ -18,11 +19,25 @@ enum Tok {
 #[derive(Debug)]
 pub(crate) struct Pattern(Vec<Vec<Atom>>);
 
+/// path-to-regexp stops at 256 combinations of optional groups.
+const MAX_COMBINATIONS: usize = 256;
+
 impl Pattern {
-    pub(crate) fn new(path: &str) -> Self {
-        let chars: Vec<char> = path.chars().collect();
-        let (toks, _) = parse(&chars, 0);
-        Self(expand(&toks))
+    /// Compiles `path`; the error is path-to-regexp's message for a path it does not accept.
+    pub(crate) fn new(path: &str) -> Result<Self, String> {
+        let mut lexer = Lexer {
+            chars: path.chars().collect(),
+            at: 0,
+        };
+        let build = |lexer: &mut Lexer| -> Result<Vec<Vec<Atom>>, String> {
+            let toks = lexer.consume(false)?;
+            let combos = expand(&toks)?;
+            combos.iter().try_for_each(|atoms| check_text(atoms))?;
+            Ok(combos)
+        };
+        build(&mut lexer).map(Self).map_err(|msg| {
+            format!("{msg}: {path}; visit https://git.new/pathToRegexpError for info")
+        })
     }
 
     /// Param values by name when the whole `url` matches.
@@ -34,70 +49,115 @@ impl Pattern {
     }
 }
 
-fn parse(chars: &[char], mut i: usize) -> (Vec<Tok>, usize) {
-    let mut toks = Vec::new();
-    let mut lit = String::new();
-    let flush = |lit: &mut String, toks: &mut Vec<Tok>| {
-        if !lit.is_empty() {
-            toks.push(Tok::Atom(Atom::Lit(
-                std::mem::take(lit).to_lowercase().into_bytes(),
-            )));
-        }
-    };
-    while i < chars.len() {
-        match chars[i] {
-            '\\' if i + 1 < chars.len() => {
-                lit.push(chars[i + 1]);
-                i += 2;
+struct Lexer {
+    chars: Vec<char>,
+    at: usize,
+}
+
+impl Lexer {
+    /// The tokens up to the `}` that closes a group, or to the end of the path.
+    fn consume(&mut self, in_group: bool) -> Result<Vec<Tok>, String> {
+        let mut toks = Vec::new();
+        let mut lit = String::new();
+        let flush = |lit: &mut String, toks: &mut Vec<Tok>| {
+            if !lit.is_empty() {
+                toks.push(Tok::Atom(Atom::Lit(
+                    std::mem::take(lit).to_lowercase().into_bytes(),
+                )));
             }
-            c @ (':' | '*') => {
-                let end = (i + 1..chars.len())
-                    .find(|&j| !is_ident(chars[j]))
-                    .unwrap_or(chars.len());
-                if end == i + 1 {
-                    lit.push(c);
-                    i += 1;
-                    continue;
+        };
+        while let Some(&c) = self.chars.get(self.at) {
+            self.at += 1;
+            match c {
+                '}' if in_group => {
+                    flush(&mut lit, &mut toks);
+                    return Ok(toks);
                 }
-                flush(&mut lit, &mut toks);
-                let name: String = chars[i + 1..end].iter().collect();
-                toks.push(Tok::Atom(if c == ':' {
-                    Atom::Param(name)
-                } else {
-                    Atom::Wild(name)
-                }));
-                i = end;
+                '\\' => {
+                    let Some(&next) = self.chars.get(self.at) else {
+                        return Err(format!("Unexpected end after \\ at index {}", self.at));
+                    };
+                    lit.push(next);
+                    self.at += 1;
+                }
+                ':' | '*' => {
+                    let name = self.name()?;
+                    flush(&mut lit, &mut toks);
+                    toks.push(Tok::Atom(match c {
+                        ':' => Atom::Param(name),
+                        _ => Atom::Wild(name),
+                    }));
+                }
+                '{' => {
+                    flush(&mut lit, &mut toks);
+                    toks.push(Tok::Group(self.consume(true)?));
+                }
+                '}' | '(' | ')' | '[' | ']' | '+' | '?' | '!' => {
+                    return Err(format!("Unexpected {c} at index {}", self.at - 1));
+                }
+                c => lit.push(c),
             }
-            '{' => {
-                flush(&mut lit, &mut toks);
-                let (inner, next) = parse(chars, i + 1);
-                toks.push(Tok::Group(inner));
-                i = next;
+        }
+        if in_group {
+            return Err(format!("Unexpected end at index {}, expected }}", self.at));
+        }
+        flush(&mut lit, &mut toks);
+        Ok(toks)
+    }
+
+    /// The name after `:` or `*`: an identifier or a quoted string.
+    fn name(&mut self) -> Result<String, String> {
+        let mut name = String::new();
+        match self.chars.get(self.at) {
+            Some(&c) if id_start(c) => {
+                while let Some(&c) = self.chars.get(self.at).filter(|&&c| id_continue(c)) {
+                    name.push(c);
+                    self.at += 1;
+                }
             }
-            '}' => {
-                flush(&mut lit, &mut toks);
-                return (toks, i + 1);
+            Some('"') => {
+                let quote = self.at;
+                let mut closed = false;
+                while self.at < self.chars.len() {
+                    self.at += 1;
+                    if self.chars.get(self.at) == Some(&'"') {
+                        self.at += 1;
+                        closed = true;
+                        break;
+                    }
+                    if self.chars.get(self.at) == Some(&'\\') {
+                        self.at += 1;
+                    }
+                    name.extend(self.chars.get(self.at));
+                }
+                if !closed {
+                    return Err(format!("Unterminated quote at index {quote}"));
+                }
             }
-            c => {
-                lit.push(c);
-                i += 1;
-            }
+            _ => {}
+        }
+        match name.is_empty() {
+            true => Err(format!("Missing parameter name at index {}", self.at)),
+            false => Ok(name),
         }
     }
-    flush(&mut lit, &mut toks);
-    (toks, i)
 }
 
-fn is_ident(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '$'
+/// `ID_Start` of path-to-regexp, as far as `char` tells.
+fn id_start(c: char) -> bool {
+    c == '$' || c == '_' || c.is_alphabetic()
 }
 
-fn expand(toks: &[Tok]) -> Vec<Vec<Atom>> {
+fn id_continue(c: char) -> bool {
+    id_start(c) || c.is_numeric() || c == '\u{200c}' || c == '\u{200d}'
+}
+
+fn expand(toks: &[Tok]) -> Result<Vec<Vec<Atom>>, String> {
     let mut out = vec![Vec::new()];
     for tok in toks {
         let options: Vec<Vec<Atom>> = match tok {
             Tok::Atom(a) => vec![vec![a.clone()]],
-            Tok::Group(inner) => expand(inner).into_iter().chain([Vec::new()]).collect(),
+            Tok::Group(inner) => expand(inner)?.into_iter().chain([Vec::new()]).collect(),
         };
         out = out
             .iter()
@@ -107,8 +167,31 @@ fn expand(toks: &[Tok]) -> Vec<Vec<Atom>> {
                     .map(move |o| head.iter().chain(o).cloned().collect())
             })
             .collect();
+        if out.len() > MAX_COMBINATIONS {
+            return Err("Too many path combinations".into());
+        }
     }
-    out
+    Ok(out)
+}
+
+/// A param or wildcard needs text between it and the capture before it.
+fn check_text(atoms: &[Atom]) -> Result<(), String> {
+    let (mut captured, mut text) = (false, false);
+    for atom in atoms {
+        let (name, kind) = match atom {
+            Atom::Lit(_) => {
+                text = true;
+                continue;
+            }
+            Atom::Param(n) => (n, "param"),
+            Atom::Wild(n) => (n, "wildcard"),
+        };
+        if captured && !text {
+            return Err(format!("Missing text before \"{name}\" {kind}"));
+        }
+        (captured, text) = (true, false);
+    }
+    Ok(())
 }
 
 fn go(atoms: &[Atom], s: &[u8], pos: usize, found: &mut Vec<(String, String)>) -> bool {

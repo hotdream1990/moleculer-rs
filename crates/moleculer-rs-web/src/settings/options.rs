@@ -23,6 +23,19 @@ pub struct Request {
     pub route: String,
     /// Action the request is mapped to.
     pub action: Option<String>,
+    /// The parsed body, as `req.body`. Set for the hooks that run with the call
+    /// (`on_before_call`, authentication, authorization, alias hooks, `on_after_call`, function
+    /// aliases); a middleware gets it as [`MiddlewareCall::body`].
+    pub body: Option<Value>,
+    /// The merged params the action is called with, as `req.$params`; `Null` unless the call has
+    /// such a hook.
+    pub params: Value,
+    /// The matched alias as moleculer-web prints it (`   GET /api/users => users.list`), as
+    /// `req.$alias.toString()`; only set for the same hooks.
+    pub alias: Option<String>,
+    /// The custom properties of the called action's schema (`roles`, `auth`, ...), as the extra
+    /// keys of `req.$action`; only set for the same hooks.
+    pub action_props: Map<String, Value>,
 }
 
 pub(crate) type Hook<T> =
@@ -191,6 +204,8 @@ pub struct RateLimit {
     pub headers: bool,
     /// Custom key function.
     pub key: Option<RateLimitKey>,
+    /// Makes the store of the counters, as moleculer-web's `StoreFactory`; in memory when unset.
+    pub store: Option<StoreFactory>,
 }
 
 impl Default for RateLimit {
@@ -200,9 +215,15 @@ impl Default for RateLimit {
             limit: 30,
             headers: false,
             key: None,
+            store: None,
         }
     }
 }
+
+/// body-parser's `verify`: gets the request headers and the raw body (after inflating); an error
+/// ends the request with its `code` (403 if it has none) and `type` (`entity.verify.failed` if
+/// it has none), e.g. to check the HMAC of a webhook.
+pub type VerifyFn = Callback<dyn Fn(&HeaderMap, &[u8]) -> Result<()> + Send + Sync>;
 
 /// Options of the JSON body parser (`body-parser` defaults).
 #[derive(Debug, Clone)]
@@ -215,6 +236,8 @@ pub struct JsonOptions {
     pub inflate: bool,
     /// Content types to parse, as body-parser's `type` (`type-is` syntax). Default: `application/json`.
     pub types: Option<Vec<String>>,
+    /// body-parser's `verify`.
+    pub verify: Option<VerifyFn>,
 }
 
 impl Default for JsonOptions {
@@ -224,6 +247,7 @@ impl Default for JsonOptions {
             strict: true,
             inflate: true,
             types: None,
+            verify: None,
         }
     }
 }
@@ -239,6 +263,10 @@ pub struct UrlencodedOptions {
     pub inflate: bool,
     /// Content types to parse. Default: `application/x-www-form-urlencoded`.
     pub types: Option<Vec<String>>,
+    /// Most parameters; more fails with 413. Default: 1000.
+    pub parameter_limit: usize,
+    /// body-parser's `verify`.
+    pub verify: Option<VerifyFn>,
 }
 
 impl Default for UrlencodedOptions {
@@ -248,11 +276,15 @@ impl Default for UrlencodedOptions {
             extended: false,
             inflate: true,
             types: None,
+            parameter_limit: 1000,
+            verify: None,
         }
     }
 }
 
-/// Options of the raw body parser: the body as bytes, an array of numbers in the params.
+/// Options of the raw body parser: the body as a Node.js `Buffer`, which is
+/// `{"type":"Buffer","data":[..]}` in JSON (`body` of the params with `merge_params` off, as in
+/// moleculer-web; with it on, the bytes are spread as `"0"`, `"1"`, ... into the params).
 #[derive(Debug, Clone)]
 pub struct RawOptions {
     /// Largest body in bytes.
@@ -261,6 +293,8 @@ pub struct RawOptions {
     pub inflate: bool,
     /// Content types to parse. Default: `application/octet-stream`.
     pub types: Option<Vec<String>>,
+    /// body-parser's `verify`.
+    pub verify: Option<VerifyFn>,
 }
 
 impl Default for RawOptions {
@@ -269,6 +303,7 @@ impl Default for RawOptions {
             limit: 100 * 1024,
             inflate: true,
             types: None,
+            verify: None,
         }
     }
 }
@@ -284,6 +319,8 @@ pub struct TextOptions {
     pub types: Option<Vec<String>>,
     /// Charset when the request names none. Default: `utf-8`.
     pub default_charset: String,
+    /// body-parser's `verify`.
+    pub verify: Option<VerifyFn>,
 }
 
 impl Default for TextOptions {
@@ -293,6 +330,7 @@ impl Default for TextOptions {
             inflate: true,
             types: None,
             default_charset: "utf-8".into(),
+            verify: None,
         }
     }
 }

@@ -35,10 +35,11 @@ use tokio::{
 use tokio_rustls::TlsAcceptor;
 
 use crate::{
+    auto_aliases,
     body::Deadline,
     gateway::Gateway,
     response::{Body, Resp, error_response, to_json},
-    settings::Settings,
+    settings::{RouteConfig, Settings},
     tls::Https,
 };
 
@@ -72,6 +73,8 @@ pub(crate) struct Server {
     next: AtomicU64,
     running: Mutex<Option<Running>>,
     addr: Mutex<Option<SocketAddr>>,
+    /// The broker the gateway runs in, once started; to read the services for auto aliases.
+    broker: Mutex<Option<ServiceBroker>>,
 }
 
 impl Server {
@@ -89,6 +92,7 @@ impl Server {
             next: AtomicU64::new(0),
             running: Mutex::default(),
             addr: Mutex::default(),
+            broker: Mutex::default(),
         })
     }
 
@@ -130,6 +134,7 @@ impl Server {
     }
 
     pub(crate) async fn start(self: Arc<Self>, broker: ServiceBroker) -> Result<()> {
+        *self.broker.lock().unwrap_or_else(|e| e.into_inner()) = Some(broker.clone());
         let acceptor = self
             .https
             .as_ref()
@@ -152,8 +157,32 @@ impl Server {
         Ok(())
     }
 
+    /// `addRoute`: adds or replaces a route and, for one with auto aliases, reads the services
+    /// from `broker` (the gateway's own when none is given and it has started).
+    pub(crate) async fn add_route(
+        &self,
+        route: RouteConfig,
+        to_bottom: bool,
+        broker: Option<ServiceBroker>,
+    ) -> Result<()> {
+        let auto = route.auto_aliases;
+        self.gateway.add_route(route, to_bottom)?;
+        let own = self
+            .broker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let (true, Some(broker)) = (auto, broker.or(own))
+            && let Err(err) = auto_aliases::refresh(&self.gateway, &broker).await
+        {
+            tracing::warn!("Unable to generate the auto aliases: {err}");
+        }
+        Ok(())
+    }
+
     /// Stops accepting and waits for the open connections to finish their requests.
     pub(crate) async fn stop(&self) -> Result<()> {
+        *self.broker.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let running = self
             .running
             .lock()

@@ -47,7 +47,8 @@ pub struct RouteConfig {
     pub camel_case_names: bool,
     /// Log the requests and responses of this route. Default: true.
     pub logging: bool,
-    pub(crate) fn_aliases: Vec<(usize, String, AliasFn)>,
+    /// Aliases with options and function aliases, with the number of string aliases before each.
+    pub(crate) specs: Vec<(usize, String, AliasSpec)>,
     pub(crate) middlewares: Vec<Middleware>,
     pub(crate) on_error: Option<OnError>,
     pub(crate) before: Option<BeforeCall>,
@@ -76,7 +77,7 @@ impl RouteConfig {
             auto_aliases: false,
             camel_case_names: false,
             logging: true,
-            fn_aliases: Vec::new(),
+            specs: Vec::new(),
             middlewares: Vec::new(),
             on_error: None,
             before: None,
@@ -120,8 +121,16 @@ impl RouteConfig {
         Fut: Future<Output = Result<Value>> + Send + 'static,
     {
         let at = self.aliases.len();
-        let handler: AliasFn = Arc::new(move |c, r, p| Box::pin(handler(c, r, p)));
-        self.fn_aliases.push((at, path.into(), handler));
+        self.specs.push((at, path.into(), AliasSpec::func(handler)));
+        self
+    }
+
+    /// Adds an alias with options: `"POST upload"` with a type and busboy config, `"REST users"`
+    /// with `only` or `except`, or an action with hooks that run before the call. See
+    /// [`AliasSpec`].
+    pub fn alias_spec(mut self, path: impl Into<String>, spec: AliasSpec) -> Self {
+        let at = self.aliases.len();
+        self.specs.push((at, path.into(), spec));
         self
     }
 

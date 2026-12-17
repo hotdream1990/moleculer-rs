@@ -6,6 +6,7 @@
 // Ported from moleculerjs/moleculer-web src/index.js
 
 mod alias;
+mod alias_spec;
 mod assets;
 mod auto_aliases;
 mod body;
@@ -15,7 +16,9 @@ mod cors;
 pub mod errors;
 mod etag;
 mod gateway;
+mod hooks;
 mod inflate;
+mod json_opts;
 mod list_aliases;
 mod mime;
 mod multipart;
@@ -26,6 +29,7 @@ mod rate_limit;
 mod request;
 mod response;
 mod route_actions;
+mod route_json;
 mod router;
 mod server;
 mod settings;
@@ -35,13 +39,18 @@ mod upload;
 
 use std::{net::SocketAddr, sync::Arc};
 
-use moleculer_rs_core::Service;
+use moleculer_rs_core::{Result, Service};
 
 pub use settings::{
     AfterCall, AliasFn, Authenticate, Authorize, BeforeCall, BodyParsers, Cors, Flow, JsonOptions,
     MappingPolicy, Middleware, MiddlewareCall, Origin, OriginFn, RateLimit, RateLimitKey,
-    RawOptions, Request, RouteConfig, Settings, TextOptions, UrlencodedOptions,
+    RawOptions, Request, RouteConfig, Settings, TextOptions, UrlencodedOptions, VerifyFn,
 };
+
+pub use alias::AliasKind;
+pub use alias_spec::AliasSpec;
+pub use query::QsOptions;
+pub use rate_limit::{MemoryStore, RateLimitStore, StoreFactory, StoreFuture};
 
 pub use assets::{Assets, AssetsOptions, Dotfiles, SetHeaders};
 pub use callback::Callback;
@@ -53,6 +62,7 @@ use server::Server;
 pub use tls::Https;
 
 /// The gateway service: starts the HTTP server when the broker starts, stops it with the broker.
+/// A route of the settings whose path path-to-regexp rejects fails the start of the broker.
 pub struct ApiGateway {
     settings: Settings,
     server: Arc<Server>,
@@ -68,6 +78,12 @@ impl ApiGateway {
     /// The address being served, once the broker has started.
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.server.local_addr()
+    }
+
+    /// A handle to add and remove routes while the gateway runs (moleculer-web's `addRoute` and
+    /// `removeRoute` methods); take it before the gateway becomes a service.
+    pub fn handle(&self) -> GatewayHandle {
+        GatewayHandle(self.server.clone())
     }
 
     /// The service to add to a broker; same as `Service::from`.
@@ -88,6 +104,9 @@ impl ApiGateway {
             .on_started(move |broker| {
                 let start = start.clone();
                 async move {
+                    if let Some(err) = start.gateway.init_error() {
+                        return Err(err.clone());
+                    }
                     // Services already known get their aliases before the first request.
                     if let Err(err) = auto_aliases::refresh(&start.gateway, &broker).await {
                         tracing::warn!("Unable to generate the auto aliases: {err}");
@@ -99,6 +118,26 @@ impl ApiGateway {
                 let stop = stop.clone();
                 async move { stop.stop().await }
             })
+    }
+}
+
+/// Changes the routes of a running gateway; see [`ApiGateway::handle`].
+#[derive(Clone)]
+pub struct GatewayHandle(Arc<Server>);
+
+impl GatewayHandle {
+    /// Adds a route, or replaces the one with the same name (else the same path); new routes go
+    /// to the bottom, or the top when `to_bottom` is false. Fails, changing nothing, when a path
+    /// is one path-to-regexp rejects.
+    pub async fn add_route(&self, route: RouteConfig, to_bottom: bool) -> Result<()> {
+        self.0.add_route(route, to_bottom, None).await
+    }
+
+    /// Removes the route of that name, else the one of that path; tells whether there was one.
+    pub fn remove_route(&self, name_or_path: &str) -> bool {
+        let gateway = &self.0.gateway;
+        gateway.remove_route(Some(name_or_path), None)
+            || gateway.remove_route(None, Some(name_or_path))
     }
 }
 

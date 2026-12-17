@@ -1,7 +1,11 @@
 // Ported from moleculer-web src/index.js: the `rest` action, `routeHandler`, `aliasHandler`
 // and `callAction`.
 
+mod call;
+mod routes;
+
 use std::{
+    borrow::Cow,
     net::SocketAddr,
     sync::{Arc, RwLock},
     time::Instant,
@@ -9,21 +13,19 @@ use std::{
 
 use bytes::Bytes;
 use hyper::{HeaderMap, body::Incoming, header::CONTENT_LENGTH, http::request::Parts};
-use moleculer_rs_core::{CallOptions, Context, Error, Map, Stream, Value, Visibility};
+use moleculer_rs_core::{CallOptions, Context, Error, Map, Value};
 
 use crate::{
-    alias::AliasKind,
+    alias::Alias,
     assets::{self, Assets, Served},
     body, camel, cors,
-    errors::{call_error, not_found, plain_error},
-    multipart::{self, Upload},
-    pattern::{Mask, any_match},
+    errors::not_found,
+    hooks::{self, Ended},
     query::parse_query,
-    request::{State, log_at, log_opt, request_of, split_url},
-    response::{Reply, Resp, Schema, error_response, response, set_header},
-    router::{Register, Route, Router},
-    settings::{AliasFn, Cors, Flow, MiddlewareCall, Request, RouteConfig, Settings},
-    upload,
+    request::{State, log_opt, request_of, split_url},
+    response::{Resp, error_response, set_header},
+    router::{Register, Router},
+    settings::{Cors, MiddlewareCall, RouteConfig, Settings},
 };
 
 pub(crate) struct Gateway {
@@ -33,6 +35,8 @@ pub(crate) struct Gateway {
     configs: RwLock<Vec<RouteConfig>>,
     /// The last `$node.services` list the auto aliases were made from.
     services: RwLock<Value>,
+    /// Why the routes of the settings did not compile; the gateway fails to start.
+    init_error: Option<Error>,
     cors: Option<Cors>,
     assets: Option<Assets>,
 }
@@ -40,15 +44,14 @@ pub(crate) struct Gateway {
 /// Where a request goes: the action, how the body reaches it, and the body itself.
 struct Target<'a> {
     action: &'a str,
-    handler: Option<AliasFn>,
-    defined: bool,
-    kind: AliasKind,
+    /// The matched alias; none for an action named in the URL.
+    alias: Option<&'a Alias>,
     head: bool,
-    /// The matched alias as moleculer-web prints it.
-    alias: Option<String>,
     body: Option<Incoming>,
     /// When the body must be fully received (`requestTimeout`).
     deadline: Option<Instant>,
+    /// Whether the request carries the params, body, alias and action for the hooks.
+    wants: bool,
 }
 
 impl Gateway {
@@ -57,87 +60,20 @@ impl Gateway {
             true => vec![RouteConfig::new("/")],
             false => settings.routes.clone(),
         };
-        let router = Router::build(settings, &configs, &Value::Null, Register::All);
+        let (router, init_error) =
+            match Router::build(settings, &configs, &Value::Null, Register::All) {
+                Ok(router) => (router, None),
+                Err(err) => (Router::empty(), Some(err)),
+            };
         Self {
             settings: settings.clone(),
             router: RwLock::new(Arc::new(router)),
             configs: RwLock::new(configs),
             services: RwLock::new(Value::Null),
+            init_error,
             cors: settings.cors.clone(),
             assets: settings.assets.clone(),
         }
-    }
-
-    /// The routes and aliases in use.
-    pub(crate) fn router(&self) -> Arc<Router> {
-        self.router
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
-    /// Whether any route builds its aliases from the actions' `rest` property.
-    pub(crate) fn has_auto_aliases(&self) -> bool {
-        self.configs().iter().any(|r| r.auto_aliases)
-    }
-
-    fn configs(&self) -> std::sync::RwLockReadGuard<'_, Vec<RouteConfig>> {
-        self.configs.read().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Rebuilds the routes with the auto aliases of a `$node.services` list.
-    pub(crate) fn rebuild(&self, services: &Value) {
-        *self.services.write().unwrap_or_else(|e| e.into_inner()) = services.clone();
-        self.install(services, Register::Nothing);
-    }
-
-    fn install(&self, services: &Value, register: Register) {
-        let router = Router::build(&self.settings, &self.configs(), services, register);
-        *self.router.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(router);
-    }
-
-    /// `addRoute`: replaces the route of the same name or path, else adds it.
-    pub(crate) fn add_route(&self, cfg: RouteConfig, to_bottom: bool) {
-        let at = {
-            let mut configs = self.configs.write().unwrap_or_else(|e| e.into_inner());
-            let same = |r: &RouteConfig| match (&r.name, &cfg.name) {
-                (Some(a), Some(b)) => a == b,
-                _ => r.path == cfg.path,
-            };
-            match configs.iter().position(same) {
-                Some(i) => {
-                    configs[i] = cfg;
-                    i
-                }
-                None if to_bottom => {
-                    configs.push(cfg);
-                    configs.len() - 1
-                }
-                None => {
-                    configs.insert(0, cfg);
-                    0
-                }
-            }
-        };
-        let services = self.services.read().unwrap_or_else(|e| e.into_inner());
-        self.install(&services, Register::One(at));
-    }
-
-    /// `removeRoute`: by name when given, else by path. Tells whether a route was removed.
-    pub(crate) fn remove_route(&self, name: Option<&str>, path: Option<&str>) -> bool {
-        let removed = {
-            let mut configs = self.configs.write().unwrap_or_else(|e| e.into_inner());
-            let found = configs.iter().position(|r| match name {
-                Some(n) => r.name.as_deref() == Some(n),
-                None => path == Some(r.path.as_str()),
-            });
-            found.map(|i| configs.remove(i)).is_some()
-        };
-        if removed {
-            let services = self.services.read().unwrap_or_else(|e| e.into_inner());
-            self.install(&services, Register::Nothing);
-        }
-        removed
     }
 
     /// Options of the root call of a request.
@@ -241,7 +177,9 @@ impl Gateway {
             .or(self.settings.on_error.as_ref());
         if let Some(hook) = hook {
             let (path, qs) = split_url(parts);
-            let query = qs.map(parse_query).unwrap_or_default();
+            let query = qs
+                .map(|qs| parse_query(qs, &self.settings.qs_options))
+                .unwrap_or_default();
             let req = request_of(parts, remote, path, query, route.map(|r| r.path.clone()));
             if let Some(reply) = hook(&req, &err) {
                 return reply.into_resp(st.out);
@@ -261,7 +199,9 @@ impl Gateway {
     ) -> Result<Option<Resp>, Error> {
         let original = parts.uri.path_and_query().map_or("/", |p| p.as_str());
         let (path, qs) = split_url(parts);
-        let query = qs.map(parse_query).unwrap_or_default();
+        let query = qs
+            .map(|qs| parse_query(qs, &self.settings.qs_options))
+            .unwrap_or_default();
         let method = parts.method.as_str();
         let alias_method = match method {
             "OPTIONS" => parts
@@ -299,28 +239,29 @@ impl Gateway {
         } else {
             None
         };
+        let raw = parsed.is_some()
+            && route.parsers.raw.is_some()
+            && body::takes_raw(&route.parsers, &parts.headers);
         let mut query = query;
         let mut parsed = parsed;
-        let mut headers = std::borrow::Cow::Borrowed(&parts.headers);
+        let mut headers = Cow::Borrowed(&parts.headers);
         if !route.middlewares.is_empty() {
-            let mut call = MiddlewareCall {
+            let call = MiddlewareCall {
                 ctx: ctx.clone(),
                 req: request_of(parts, remote, path, query, Some(route.path.clone())),
                 body: parsed,
                 response_headers: st.out.clone(),
             };
-            for middleware in &route.middlewares {
-                match middleware(call).await? {
-                    Flow::Next(next) => call = next,
-                    Flow::Reply(last, reply) => {
-                        return Ok(Some(reply.into_resp(last.response_headers)));
-                    }
+            match hooks::run(&route.middlewares, call).await? {
+                Ended::Answered(resp) => return Ok(Some(resp)),
+                Ended::Next(call) => {
+                    let call = *call;
+                    st.out = call.response_headers;
+                    query = call.req.query;
+                    parsed = call.body;
+                    headers = Cow::Owned(call.req.headers);
                 }
             }
-            st.out = call.response_headers;
-            query = call.req.query;
-            parsed = call.body;
-            headers = std::borrow::Cow::Owned(call.req.headers);
         }
         if let Some(resp) = self.cors_step(
             route.cors.as_ref(),
@@ -337,9 +278,24 @@ impl Gateway {
             1,
         );
         let merge = route.merge_params || name.starts_with('$');
+        // Hooks that read the request get the params, body and alias: only then they are copied.
+        let wants = route.wants_req || alias.as_ref().is_some_and(|(a, _)| a.runs_hooks());
+        let req_body = if wants { parsed.clone() } else { None };
+        let req_alias = alias.as_ref().filter(|_| wants).map(|(a, _)| a.describe());
         let mut params = Map::new();
         if merge {
             match parsed {
+                // A Node.js Buffer is merged as its indexes.
+                Some(Value::Object(mut map)) if raw => {
+                    if let Some(Value::Array(bytes)) = map.remove("data") {
+                        params.extend(
+                            bytes
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, v)| (i.to_string(), v)),
+                        );
+                    }
+                }
                 Some(Value::Object(map)) => params = map,
                 Some(Value::Array(items)) => params.extend(
                     items
@@ -354,8 +310,7 @@ impl Gateway {
             params.extend(parsed.map(|b| ("body".to_owned(), b)));
             params.insert("query".into(), Value::Object(query.clone()));
         }
-        let label = alias.as_ref().map(|(a, _)| a.describe());
-        let (action, handler, defined, kind) = match alias {
+        let (action, alias) = match alias {
             Some((alias, found)) => {
                 match route.merge_params {
                     true => params.extend(found.into_iter().map(|(k, v)| (k, Value::String(v)))),
@@ -367,8 +322,7 @@ impl Gateway {
                         params.insert("params".into(), Value::Object(found));
                     }
                 }
-                let action = alias.action.clone().unwrap_or_default();
-                (action, alias.handler.clone(), true, alias.kind)
+                (alias.action.clone().unwrap_or_default(), Some(alias))
             }
             None if route.restrict || name.is_empty() => return Ok(None),
             None => {
@@ -377,25 +331,26 @@ impl Gateway {
                     true => camel::action_name(&action),
                     false => action,
                 };
-                (action, None, false, AliasKind::Call)
+                (action, None)
             }
         };
         let mut req = request_of(parts, remote, path, query, Some(route.path.clone()));
-        if let std::borrow::Cow::Owned(changed) = headers {
+        if let Cow::Owned(changed) = headers {
             req.headers = changed;
         }
         req.action = Some(action.clone()).filter(|a| !a.is_empty());
-        let req = Arc::new(req);
-        let head = parts.method == hyper::Method::HEAD;
+        if wants {
+            req.body = req_body;
+            req.params = Value::Object(params.clone());
+            req.alias = req_alias;
+        }
         let target = Target {
             action: &action,
-            handler,
-            defined,
-            kind,
-            head,
-            alias: label,
+            alias,
+            head: parts.method == hyper::Method::HEAD,
             body,
             deadline: body::deadline(parts),
+            wants,
         };
         self.call(ctx, route, req, params, target, &mut st.out)
             .await
@@ -422,124 +377,5 @@ impl Gateway {
             headers,
             body: Bytes::new().into(),
         }))
-    }
-
-    async fn call(
-        &self,
-        ctx: &Context,
-        route: &Route,
-        req: Arc<Request>,
-        params: Map<String, Value>,
-        target: Target<'_>,
-        out: &mut HeaderMap,
-    ) -> Result<Resp, Error> {
-        let Target {
-            action,
-            handler,
-            defined,
-            kind,
-            head,
-            alias,
-            body,
-            deadline,
-        } = target;
-        // Function aliases have no action to check.
-        let blocked = |masks: &Option<Vec<Mask>>, want: bool| {
-            !action.is_empty() && masks.as_ref().is_some_and(|m| any_match(m, action) == want)
-        };
-        if blocked(&route.whitelist, false) || blocked(&route.blacklist, true) {
-            return Err(Error::service_not_found(action, None));
-        }
-        if let Some(limiter) = &route.limiter {
-            limiter.hit(&req, out)?;
-        }
-        // An action that is not published is not found; a custom property may shape the response.
-        let mut schema = Schema::default();
-        if handler.is_none() && !action.is_empty() {
-            let found = ctx
-                .broker
-                .with_action(action, |d| (d.visibility, Schema::of(&d.props)));
-            if let Some((visibility, own)) = found {
-                if visibility != Visibility::Published {
-                    return Err(Error::service_not_found(action, None));
-                }
-                schema = own;
-            }
-        }
-        let mut params = Value::Object(params);
-        if let Some(before) = &route.before {
-            params = before(ctx.clone(), req.clone(), params).await?;
-        }
-        if let Some(authenticate) = &route.authenticate {
-            let user = authenticate(ctx.clone(), req.clone()).await?;
-            ctx.meta.insert("user", user.unwrap_or(Value::Null));
-        }
-        if let Some(authorize) = &route.authorize {
-            authorize(ctx.clone(), req.clone()).await?;
-        }
-        if route.logging {
-            let call = match (&handler, &alias) {
-                (Some(_), Some(label)) => {
-                    Some(format!("   Call custom function in '{label}' alias"))
-                }
-                _ if !action.is_empty() => Some(format!("   Call '{action}' action")),
-                _ => None,
-            };
-            if let Some(line) = call {
-                log_opt(self.settings.log_request, &line);
-            }
-            if !action.is_empty() {
-                log_opt(
-                    self.settings.log_request_params,
-                    &format!("   Params: {params}"),
-                );
-            }
-        }
-        let opts = route.call_options.clone().unwrap_or_default();
-        let result: Result<(Value, Option<Stream>), Error> = match (&handler, kind, params) {
-            (Some(run), _, params) => run(ctx.clone(), req.clone(), params)
-                .await
-                .map(|v| (v, None)),
-            (None, AliasKind::Multipart, Value::Object(map)) => {
-                let up = Upload {
-                    ctx,
-                    action,
-                    defined,
-                    params: &map,
-                    opts: &opts,
-                    config: &route.busboy,
-                };
-                multipart::handle(up, &req.headers, body, deadline)
-                    .await
-                    .map(|v| (v, None))
-            }
-            (None, AliasKind::Multipart, _) => {
-                Err(plain_error("Multipart params must be an object"))
-            }
-            (None, AliasKind::Stream, params) => {
-                upload::call_stream(ctx, action, params, opts, body, deadline).await
-            }
-            (None, AliasKind::Call, params) => ctx.call_with_stream(action, params, opts).await,
-        };
-        let (mut data, stream) = result.map_err(|err| call_error(err, action, defined))?;
-        if let (Some(after), None, None) = (&route.after, &handler, &stream) {
-            data = after(ctx.clone(), req.clone(), data).await?;
-        }
-        if let (true, Some(level)) = (route.logging, self.settings.log_response_data) {
-            log_at(level, &format!("  Data: {data}"));
-        }
-        let reply = Reply {
-            head,
-            etag: &route.etag,
-            req: &req.headers,
-            schema,
-            stream,
-        };
-        Ok(response(
-            ctx.meta.to_map(),
-            std::mem::take(out),
-            &data,
-            reply,
-        ))
     }
 }

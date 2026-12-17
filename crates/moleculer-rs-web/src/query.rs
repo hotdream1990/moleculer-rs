@@ -3,8 +3,6 @@
 use moleculer_rs_core::{Map, Value};
 use percent_encoding::percent_decode_str;
 
-const PARAMETER_LIMIT: usize = 1000;
-const ARRAY_LIMIT: usize = 20;
 const PROTOTYPE_KEYS: [&str; 7] = [
     "__proto__",
     "constructor",
@@ -50,9 +48,37 @@ pub(crate) fn decode_strict(s: &str) -> Option<String> {
         .map(|c| c.into_owned())
 }
 
-/// Query string parsing: depth 5, arrays and duplicates combined, like `qs.parse`.
-pub(crate) fn parse_query(input: &str) -> Map<String, Value> {
-    parse(input, 5, false).unwrap_or_default()
+/// The `qs.parse` options of the query string (moleculer-web's `qsOptions`), with `qs` defaults.
+#[derive(Debug, Clone)]
+pub struct QsOptions {
+    /// Read `a.b=c` as `a[b]=c`. Default: false.
+    pub allow_dots: bool,
+    /// How deep `a[b][c]` nests; deeper brackets stay in the key. Default: 5.
+    pub depth: usize,
+    /// Largest array index (and number of repeated or comma separated values) that makes an
+    /// array; more makes an object keyed by index. Default: 20.
+    pub array_limit: usize,
+    /// Split `a=b,c` into an array. Default: false.
+    pub comma: bool,
+    /// Most parameters read; the others are dropped. Default: 1000.
+    pub parameter_limit: usize,
+}
+
+impl Default for QsOptions {
+    fn default() -> Self {
+        Self {
+            allow_dots: false,
+            depth: 5,
+            array_limit: 20,
+            comma: false,
+            parameter_limit: 1000,
+        }
+    }
+}
+
+/// Query string parsing: arrays and duplicates combined, like `qs.parse`.
+pub(crate) fn parse_query(input: &str, opts: &QsOptions) -> Map<String, Value> {
+    parse(input, opts, false).unwrap_or_default()
 }
 
 /// Number of `&` separated parameters, for the body parser's limit.
@@ -60,15 +86,15 @@ pub(crate) fn param_count(input: &str) -> usize {
     input.matches('&').count() + 1
 }
 
-/// `qs.parse`; `strict` fails when a key goes deeper than `depth`.
-pub(crate) fn parse(input: &str, depth: usize, strict: bool) -> Result<Map<String, Value>, ()> {
+/// `qs.parse`; `strict` fails when a key goes deeper than `opts.depth`.
+pub(crate) fn parse(input: &str, opts: &QsOptions, strict: bool) -> Result<Map<String, Value>, ()> {
     let cleaned = input
         .replace("%5B", "[")
         .replace("%5b", "[")
         .replace("%5D", "]")
         .replace("%5d", "]");
     let mut flat: Vec<(String, Value)> = Vec::new();
-    for part in cleaned.split('&').take(PARAMETER_LIMIT) {
+    for part in cleaned.split('&').take(opts.parameter_limit) {
         let eq = part.find('=');
         let pos = match (part.find("]="), eq) {
             (Some(b), Some(e)) if b + 1 != e && part[..b].contains('[') => Some(b + 1),
@@ -79,21 +105,35 @@ pub(crate) fn parse(input: &str, depth: usize, strict: bool) -> Result<Map<Strin
         if key.is_empty() {
             continue;
         }
-        let mut val = Value::String(pos.map_or_else(String::new, |p| decode(&part[p + 1..])));
+        let mut val = match pos.map(|p| &part[p + 1..]) {
+            // The raw value is split before it is decoded, so `%2C` stays in the text.
+            Some(text) if opts.comma && text.contains(',') => {
+                Value::Array(text.split(',').map(|t| Value::String(decode(t))).collect())
+            }
+            Some(text) => Value::String(decode(text)),
+            None => Value::String(String::new()),
+        };
         if key_raw.len() > 1 && key_raw.ends_with("[]") {
             val = Value::Array(vec![val]);
         }
+        if opts.comma {
+            val = overflowed(val, opts.array_limit);
+        }
         match flat.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, old)) => combine(old, val),
+            Some((_, old)) => combine(old, val, opts.array_limit),
             None => flat.push((key, val)),
         }
     }
     let mut out = Value::Object(Map::new());
     for (key, val) in flat {
-        let Some(chain) = segments(&key, depth, strict)? else {
+        let key = match opts.allow_dots {
+            true => dots_to_brackets(&key),
+            false => key,
+        };
+        let Some(chain) = segments(&key, opts.depth, strict)? else {
             continue;
         };
-        merge(&mut out, build(&chain, val));
+        merge(&mut out, build(&chain, val, opts.array_limit));
     }
     compact(&mut out);
     Ok(match out {
@@ -102,18 +142,71 @@ pub(crate) fn parse(input: &str, depth: usize, strict: bool) -> Result<Map<Strin
     })
 }
 
-fn combine(old: &mut Value, val: Value) {
+/// Adds the value of a repeated key; past `limit` values the array becomes an object by index.
+fn combine(old: &mut Value, val: Value, limit: usize) {
     let items = match val {
         Value::Array(a) => a,
         v => vec![v],
     };
     match old {
         Value::Array(a) => a.extend(items),
+        // Only a list that went over the limit is an object here.
+        Value::Object(map) => {
+            for item in items {
+                map.insert(map.len().to_string(), item);
+            }
+        }
         _ => {
             let first = std::mem::take(old);
             *old = Value::Array(std::iter::once(first).chain(items).collect());
         }
     }
+    *old = overflowed(std::mem::take(old), limit);
+}
+
+/// A list longer than `limit` as an object keyed by index, as `qs` does; other values stay.
+fn overflowed(val: Value, limit: usize) -> Value {
+    match val {
+        Value::Array(items) if items.len() > limit => Value::Object(
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(i, v)| (i.to_string(), v))
+                .collect(),
+        ),
+        v => v,
+    }
+}
+
+/// `a.b.c` as `a[b][c]` outside of brackets, for `allow_dots`.
+fn dots_to_brackets(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    let (mut out, mut depth, mut i) = (String::new(), 0, 0);
+    while i < chars.len() {
+        match chars[i] {
+            '[' => {
+                depth += 1;
+                out.push('[');
+            }
+            ']' => {
+                depth = usize::saturating_sub(depth, 1);
+                out.push(']');
+            }
+            '.' if depth == 0 && chars.get(i + 1).is_some_and(|c| !matches!(c, '.' | '[')) => {
+                let end = (i + 1..chars.len())
+                    .find(|&j| matches!(chars[j], '.' | '['))
+                    .unwrap_or(chars.len());
+                out.push('[');
+                out.extend(&chars[i + 1..end]);
+                out.push(']');
+                i = end;
+                continue;
+            }
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    out
 }
 
 /// Splits `a[b][c]` into `a`, `[b]`, `[c]`; `None` skips the key.
@@ -170,11 +263,13 @@ fn segments(key: &str, depth: usize, strict: bool) -> Result<Option<Vec<String>>
     Ok(Some(out))
 }
 
-fn build(chain: &[String], mut leaf: Value) -> Value {
+fn build(chain: &[String], mut leaf: Value, array_limit: usize) -> Value {
     for root in chain.iter().rev() {
         leaf = if root == "[]" {
             match leaf {
                 Value::Array(a) => Value::Array(a),
+                // A list that went over the limit stays the object it became.
+                obj @ Value::Object(_) => obj,
                 v => Value::Array(vec![v]),
             }
         } else {
@@ -189,7 +284,7 @@ fn build(chain: &[String], mut leaf: Value) -> Value {
             // `null` marks the holes of a sparse array (qs values are never null), so items
             // keep their index until `compact`.
             match index {
-                Some(i) if i < ARRAY_LIMIT => {
+                Some(i) if i < array_limit => {
                     let mut items = vec![Value::Null; i];
                     items.push(leaf);
                     Value::Array(items)

@@ -10,16 +10,20 @@ use hyper::{
     header::{CONTENT_LENGTH, CONTENT_TYPE},
     http::request::Parts,
 };
-use moleculer_rs_core::{Error, Value};
+use moleculer_rs_core::{Error, Value, json};
 
-use crate::{errors::body_error, inflate, mime, query, settings::BodyParsers};
+use crate::{
+    errors::body_error,
+    inflate, mime,
+    query::{self, QsOptions},
+    settings::{BodyParsers, VerifyFn},
+};
 
 const JSON_TYPE: &str = "application/json";
 const FORM_TYPE: &str = "application/x-www-form-urlencoded";
 const RAW_TYPE: &str = "application/octet-stream";
 const TEXT_TYPE: &str = "text/plain";
 const TOO_LARGE: &str = "request entity too large";
-const PARAMETER_LIMIT: usize = 1000;
 const FORM_DEPTH: usize = 32;
 const CONTEXT: usize = 10;
 
@@ -60,7 +64,7 @@ pub(crate) async fn parse(
     let Some(pick) = pick(parsers, &media) else {
         return Ok(None);
     };
-    let (kind, limit) = (pick.kind, pick.limit);
+    let (kind, limit, verify) = (pick.kind, pick.limit, pick.verify);
     let charset = ctype
         .split(';')
         .skip(1)
@@ -123,21 +127,54 @@ pub(crate) async fn parse(
     } else {
         inflate::inflate(&encoding, &raw, limit)?
     };
+    if let Some(verify) = verify {
+        (verify.0)(headers, &raw).map_err(verify_error)?;
+    }
     if kind == Kind::Raw {
-        return Ok(Some(Value::Array(
-            raw.into_iter().map(Value::from).collect(),
-        )));
+        // A Node.js `Buffer`, as it serializes to JSON.
+        let data = Value::Array(raw.into_iter().map(Value::from).collect());
+        return Ok(Some(json!({ "type": "Buffer", "data": data })));
     }
     let text = decode(&raw, &charset);
     match kind {
         Kind::Json => parse_json(&text, parsers.json.as_ref().is_some_and(|j| j.strict)),
-        Kind::Form => parse_form(
-            &text,
-            parsers.urlencoded.as_ref().is_some_and(|u| u.extended),
-        ),
+        Kind::Form => {
+            let form = parsers.urlencoded.as_ref();
+            parse_form(
+                &text,
+                form.is_some_and(|u| u.extended),
+                form.map_or(1000, |u| u.parameter_limit),
+            )
+        }
         _ => Ok(Value::String(text)),
     }
     .map(Some)
+}
+
+/// Whether the parser that takes a request with these headers is the raw one.
+pub(crate) fn takes_raw(parsers: &BodyParsers, headers: &HeaderMap) -> bool {
+    let ctype = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let media = ctype
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    pick(parsers, &media).is_some_and(|p| p.kind == Kind::Raw)
+}
+
+/// What body-parser makes of an error thrown by `verify`: a `MoleculerError` with the error's
+/// code (403 if it has none) and type (`entity.verify.failed` if it has none).
+fn verify_error(err: Error) -> Error {
+    let code = if err.code == 0 { 403 } else { err.code };
+    let kind = match err.kind.is_empty() {
+        true => "entity.verify.failed",
+        false => &err.kind,
+    };
+    body_error(err.message.clone(), code, kind)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -154,6 +191,7 @@ struct Pick<'a> {
     limit: usize,
     inflate: bool,
     default_charset: &'a str,
+    verify: Option<&'a VerifyFn>,
 }
 
 fn pick<'a>(parsers: &'a BodyParsers, media: &str) -> Option<Pick<'a>> {
@@ -161,34 +199,59 @@ fn pick<'a>(parsers: &'a BodyParsers, media: &str) -> Option<Pick<'a>> {
         Some(list) => list.iter().any(|t| type_is(media, t)),
         None => type_is(media, default),
     };
-    let make = |kind, limit, inflate, default_charset| Pick {
+    let make = |kind, limit, inflate, default_charset, verify| Pick {
         kind,
         limit,
         inflate,
         default_charset,
+        verify,
     };
     if let Some(o) = parsers
         .json
         .as_ref()
         .filter(|o| accepts(&o.types, JSON_TYPE))
     {
-        return Some(make(Kind::Json, o.limit, o.inflate, "utf-8"));
+        return Some(make(
+            Kind::Json,
+            o.limit,
+            o.inflate,
+            "utf-8",
+            o.verify.as_ref(),
+        ));
     }
     if let Some(o) = parsers
         .urlencoded
         .as_ref()
         .filter(|o| accepts(&o.types, FORM_TYPE))
     {
-        return Some(make(Kind::Form, o.limit, o.inflate, "utf-8"));
+        return Some(make(
+            Kind::Form,
+            o.limit,
+            o.inflate,
+            "utf-8",
+            o.verify.as_ref(),
+        ));
     }
     if let Some(o) = parsers.raw.as_ref().filter(|o| accepts(&o.types, RAW_TYPE)) {
-        return Some(make(Kind::Raw, o.limit, o.inflate, "utf-8"));
+        return Some(make(
+            Kind::Raw,
+            o.limit,
+            o.inflate,
+            "utf-8",
+            o.verify.as_ref(),
+        ));
     }
     let o = parsers
         .text
         .as_ref()
         .filter(|o| accepts(&o.types, TEXT_TYPE))?;
-    Some(make(Kind::Text, o.limit, o.inflate, &o.default_charset))
+    Some(make(
+        Kind::Text,
+        o.limit,
+        o.inflate,
+        &o.default_charset,
+        o.verify.as_ref(),
+    ))
 }
 
 fn unsupported_charset(charset: &str) -> Error {
@@ -315,19 +378,26 @@ async fn collect(
     })
 }
 
-fn parse_form(text: &str, extended: bool) -> Result<Value, Error> {
+fn parse_form(text: &str, extended: bool, parameter_limit: usize) -> Result<Value, Error> {
     if text.is_empty() {
         return Ok(Value::Object(Default::default()));
     }
-    if query::param_count(text) > PARAMETER_LIMIT {
+    let count = query::param_count(text);
+    if count > parameter_limit {
         return Err(body_error(
             "too many parameters",
             413,
             "parameters.too.many",
         ));
     }
-    let depth = if extended { FORM_DEPTH } else { 0 };
-    query::parse(text, depth, true)
+    // As body-parser: one array item per parameter, at least 100 when extended.
+    let opts = QsOptions {
+        depth: if extended { FORM_DEPTH } else { 0 },
+        array_limit: if extended { count.max(100) } else { count },
+        parameter_limit,
+        ..QsOptions::default()
+    };
+    query::parse(text, &opts, true)
         .map(Value::Object)
         .map_err(|()| {
             body_error(

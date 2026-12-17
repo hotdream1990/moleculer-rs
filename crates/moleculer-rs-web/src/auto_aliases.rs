@@ -115,9 +115,13 @@ fn collect(idx: usize, route: &Route, def: &Value, base: &str, out: &mut Vec<Ali
             continue;
         };
         spec.path = remove_trailing_slashes(&normalize_path(&spec.path)).to_owned();
-        let mut alias = Alias::new(idx, &route.path, spec, Target::Action(name.to_owned()));
-        alias.generated = true;
-        out.push(alias);
+        match Alias::new(idx, &route.path, spec, Target::Action(name.to_owned())) {
+            Ok(mut alias) => {
+                alias.generated = true;
+                out.push(alias);
+            }
+            Err(err) => tracing::warn!("Skipped the alias of the '{name}' action: {err}"),
+        }
     }
 }
 
@@ -138,6 +142,8 @@ fn spec_of(item: &Value, raw: &str, base: &str) -> Option<Spec> {
                 path: format!("{base}{path}"),
                 full: None,
                 kind: AliasKind::Call,
+                hooks: Vec::new(),
+                busboy: None,
             })
         }
         Value::Object(o) => {
@@ -155,6 +161,8 @@ fn spec_of(item: &Value, raw: &str, base: &str) -> Option<Spec> {
                     Some("multipart") => AliasKind::Multipart,
                     _ => AliasKind::Call,
                 },
+                hooks: Vec::new(),
+                busboy: None,
             })
         }
         _ => None,
