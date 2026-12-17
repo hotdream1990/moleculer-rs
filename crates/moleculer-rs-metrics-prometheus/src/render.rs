@@ -3,28 +3,46 @@
 use std::fmt::Write;
 
 use moleculer_rs_core::metrics::{
-    HistogramSnapshot, MetricKind, MetricRegistry, MetricSnapshot, SeriesValue,
+    HistogramSnapshot, MetricFilter, MetricKind, MetricRegistry, MetricSnapshot, SeriesValue,
 };
+
+/// Reporter options of the base reporter of Moleculer, and `defaultLabels`.
+#[derive(Clone, Default)]
+pub(crate) struct Options {
+    pub filter: MetricFilter,
+    pub prefix: String,
+    pub suffix: String,
+    /// Replaces `namespace` and `nodeID`.
+    pub default_labels: Option<Vec<(String, String)>>,
+}
 
 type Labels = [(String, String)];
 
-/// Renders all metrics in the Prometheus text format, with `namespace` and `nodeID` labels.
-pub(crate) fn render(registry: &MetricRegistry) -> String {
-    let defaults = [
-        ("namespace".to_owned(), registry.namespace().to_owned()),
-        ("nodeID".to_owned(), registry.node_id().to_owned()),
-    ];
+/// Renders the metrics in the Prometheus text format, with `namespace` and `nodeID` labels
+/// unless `default_labels` are set.
+pub(crate) fn render(registry: &MetricRegistry, opts: &Options) -> String {
+    let defaults = opts.default_labels.clone().unwrap_or_else(|| {
+        vec![
+            ("namespace".to_owned(), registry.namespace().to_owned()),
+            ("nodeID".to_owned(), registry.node_id().to_owned()),
+        ]
+    });
     let mut out = String::new();
     for metric in registry.snapshot() {
-        if !metric.series.is_empty() {
-            render_metric(&mut out, &defaults, &metric);
+        // `os.datetime.*` would add a series per second
+        if metric.series.is_empty()
+            || !opts.filter.matches_name(&metric.name)
+            || metric.name.starts_with("os.datetime")
+        {
+            continue;
         }
+        render_metric(&mut out, opts, &defaults, &metric);
     }
     out
 }
 
-fn render_metric(out: &mut String, defaults: &Labels, metric: &MetricSnapshot) {
-    let name = metric.name.replace(['.', '-'], "_");
+fn render_metric(out: &mut String, opts: &Options, defaults: &Labels, metric: &MetricSnapshot) {
+    let name = format!("{}{}{}", opts.prefix, metric.name, opts.suffix).replace(['.', '-'], "_");
     let help = if metric.description.is_empty() {
         let unit = metric.unit.as_deref().map(|u| format!(" ({u})"));
         format!("{}{}", metric.name, unit.unwrap_or_default())
@@ -90,16 +108,17 @@ fn histogram(
             &num(*v),
         );
     }
-    line(out, &format!("{name}_sum"), defaults, labels, &[], &h.sum);
-    line(
-        out,
-        &format!("{name}_count"),
-        defaults,
-        labels,
-        &[],
-        &h.count,
-    );
     if let Some(q) = q {
+        // Moleculer adds these only to histograms with quantiles
+        line(out, &format!("{name}_sum"), defaults, labels, &[], &h.sum);
+        line(
+            out,
+            &format!("{name}_count"),
+            defaults,
+            labels,
+            &[],
+            &h.count,
+        );
         let stats = [
             ("min", q.min),
             ("mean", q.mean),
@@ -135,12 +154,23 @@ fn line(
     extra: &[(&str, &str)],
     value: &dyn std::fmt::Display,
 ) {
-    let all = defaults
-        .iter()
-        .chain(labels)
+    // `Object.assign`: a repeated name keeps its first position and takes the last value
+    let mut all: Vec<(&str, &str)> =
+        Vec::with_capacity(defaults.len() + labels.len() + extra.len());
+    let named = defaults.iter().chain(labels);
+    for (k, v) in named
         .map(|(k, v)| (k.as_str(), v.as_str()))
-        .chain(extra.iter().copied());
-    let pairs: Vec<String> = all.map(|(k, v)| format!("{k}=\"{}\"", escape(v))).collect();
+        .chain(extra.iter().copied())
+    {
+        match all.iter_mut().find(|(name, _)| *name == k) {
+            Some(slot) => slot.1 = v,
+            None => all.push((k, v)),
+        }
+    }
+    let pairs: Vec<String> = all
+        .into_iter()
+        .map(|(k, v)| format!("{k}=\"{}\"", escape(v)))
+        .collect();
     let braces = if pairs.is_empty() {
         String::new()
     } else {

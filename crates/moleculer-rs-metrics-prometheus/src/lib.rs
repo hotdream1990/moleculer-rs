@@ -33,6 +33,7 @@ pub struct Prometheus {
     host: String,
     port: u16,
     path: String,
+    opts: render::Options,
     state: Arc<State>,
 }
 
@@ -48,6 +49,7 @@ impl Default for Prometheus {
             host: "0.0.0.0".into(),
             port: 3030,
             path: "/metrics".into(),
+            opts: render::Options::default(),
             state: Arc::default(),
         }
     }
@@ -77,6 +79,50 @@ impl Prometheus {
         self
     }
 
+    /// Reports only the metrics whose name matches one of these patterns (`*` and `**` wildcards).
+    pub fn includes<I, S>(mut self, patterns: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.opts.filter.includes = patterns.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Leaves out the metrics whose name matches one of these patterns.
+    pub fn excludes<I, S>(mut self, patterns: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.opts.filter.excludes = patterns.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Put in front of every metric name, before `.` and `-` become `_`.
+    pub fn metric_name_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.opts.prefix = prefix.into();
+        self
+    }
+
+    /// Put at the end of every metric name, before `.` and `-` become `_`.
+    pub fn metric_name_suffix(mut self, suffix: impl Into<String>) -> Self {
+        self.opts.suffix = suffix.into();
+        self
+    }
+
+    /// Labels added to every metric, replacing the default `namespace` and `nodeID`.
+    pub fn default_labels<I, K, V>(mut self, labels: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        let labels = labels.into_iter();
+        self.opts.default_labels = Some(labels.map(|(k, v)| (k.into(), v.into())).collect());
+        self
+    }
+
     /// The address being served, once the broker has started.
     pub fn local_addr(&self) -> Option<SocketAddr> {
         *self.state.addr.lock().unwrap_or_else(|e| e.into_inner())
@@ -88,6 +134,7 @@ impl MetricsReporter for Prometheus {
         let bind = (self.host.clone(), self.port);
         let path: Arc<str> = self.path.as_str().into();
         let state = self.state.clone();
+        let opts = Arc::new(self.opts.clone());
         Box::pin(async move {
             let listener = TcpListener::bind(bind).await.map_err(|e| {
                 Error::server(format!("Prometheus metric reporter listening error: {e}"))
@@ -97,7 +144,7 @@ impl MetricsReporter for Prometheus {
             if let Some(addr) = addr {
                 tracing::info!("Prometheus metric reporter listening on http://{addr}{path}");
             }
-            let task = tokio::spawn(accept(listener, registry, path));
+            let task = tokio::spawn(accept(listener, registry, path, opts));
             *state.task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
             Ok(())
         })
@@ -117,13 +164,18 @@ impl MetricsReporter for Prometheus {
     }
 }
 
-async fn accept(listener: TcpListener, registry: MetricRegistry, path: Arc<str>) {
+async fn accept(
+    listener: TcpListener,
+    registry: MetricRegistry,
+    path: Arc<str>,
+    opts: Arc<render::Options>,
+) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
-                let (registry, path) = (registry.clone(), path.clone());
+                let (registry, path, opts) = (registry.clone(), path.clone(), opts.clone());
                 tokio::spawn(async move {
-                    let _ = timeout(REQUEST_TIMEOUT, serve(stream, &registry, &path)).await;
+                    let _ = timeout(REQUEST_TIMEOUT, serve(stream, &registry, &path, &opts)).await;
                 });
             }
             Err(e) => {
@@ -134,7 +186,12 @@ async fn accept(listener: TcpListener, registry: MetricRegistry, path: Arc<str>)
     }
 }
 
-async fn serve(mut stream: TcpStream, registry: &MetricRegistry, path: &str) -> io::Result<()> {
+async fn serve(
+    mut stream: TcpStream,
+    registry: &MetricRegistry,
+    path: &str,
+    opts: &render::Options,
+) -> io::Result<()> {
     let mut buf = Vec::with_capacity(512);
     let mut chunk = [0u8; 512];
     while !buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() < MAX_REQUEST {
@@ -150,7 +207,7 @@ async fn serve(mut stream: TcpStream, registry: &MetricRegistry, path: &str) -> 
         (
             "200 OK",
             "text/plain; version=0.0.4; charset=utf-8",
-            render::render(registry),
+            render::render(registry, opts),
         )
     } else {
         ("404 Not Found", "text/plain", String::new())

@@ -9,7 +9,10 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::{BoxFuture, Result};
+use crate::{BoxFuture, Result, metrics::CacherMetrics};
+
+/// Local that marks a call answered from the cache, read by the tracing middleware.
+pub(crate) const CACHED_RESULT: &str = "$cachedResult";
 
 pub use keygen::Keygen;
 pub use lock::{LockOptions, Unlock};
@@ -20,6 +23,16 @@ pub(crate) use middleware::CacherMiddleware;
 pub trait Cacher: Send + Sync + 'static {
     /// Called when the broker is built, with its namespace.
     fn init(&self, _namespace: &str) {}
+
+    /// Called when the broker starts with metrics enabled. Count `get`, `set`, `del` and
+    /// `clean` with it, as Moleculer's cachers do. Default: not counted.
+    fn set_metrics(&self, _metrics: CacherMetrics) {}
+
+    /// Whether the broker cleans this cache (`**`) when the transporter connects, as the memory
+    /// cachers of Moleculer do, since `cache.clean` events may have been missed. Default: no.
+    fn clean_on_connect(&self) -> bool {
+        false
+    }
 
     /// Keys longer than this are cut and ended with a SHA-256 hash. `None` or below 44 means no limit.
     fn max_params_length(&self) -> Option<usize> {
@@ -32,8 +45,9 @@ pub trait Cacher: Send + Sync + 'static {
     /// Stores a value. `ttl` overrides the default TTL of the cacher.
     fn set(&self, key: &str, value: Value, ttl: Option<Duration>) -> BoxFuture<Result<()>>;
 
-    /// Returns the cached value and the time it has left. `None` TTL means unknown or no expiry.
-    /// Needed for `lock.stale_time`.
+    /// Returns the cached value and the time it has left. `None` TTL means unknown or no expiry;
+    /// `Some(ZERO)` means no expiry too, but is treated as stale (Redis answers `-1`, which
+    /// Moleculer's refresh logic takes as a TTL below `stale_time`). Needed for `lock.stale_time`.
     fn get_with_ttl(&self, key: &str) -> BoxFuture<Result<(Option<Value>, Option<Duration>)>> {
         let got = self.get(key);
         Box::pin(async move { Ok((got.await?, None)) })

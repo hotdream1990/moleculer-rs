@@ -4,9 +4,13 @@
 
 // Ported from moleculerjs/moleculer src/cachers/redis.js
 
-use std::{sync::OnceLock, time::Duration};
+use std::{sync::Arc, sync::OnceLock, time::Duration};
 
-use moleculer_rs_core::{BoxFuture, Cacher, Error, Keygen, Result, Unlock, Value, serde_json};
+use moleculer_rs_core::{
+    BoxFuture, Cacher, Error, Keygen, Result, Unlock, Value,
+    metrics::{CacherMetrics, CacherTimer},
+    serde_json,
+};
 use redis::{Client, aio::ConnectionManager, cmd};
 
 const SCAN_COUNT: usize = 100;
@@ -20,7 +24,8 @@ const UNLOCK: &str = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis
 #[derive(Clone)]
 pub struct RedisCacher {
     conn: ConnectionManager,
-    prefix: std::sync::Arc<OnceLock<String>>,
+    prefix: Arc<OnceLock<String>>,
+    metrics: Arc<OnceLock<CacherMetrics>>,
     custom_prefix: Option<String>,
     ttl: Option<Duration>,
     max_params_length: Option<usize>,
@@ -35,6 +40,7 @@ impl RedisCacher {
         Ok(Self {
             conn,
             prefix: Default::default(),
+            metrics: Default::default(),
             custom_prefix: None,
             ttl: None,
             max_params_length: None,
@@ -114,6 +120,10 @@ impl Cacher for RedisCacher {
         let _ = self.prefix.set(prefix);
     }
 
+    fn set_metrics(&self, metrics: CacherMetrics) {
+        let _ = self.metrics.set(metrics);
+    }
+
     fn max_params_length(&self) -> Option<usize> {
         self.max_params_length
     }
@@ -133,8 +143,12 @@ impl Cacher for RedisCacher {
                 .query_async(&mut conn)
                 .await
                 .map_err(fail)?;
-            // TTL is -1 without expiry and -2 for a missing key
-            let ttl = u64::try_from(ttl).ok().map(Duration::from_secs);
+            // TTL is -1 without expiry and -2 for a missing key. Moleculer passes -1 on and its
+            // stale refresh treats it as below `stale_time`, so it is a zero TTL here.
+            let ttl = match ttl {
+                -1 => Some(Duration::ZERO),
+                t => u64::try_from(t).ok().map(Duration::from_secs),
+            };
             Ok((data.and_then(|d| serde_json::from_slice(&d).ok()), ttl))
         })
     }
@@ -165,27 +179,36 @@ impl Cacher for RedisCacher {
 
     fn get(&self, key: &str) -> BoxFuture<Result<Option<Value>>> {
         let (mut conn, key) = (self.conn.clone(), self.prefix_str() + key);
+        let metrics = self.metrics.get().cloned();
+        let timer = metrics.as_ref().map(CacherMetrics::get);
         Box::pin(async move {
-            let data: Option<Vec<u8>> = cmd("GET")
+            let data: Result<Option<Vec<u8>>> = cmd("GET")
                 .arg(&key)
                 .query_async(&mut conn)
                 .await
-                .map_err(fail)?;
+                .map_err(fail);
+            if let (Some(m), Ok(Some(_))) = (&metrics, &data) {
+                m.found();
+            }
+            end(timer);
             // unparsable data counts as a miss
-            Ok(data.and_then(|d| serde_json::from_slice(&d).ok()))
+            Ok(data?.and_then(|d| serde_json::from_slice(&d).ok()))
         })
     }
 
     fn set(&self, key: &str, value: Value, ttl: Option<Duration>) -> BoxFuture<Result<()>> {
         let (mut conn, key) = (self.conn.clone(), self.prefix_str() + key);
         let ttl = ttl.or(self.ttl).filter(|t| !t.is_zero());
+        let timer = self.metrics.get().map(CacherMetrics::set);
         Box::pin(async move {
             let mut set = cmd("SET");
             set.arg(&key).arg(serde_json::to_vec(&value)?);
             if let Some(ttl) = ttl {
                 set.arg("PX").arg(ttl.as_millis().max(1) as u64);
             }
-            set.query_async::<()>(&mut conn).await.map_err(fail)
+            let res = set.query_async::<()>(&mut conn).await.map_err(fail);
+            end(timer);
+            res
         })
     }
 
@@ -193,15 +216,19 @@ impl Cacher for RedisCacher {
         let prefix = self.prefix_str();
         let keys: Vec<String> = keys.iter().map(|k| format!("{prefix}{k}")).collect();
         let mut conn = self.conn.clone();
+        let timer = self.metrics.get().map(CacherMetrics::del);
         Box::pin(async move {
             if keys.is_empty() {
+                end(timer);
                 return Ok(());
             }
-            cmd("DEL")
+            let res = cmd("DEL")
                 .arg(&keys)
                 .query_async::<()>(&mut conn)
                 .await
-                .map_err(fail)
+                .map_err(fail);
+            end(timer);
+            res
         })
     }
 
@@ -211,11 +238,17 @@ impl Cacher for RedisCacher {
             .map(|p| format!("{prefix}{}", p.replace("**", "*")))
             .collect();
         let mut conn = self.conn.clone();
+        let timer = self.metrics.get().map(CacherMetrics::clean);
         Box::pin(async move {
+            let mut res = Ok(());
             for pattern in patterns {
-                scan_del(&mut conn, &pattern).await?;
+                res = scan_del(&mut conn, &pattern).await;
+                if res.is_err() {
+                    break;
+                }
             }
-            Ok(())
+            end(timer);
+            res
         })
     }
 }
@@ -244,6 +277,12 @@ async fn scan_del(conn: &mut ConnectionManager, pattern: &str) -> Result<()> {
             return Ok(());
         }
         cursor = next;
+    }
+}
+
+fn end(timer: Option<CacherTimer>) {
+    if let Some(timer) = timer {
+        timer.end();
     }
 }
 

@@ -7,6 +7,8 @@ use serde_json::{Map, Value, json};
 use super::{HandlerTracing, Span, SpanOptions, SpanService, TagFields, Tracer};
 use crate::{ActionDef, ActionHandler, Context, EventDef, EventHandler, EventType, Middleware};
 
+use crate::cacher::CACHED_RESULT;
+
 /// Wraps local action and event handlers in spans.
 pub(crate) struct TracingMiddleware(pub Tracer);
 
@@ -48,11 +50,15 @@ impl Middleware for TracingMiddleware {
             ) else {
                 return next(ctx);
             };
+            // the cacher marks a cache hit in the locals, shared with this clone of the meta
+            let meta = ctx.meta.clone();
             let (fut, response) = (next(ctx), fields.response.clone());
             Box::pin(async move {
                 let res = fut.await;
                 match &res {
                     Ok(value) => {
+                        let cached = meta.local(CACHED_RESULT) == Some(Value::Bool(true));
+                        span.add_tag("fromCache", cached);
                         if let Some(r) = response.pick(value) {
                             span.add_tag("response", r);
                         }

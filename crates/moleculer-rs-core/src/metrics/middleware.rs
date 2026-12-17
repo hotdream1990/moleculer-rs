@@ -154,8 +154,9 @@ impl Middleware for MetricsMiddleware {
 
     fn local_event(&self, next: EventHandler, event: &EventDef) -> EventHandler {
         let m = self.clone();
+        // `event.service.name`: without the version, unlike the actions' full name
         let (service, group, pattern) = (
-            event.service.clone(),
+            crate::tracer::SpanService::from_full_name(&event.service).name,
             event.group.clone(),
             event.name.clone(),
         );

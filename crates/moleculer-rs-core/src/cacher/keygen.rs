@@ -54,7 +54,12 @@ pub(crate) fn cache_key(
     let prefix = format!("{action}:");
     let value_of = |key: &str| match key.strip_prefix('#') {
         Some(path) => lookup(&ctx.meta.get(path.split(['.', '[']).next()?)?, path, true),
-        None if key.starts_with('@') => None,
+        None if key.starts_with('@') => {
+            let path = &key[1..];
+            // `_.get(headers, path)`: an exact key wins, else the path is walked
+            ctx.header(path)
+                .or_else(|| lookup(&ctx.header(path.split(['.', '[']).next()?)?, path, true))
+        }
         None => lookup(&ctx.params, key, false),
     };
     let hash = |key: String| hashed(key, max_len);

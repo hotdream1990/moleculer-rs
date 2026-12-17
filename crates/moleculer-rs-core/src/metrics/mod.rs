@@ -4,6 +4,7 @@
 //! through [`ServiceBroker::metrics`](crate::ServiceBroker::metrics).
 
 mod broker;
+mod cacher;
 mod common;
 pub mod constants;
 mod core;
@@ -15,6 +16,7 @@ mod rate;
 mod registry;
 mod series;
 
+pub use cacher::{CacherMetrics, CacherTimer};
 pub use event_reporter::EventReporter;
 pub use list::MetricFilter;
 pub use metric::{

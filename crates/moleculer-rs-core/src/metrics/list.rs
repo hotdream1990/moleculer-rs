@@ -37,11 +37,15 @@ impl MetricFilter {
         }
     }
 
-    fn keeps(&self, m: &MetricSnapshot) -> bool {
-        let name = m.name.as_str();
-        (self.types.is_empty() || self.types.iter().any(|t| t == m.kind.as_str()))
-            && (self.includes.is_empty() || self.includes.iter().any(|p| matches(name, p)))
+    /// Whether a metric name passes `includes` and `excludes`, as Moleculer reporters check it.
+    pub fn matches_name(&self, name: &str) -> bool {
+        (self.includes.is_empty() || self.includes.iter().any(|p| matches(name, p)))
             && !self.excludes.iter().any(|p| matches(name, p))
+    }
+
+    fn keeps(&self, m: &MetricSnapshot) -> bool {
+        (self.types.is_empty() || self.types.iter().any(|t| t == m.kind.as_str()))
+            && self.matches_name(&m.name)
     }
 }
 

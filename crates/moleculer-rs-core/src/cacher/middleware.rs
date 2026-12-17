@@ -4,13 +4,43 @@ use std::{sync::Arc, time::Duration};
 
 use serde_json::Value;
 
-use super::{Cacher, LockOptions, keygen::cache_key, lock::DEFAULT_LOCK_TTL};
-use crate::{ActionDef, ActionHandler, Context, Middleware, Result};
+use crate::metrics::CacherMetrics;
+
+use super::{CACHED_RESULT, Cacher, LockOptions, keygen::cache_key, lock::DEFAULT_LOCK_TTL};
+use crate::{
+    ActionDef, ActionHandler, BoxFuture, Context, EmitHandler, Middleware, Result, ServiceBroker,
+};
 
 /// Serves cached results of local actions that have a cache option, as Moleculer does.
 pub(crate) struct CacherMiddleware(pub Arc<dyn Cacher>);
 
 impl Middleware for CacherMiddleware {
+    fn started(&self, broker: &ServiceBroker) -> BoxFuture<Result<()>> {
+        if let Some(registry) = broker.metrics() {
+            self.0.set_metrics(CacherMetrics::new(registry));
+        }
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// Cleans the cache once the transporter has connected, if the cacher asks for it.
+    fn broadcast_local(&self, next: EmitHandler) -> EmitHandler {
+        if !self.0.clean_on_connect() {
+            return next;
+        }
+        let cacher = self.0.clone();
+        Arc::new(move |req| {
+            if req.event == "$transporter.connected" {
+                let cacher = cacher.clone();
+                tokio::spawn(async move {
+                    if let Err(err) = cacher.clean(&["**"]).await {
+                        tracing::warn!(%err, "cache clean failed");
+                    }
+                });
+            }
+            next(req)
+        })
+    }
+
     fn local_action(&self, next: ActionHandler, action: &ActionDef) -> ActionHandler {
         let Some(opts) = action.cache.clone().filter(|o| o.enabled) else {
             return next;
@@ -38,6 +68,13 @@ impl Middleware for CacherMiddleware {
     }
 }
 
+/// `ctx.cachedResult = true`; only kept when something reads it.
+fn mark_cached(ctx: &Context) {
+    if ctx.broker.tracer().is_some() {
+        ctx.set_local(CACHED_RESULT, true);
+    }
+}
+
 async fn plain(
     cacher: Arc<dyn Cacher>,
     next: ActionHandler,
@@ -46,7 +83,10 @@ async fn plain(
     ttl: Option<Duration>,
 ) -> Result<Value> {
     match cacher.get(&key).await {
-        Ok(Some(hit)) => return Ok(hit),
+        Ok(Some(hit)) => {
+            mark_cached(&ctx);
+            return Ok(hit);
+        }
         Ok(None) => {}
         Err(err) => tracing::warn!(%key, %err, "cache get failed"),
     }
@@ -84,7 +124,10 @@ async fn locked(
         None => cacher.get(&key).await,
     };
     match found {
-        Ok(Some(hit)) => return Ok(hit),
+        Ok(Some(hit)) => {
+            mark_cached(&ctx);
+            return Ok(hit);
+        }
         Ok(None) => {}
         Err(err) => tracing::warn!(%key, %err, "cache get failed"),
     }
@@ -97,6 +140,7 @@ async fn locked(
         }
     };
     if let Ok(Some(hit)) = cacher.get(&key).await {
+        mark_cached(&ctx);
         return Ok(hit);
     }
     let result = next(ctx).await?;

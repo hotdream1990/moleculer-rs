@@ -3,14 +3,18 @@
 use std::{
     collections::{BTreeMap, HashMap},
     future::ready,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
 use serde_json::Value;
 
 use super::{Cacher, Keygen, Unlock, lock::KeyLock};
-use crate::{BoxFuture, Result, pattern::matches};
+use crate::{
+    BoxFuture, Result,
+    metrics::{CacherMetrics, CacherTimer},
+    pattern::matches,
+};
 
 /// Expired entries are swept from the map every this many writes.
 const SWEEP_EVERY: u64 = 256;
@@ -39,6 +43,7 @@ struct Store {
     /// Reading an entry restarts its TTL.
     refresh: bool,
     locks: Arc<KeyLock>,
+    metrics: OnceLock<CacherMetrics>,
 }
 
 impl Store {
@@ -49,6 +54,7 @@ impl Store {
             ttl,
             refresh,
             locks: Arc::default(),
+            metrics: OnceLock::new(),
         })
     }
 
@@ -57,19 +63,39 @@ impl Store {
     }
 
     fn get(&self, key: &str) -> Option<Value> {
-        self.get_with_ttl(key).map(|(value, _)| value)
+        let Some(metrics) = self.metrics.get() else {
+            return self.lookup(key).0.map(|(value, _)| value);
+        };
+        let timer = metrics.get();
+        let (hit, expired) = self.lookup(key);
+        // Moleculer's memory cacher counts an expired entry as found, the LRU one does not
+        if hit.is_some() || (expired && self.max.is_none()) {
+            metrics.found();
+        }
+        if expired && self.max.is_none() {
+            metrics.expired(1);
+        }
+        timer.end();
+        hit.map(|(value, _)| value)
     }
 
-    /// The value and its remaining time, measured before a TTL refresh.
+    /// The value and its remaining time, measured before a TTL refresh. Not counted.
     fn get_with_ttl(&self, key: &str) -> Option<(Value, Option<Duration>)> {
+        self.lookup(key).0
+    }
+
+    /// The entry, and whether it was found expired (and removed).
+    fn lookup(&self, key: &str) -> (Option<(Value, Option<Duration>)>, bool) {
         let mut guard = self.lock();
         let inner = &mut *guard;
-        let entry = inner.map.get_mut(key)?;
+        let Some(entry) = inner.map.get_mut(key) else {
+            return (None, false);
+        };
         let now = Instant::now();
         if entry.expire.is_some_and(|e| e <= now) {
             inner.order.remove(&entry.tick);
             inner.map.remove(key);
-            return None;
+            return (None, true);
         }
         let left = entry.expire.map(|e| e - now);
         if self.refresh
@@ -83,10 +109,18 @@ impl Store {
             entry.tick = inner.tick;
             inner.order.insert(entry.tick, key.to_string());
         }
-        Some((entry.value.clone(), left))
+        (Some((entry.value.clone(), left)), false)
     }
 
     fn set(&self, key: &str, value: Value, ttl: Option<Duration>) {
+        let timer = self.metrics.get().map(|m| m.set());
+        self.insert(key, value, ttl);
+        if let Some(timer) = timer {
+            timer.end();
+        }
+    }
+
+    fn insert(&self, key: &str, value: Value, ttl: Option<Duration>) {
         let ttl = ttl.or(self.ttl).filter(|t| !t.is_zero());
         let mut guard = self.lock();
         let inner = &mut *guard;
@@ -116,6 +150,11 @@ impl Store {
                 .filter(|(_, e)| e.expire.is_some_and(|x| x <= now))
                 .map(|(k, e)| (k.clone(), e.tick))
                 .collect();
+            if self.max.is_none()
+                && let Some(metrics) = self.metrics.get()
+            {
+                metrics.expired(expired.len());
+            }
             for (key, tick) in expired {
                 inner.map.remove(&key);
                 inner.order.remove(&tick);
@@ -123,7 +162,7 @@ impl Store {
         }
     }
 
-    fn remove_where(&self, mut hit: impl FnMut(&str) -> bool) {
+    fn remove_where(&self, timer: Option<CacherTimer>, mut hit: impl FnMut(&str) -> bool) {
         let mut guard = self.lock();
         let inner = &mut *guard;
         let Inner { map, order, .. } = inner;
@@ -134,6 +173,9 @@ impl Store {
             }
             !remove
         });
+        if let Some(timer) = timer {
+            timer.end();
+        }
     }
 }
 
@@ -166,6 +208,15 @@ macro_rules! memory_cacher {
 
             fn keygen(&self) -> Option<Keygen> {
                 self.keygen.clone()
+            }
+
+            fn set_metrics(&self, metrics: CacherMetrics) {
+                let _ = self.store.metrics.set(metrics);
+            }
+
+            // `$transporter.connected` may follow missed `cache.clean` events
+            fn clean_on_connect(&self) -> bool {
+                true
             }
 
             fn get(&self, key: &str) -> BoxFuture<Result<Option<Value>>> {
@@ -206,13 +257,15 @@ macro_rules! memory_cacher {
             }
 
             fn del(&self, keys: &[&str]) -> BoxFuture<Result<()>> {
-                self.store.remove_where(|key| keys.contains(&key));
+                let timer = self.store.metrics.get().map(|m| m.del());
+                self.store.remove_where(timer, |key| keys.contains(&key));
                 Box::pin(ready(Ok(())))
             }
 
             fn clean(&self, patterns: &[&str]) -> BoxFuture<Result<()>> {
+                let timer = self.store.metrics.get().map(|m| m.clean());
                 self.store
-                    .remove_where(|key| patterns.iter().any(|p| matches(key, p)));
+                    .remove_where(timer, |key| patterns.iter().any(|p| matches(key, p)));
                 Box::pin(ready(Ok(())))
             }
         }
