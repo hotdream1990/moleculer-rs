@@ -48,7 +48,11 @@ impl BrokerBuilderEnv for BrokerBuilder {
     }
 
     fn with_env(self) -> Result<Self> {
-        apply(self, &mut Env::new(std::env::vars()))
+        // `vars()` panics on a variable that is not UTF-8; such a variable is ignored here.
+        let vars = std::env::vars_os().filter_map(|(name, value)| {
+            Some((name.into_string().ok()?, value.into_string().ok()?))
+        });
+        apply(self, &mut Env::new(vars))
     }
 }
 
