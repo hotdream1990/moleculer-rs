@@ -274,7 +274,7 @@ impl ServiceBroker {
             registry.core().transit.received(kind, data.len());
         }
         let (ver, sender) = packet.header();
-        if ver != PROTOCOL_VERSION {
+        if ver != PROTOCOL_VERSION && !self.options().disable_version_check {
             return tracing::warn!(%sender, ver, "protocol version mismatch");
         }
         if **sender == *self.node_id() {

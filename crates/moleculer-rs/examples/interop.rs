@@ -15,6 +15,7 @@ use moleculer_rs::{
     Chunk, Serializer, Stream,
     amqp::Amqp,
     kafka::Kafka,
+    metrics::EventReporter,
     mqtt::Mqtt,
     nats::Nats,
     prelude::*,
@@ -151,6 +152,7 @@ async fn main() -> Result<()> {
         .node_id("rust-node")
         .serializer(serializer)
         .request_timeout(Duration::from_secs(5))
+        .metrics_reporter(EventReporter::new().interval(Duration::from_millis(300)))
         .service(
             Service::from(Greeter { done: done.clone() })
                 .settings(json!({ "greeting": "hi", "secret": "x", "$secureSettings": ["secret"] }))

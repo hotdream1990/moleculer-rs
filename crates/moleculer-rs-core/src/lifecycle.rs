@@ -15,7 +15,13 @@ impl ServiceBroker {
     pub async fn start(&self) -> Result<()> {
         tracing::info!(node_id = self.node_id(), "starting broker");
         if let Some(registry) = self.metrics() {
-            try_join_all(self.0.reporters.iter().map(|r| r.start(registry.clone()))).await?;
+            try_join_all(
+                self.0
+                    .reporters
+                    .iter()
+                    .map(|r| r.start(registry.clone(), self.clone())),
+            )
+            .await?;
         }
         if let Some(tracer) = self.tracer() {
             tracer.init(self);

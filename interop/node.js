@@ -46,6 +46,7 @@ const decoy =
 if (decoy) decoy.createService({ name: "js-math", actions: { add: () => "wrong namespace" } });
 
 let failures = 0;
+let metricsSeen = false;
 function check(name, ok, detail) {
 	console.log(`${ok ? "PASS" : "FAIL"} [js] ${name}${ok ? "" : ": " + JSON.stringify(detail)}`);
 	if (!ok) failures++;
@@ -82,6 +83,16 @@ broker.createService({
 		}
 	},
 	events: {
+		"$metrics.snapshot"(ctx) {
+			if (ctx.nodeID !== "rust-node" || metricsSeen) return;
+			metricsSeen = true;
+			const req = ctx.params.find(m => m.name === "moleculer.request.total");
+			check(
+				"$metrics.snapshot from rust",
+				Array.isArray(ctx.params) && req && req.type === "counter" && Array.isArray(req.values),
+				ctx.params.slice(0, 2)
+			);
+		},
 		"rust.ping"(ctx) {
 			check("event rust.ping received", ctx.params.from === "rust" && ctx.nodeID === "rust-node", ctx.params);
 		},
@@ -159,6 +170,18 @@ broker.createService({
 	}
 	const services = await broker.call("$node.services", { skipInternal: true, withActions: true }, { nodeID: "rust-node" });
 	check("$node.services on rust", services.some(s => s.name === "rust-greeter" && s.actions["rust-greeter.add"]), services);
+
+	const metrics = await broker.call("$node.metrics", { includes: "moleculer.request.*" }, { nodeID: "rust-node" });
+	check(
+		"$node.metrics on rust",
+		metrics.length > 0 &&
+			metrics.every(m => m.name.startsWith("moleculer.request.") && Array.isArray(m.labelNames)) &&
+			metrics.some(m => m.name === "moleculer.request.total" && m.values.some(v => v.labels.action && v.value > 0)),
+		metrics.map(m => m.name)
+	);
+	// Sent every 300 ms once the Rust node knows this service (over TCP, after a gossip round).
+	for (let i = 0; i < 30 && !metricsSeen; i++) await delay(100);
+	check("$metrics.snapshot from rust arrived", metricsSeen);
 
 	const internal = broker.registry.getActionEndpoints("rust-greeter.internal");
 	check("protected Rust action not registered", !internal || internal.count() === 0, internal && internal.count());

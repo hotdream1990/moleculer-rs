@@ -64,6 +64,12 @@ impl BrokerBuilder {
         self
     }
 
+    /// Accepts packets of other protocol versions; see [`BrokerOptions::disable_version_check`].
+    pub fn disable_version_check(mut self, disable: bool) -> Self {
+        self.options.disable_version_check = disable;
+        self
+    }
+
     /// Leaves balancing to the transporter; see [`BrokerOptions::disable_balancer`].
     pub fn disable_balancer(mut self, disable: bool) -> Self {
         self.options.disable_balancer = disable;

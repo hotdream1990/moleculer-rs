@@ -138,6 +138,8 @@ pub struct MetricSnapshot {
     pub description: String,
     /// Unit.
     pub unit: Option<String>,
+    /// Label names, in order.
+    pub label_names: Vec<String>,
     /// Value per label set.
     pub series: Vec<(Vec<(String, String)>, SeriesValue)>,
     /// Change per minute of each entry of `series`; `None` when off or zero.
@@ -254,6 +256,7 @@ impl Metric {
             kind: self.kind,
             description: self.description.clone(),
             unit: self.unit.clone(),
+            label_names: self.label_names.clone(),
             series: series
                 .values()
                 .map(|s| (s.labels().to_vec(), s.snapshot()))

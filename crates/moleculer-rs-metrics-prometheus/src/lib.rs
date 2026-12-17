@@ -14,7 +14,7 @@ use std::{
 };
 
 use moleculer_rs_core::{
-    BoxFuture, Error, Result,
+    BoxFuture, Error, Result, ServiceBroker,
     metrics::{MetricRegistry, MetricsReporter},
 };
 use tokio::{
@@ -84,7 +84,7 @@ impl Prometheus {
 }
 
 impl MetricsReporter for Prometheus {
-    fn start(&self, registry: MetricRegistry) -> BoxFuture<Result<()>> {
+    fn start(&self, registry: MetricRegistry, _broker: ServiceBroker) -> BoxFuture<Result<()>> {
         let bind = (self.host.clone(), self.port);
         let path: Arc<str> = self.path.as_str().into();
         let state = self.state.clone();

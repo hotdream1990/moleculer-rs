@@ -7,12 +7,16 @@ mod broker;
 mod common;
 pub mod constants;
 mod core;
+mod event_reporter;
+mod list;
 mod metric;
 mod middleware;
 mod rate;
 mod registry;
 mod series;
 
+pub use event_reporter::EventReporter;
+pub use list::MetricFilter;
 pub use metric::{
     DEFAULT_BUCKETS, DEFAULT_QUANTILES, Metric, MetricKind, MetricOptions, MetricSnapshot,
 };
@@ -20,13 +24,13 @@ pub(crate) use middleware::MetricsMiddleware;
 pub use registry::MetricRegistry;
 pub use series::{HistogramSnapshot, Quantiles, Series, SeriesValue};
 
-use crate::{BoxFuture, Result};
+use crate::{BoxFuture, Result, ServiceBroker};
 
 /// Exports metrics, e.g. over HTTP. Add one with
 /// [`BrokerBuilder::metrics_reporter`](crate::BrokerBuilder::metrics_reporter).
 pub trait MetricsReporter: Send + Sync + 'static {
     /// Called when the broker starts.
-    fn start(&self, registry: MetricRegistry) -> BoxFuture<Result<()>>;
+    fn start(&self, registry: MetricRegistry, broker: ServiceBroker) -> BoxFuture<Result<()>>;
 
     /// Called when the broker stops.
     fn stop(&self) -> BoxFuture<Result<()>>;

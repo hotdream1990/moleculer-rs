@@ -36,6 +36,8 @@ pub struct BrokerOptions {
     /// the cluster must use the same setting. Ignored, with a warning, when the transporter
     /// cannot balance (only NATS and AMQP can).
     pub disable_balancer: bool,
+    /// Accepts packets of other protocol versions, as Moleculer's `disableVersionCheck`.
+    pub disable_version_check: bool,
     /// Load balancing strategy.
     pub strategy: Strategy,
     /// How often to send heartbeats.
@@ -68,6 +70,7 @@ impl Default for BrokerOptions {
             max_call_level: 0,
             prefer_local: true,
             disable_balancer: false,
+            disable_version_check: false,
             strategy: Strategy::default(),
             heartbeat_interval: Duration::from_secs(5),
             heartbeat_timeout: Duration::from_secs(15),

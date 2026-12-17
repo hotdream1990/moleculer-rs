@@ -29,6 +29,10 @@ pub(crate) fn node_service() -> Service {
         .action(Action::new("options", |ctx: Context| async move {
             Ok(options(&ctx.broker))
         }))
+        .action(Action::new("metrics", |ctx: Context| async move {
+            let filter = crate::metrics::MetricFilter::from_params(&ctx.params);
+            Ok(ctx.broker.metrics().map_or(json!([]), |m| m.list(&filter)))
+        }))
 }
 
 /// `$node.options`: the broker settings in Moleculer's option names.
@@ -62,6 +66,8 @@ fn options(broker: &ServiceBroker) -> Value {
         "dependencyTimeout": ms(o.dependency_timeout),
         "tracking": { "enabled": o.tracking, "shutdownTimeout": ms(o.shutdown_timeout) },
         "registry": { "strategy": strategy, "preferLocal": o.prefer_local, "stopDelay": ms(o.stop_delay) },
+        "disableBalancer": o.disable_balancer,
+        "transit": { "disableVersionCheck": o.disable_version_check },
         "retryPolicy": retry.unwrap_or_else(off),
         "circuitBreaker": breaker.unwrap_or_else(off),
         "bulkhead": bulkhead.unwrap_or_else(off),
