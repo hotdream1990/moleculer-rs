@@ -24,6 +24,7 @@ mod query;
 mod rate_limit;
 mod request;
 mod response;
+mod route_actions;
 mod router;
 mod server;
 mod settings;
@@ -78,6 +79,8 @@ impl ApiGateway {
         Service::new(self.settings.name)
             .action(rest)
             .action(list)
+            .action(route_actions::add(&self.server))
+            .action(route_actions::remove(&self.server))
             .event(changed)
             .on_started(move |broker| {
                 let start = start.clone();

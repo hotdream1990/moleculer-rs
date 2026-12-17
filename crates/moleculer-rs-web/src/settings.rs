@@ -38,6 +38,22 @@ pub struct Settings {
     pub rate_limit: Option<RateLimit>,
     /// Level the request params are logged at; `None` turns it off.
     pub log_request_params: Option<tracing::Level>,
+    /// Level the requests are logged at (`=> GET /path`); `None` turns it off. Default: info.
+    pub log_request: Option<tracing::Level>,
+    /// Level the responses are logged at (`<= 200 GET /path`); `None` turns it off. Default: info.
+    pub log_response: Option<tracing::Level>,
+    /// Level the response data is logged at. Default: off.
+    pub log_response_data: Option<tracing::Level>,
+    /// Log the 4xx errors too (the others are always logged). Default: false.
+    pub log_4xx_responses: bool,
+    /// Level the route and alias registration is logged at. Default: info.
+    pub log_route_registration: Option<tracing::Level>,
+    /// Text of the URL that stands for `$` in the name of an internal service. Default: `~`.
+    pub internal_service_special_char: String,
+    /// Sort routes and aliases by path depth. Default: true.
+    pub optimize_order: bool,
+    /// Closes a connection idle for this long; `None` is off (the default).
+    pub http_server_timeout: Option<Duration>,
     /// Static files, served when no route answers.
     pub assets: Option<Assets>,
     /// Wait before the auto aliases are rebuilt after `$services.changed`. Default: 500 ms.
@@ -72,6 +88,14 @@ impl Default for Settings {
             cors: None,
             rate_limit: None,
             log_request_params: Some(tracing::Level::DEBUG),
+            log_request: Some(tracing::Level::INFO),
+            log_response: Some(tracing::Level::INFO),
+            log_response_data: None,
+            log_4xx_responses: false,
+            log_route_registration: Some(tracing::Level::INFO),
+            internal_service_special_char: "~".into(),
+            optimize_order: true,
+            http_server_timeout: None,
             assets: None,
             debounce_time: Duration::from_millis(500),
             root_call_options: None,
@@ -163,6 +187,60 @@ impl Settings {
     /// Serves static files from a folder.
     pub fn assets(mut self, assets: Assets) -> Self {
         self.assets = Some(assets);
+        self
+    }
+
+    /// Sets the level of the request log; `None` turns it off.
+    pub fn log_request(mut self, level: Option<tracing::Level>) -> Self {
+        self.log_request = level;
+        self
+    }
+
+    /// Sets the level of the request params log; `None` turns it off.
+    pub fn log_request_params(mut self, level: Option<tracing::Level>) -> Self {
+        self.log_request_params = level;
+        self
+    }
+
+    /// Sets the level of the response log; `None` turns it off.
+    pub fn log_response(mut self, level: Option<tracing::Level>) -> Self {
+        self.log_response = level;
+        self
+    }
+
+    /// Sets the level of the response data log; `None` turns it off.
+    pub fn log_response_data(mut self, level: Option<tracing::Level>) -> Self {
+        self.log_response_data = level;
+        self
+    }
+
+    /// Logs the 4xx errors too.
+    pub fn log_4xx_responses(mut self, on: bool) -> Self {
+        self.log_4xx_responses = on;
+        self
+    }
+
+    /// Sets the level of the route registration log; `None` turns it off.
+    pub fn log_route_registration(mut self, level: Option<tracing::Level>) -> Self {
+        self.log_route_registration = level;
+        self
+    }
+
+    /// Sets the text of the URL that stands for `$` in internal service names.
+    pub fn internal_service_special_char(mut self, text: impl Into<String>) -> Self {
+        self.internal_service_special_char = text.into();
+        self
+    }
+
+    /// Turns the sorting of routes and aliases on or off.
+    pub fn optimize_order(mut self, on: bool) -> Self {
+        self.optimize_order = on;
+        self
+    }
+
+    /// Closes the connections idle for this long.
+    pub fn http_server_timeout(mut self, timeout: Duration) -> Self {
+        self.http_server_timeout = Some(timeout);
         self
     }
 }

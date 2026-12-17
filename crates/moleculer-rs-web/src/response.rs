@@ -5,7 +5,7 @@ use hyper::{
     HeaderMap,
     header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderName, HeaderValue, TRANSFER_ENCODING},
 };
-use moleculer_rs_core::{Error, Map, Value};
+use moleculer_rs_core::{Error, Map, Stream, Value};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Serialize, Serializer, ser::SerializeMap, ser::SerializeSeq};
 
@@ -47,10 +47,43 @@ pub(crate) struct Resp {
     pub body: Body,
 }
 
-/// What a response carries: bytes, or a part of a file sent as it is read.
+/// What a response carries: bytes, a part of a file sent as it is read, or the stream an
+/// action answered with.
 pub(crate) enum Body {
     Bytes(Bytes),
     File(tokio::fs::File, u64),
+    Stream(Stream),
+}
+
+/// `responseType` and `responseHeaders` of the action schema.
+#[derive(Default)]
+pub(crate) struct Schema {
+    pub response_type: Option<String>,
+    pub headers: Map<String, Value>,
+}
+
+impl Schema {
+    /// Reads the custom properties of an action definition.
+    pub(crate) fn of(props: &Map<String, Value>) -> Self {
+        Self {
+            response_type: meta_str(props, "responseType"),
+            headers: match props.get("responseHeaders") {
+                Some(Value::Object(list)) => list.clone(),
+                _ => Map::new(),
+            },
+        }
+    }
+}
+
+/// What `response` needs besides the meta, headers and data.
+pub(crate) struct Reply<'a> {
+    pub head: bool,
+    pub etag: &'a Etag,
+    /// Headers of the request, for `etag` and freshness.
+    pub req: &'a HeaderMap,
+    pub schema: Schema,
+    /// The stream the action answered with.
+    pub stream: Option<Stream>,
 }
 
 impl From<Bytes> for Body {
@@ -153,15 +186,20 @@ fn apply_meta_headers(
     }
 }
 
-/// `sendResponse`; `req` is the request's headers, for `etag` and freshness.
+/// `sendResponse`.
 pub(crate) fn response(
     meta: Map<String, Value>,
-    head: bool,
     mut headers: HeaderMap,
     data: &Value,
-    etag: &Etag,
-    req: &HeaderMap,
+    reply: Reply<'_>,
 ) -> Resp {
+    let Reply {
+        head,
+        etag,
+        req,
+        schema,
+        stream,
+    } = reply;
     let mut status = match meta.get("$statusCode") {
         Some(Value::Number(n)) => n.as_u64(),
         Some(Value::String(s)) => s.trim().parse().ok(),
@@ -181,10 +219,24 @@ pub(crate) fn response(
             }
         }
     }
-    let mut kind = meta_str(&meta, "$responseType");
+    // Headers of the action schema first; the meta overrides them.
+    let mut kind = schema.response_type;
+    for (key, value) in &schema.headers {
+        set_header(&mut headers, key, value);
+        if key == "Content-Type" && kind.is_none() {
+            kind = Some(text(value));
+        }
+    }
+    if let Some(custom) = meta_str(&meta, "$responseType") {
+        kind = Some(custom);
+    }
     apply_meta_headers(&meta, &mut headers, &mut kind);
     let mut buffer = false;
     let (ctype, body): (Option<String>, Vec<u8>) = match data {
+        _ if stream.is_some() => (
+            Some(kind.unwrap_or_else(|| "application/octet-stream".into())),
+            Vec::new(),
+        ),
         Value::Null => (None, Vec::new()),
         Value::Object(o)
             if o.get("type") == Some(&Value::String("Buffer".into()))
@@ -215,7 +267,10 @@ pub(crate) fn response(
     if let Some(ctype) = ctype.as_deref().and_then(header_value) {
         headers.insert(CONTENT_TYPE, ctype);
     }
-    // Like JS, an empty string is no chunk, but an empty Buffer is.
+    if buffer {
+        headers.insert(CONTENT_LENGTH, body.len().into());
+    }
+    // Like JS, an empty string is no chunk, but an empty Buffer is; a stream gets no ETag.
     if (buffer || !body.is_empty())
         && !headers.contains_key("etag")
         && let Some(tag) = etag.generate(&body)
@@ -223,7 +278,7 @@ pub(crate) fn response(
         set_header(&mut headers, "ETag", &Value::String(tag));
     }
     // `data == null` ends the response before the freshness check.
-    if !data.is_null()
+    if (!data.is_null() || stream.is_some())
         && ((200..300).contains(&status) || status == 304)
         && is_fresh(
             req,
@@ -234,20 +289,24 @@ pub(crate) fn response(
         status = 304;
     }
     let mut body = Bytes::from(body);
+    let mut stream = stream;
     if status == 204 || status == 304 {
         headers.remove(CONTENT_TYPE);
         headers.remove(CONTENT_LENGTH);
         headers.remove(TRANSFER_ENCODING);
         body = Bytes::new();
+        stream = None;
     }
+    // HEAD ends the response unread; a Buffer keeps its `Content-Length`.
     if head {
         body = Bytes::new();
+        stream = None;
     }
     Resp {
         status,
         reason: meta_str(&meta, "$statusMessage"),
         headers,
-        body: body.into(),
+        body: stream.map_or_else(|| body.into(), Body::Stream),
     }
 }
 

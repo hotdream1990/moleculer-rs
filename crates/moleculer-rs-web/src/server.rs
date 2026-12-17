@@ -13,7 +13,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full, StreamBody, combinators::BoxBody};
+use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
     HeaderMap, Response, StatusCode,
     body::{Frame, Incoming},
@@ -24,7 +24,9 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use moleculer_rs_core::{Action, Error, Map, Result, ServiceBroker, Value, Visibility, json};
+use moleculer_rs_core::{
+    Action, Chunk, Error, Map, Result, ServiceBroker, Stream, Value, Visibility, json,
+};
 use tokio::{
     net::TcpListener,
     sync::{oneshot, watch},
@@ -35,7 +37,7 @@ use tokio_rustls::TlsAcceptor;
 use crate::{
     body::Deadline,
     gateway::Gateway,
-    response::{Body, Resp, error_response},
+    response::{Body, Resp, error_response, to_json},
     settings::Settings,
     tls::Https,
 };
@@ -65,6 +67,7 @@ pub(crate) struct Server {
     https: Option<Https>,
     http2: bool,
     request_timeout: Duration,
+    idle_timeout: Option<Duration>,
     jobs: Mutex<HashMap<u64, Job>>,
     next: AtomicU64,
     running: Mutex<Option<Running>>,
@@ -81,6 +84,7 @@ impl Server {
             https: settings.https.clone(),
             http2: settings.http2,
             request_timeout: settings.request_timeout,
+            idle_timeout: settings.http_server_timeout.filter(|t| !t.is_zero()),
             jobs: Mutex::default(),
             next: AtomicU64::new(0),
             running: Mutex::default(),
@@ -113,6 +117,7 @@ impl Server {
                 Ok(Value::Null)
             }
         })
+        // `private` in moleculer-web, but a private action is not registered, so not callable.
         .visibility(Visibility::Protected)
         .timeout(Duration::ZERO)
     }
@@ -212,6 +217,15 @@ where
     I: Read + Write + Unpin + Send + 'static,
 {
     let (timeout, http2) = (conn.server.request_timeout, conn.server.http2);
+    // Closes an idle connection; the nearest of the request timeout and the server timeout.
+    let timeout = [
+        Some(timeout).filter(|t| !t.is_zero()),
+        conn.server.idle_timeout,
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+    .unwrap_or(Duration::ZERO);
     let svc = service_fn(move |req| handle(conn.clone(), req));
     // Both connection types stop the same way: finish the open requests, take no new ones.
     macro_rules! drive {
@@ -252,6 +266,7 @@ async fn handle(
             .extensions
             .insert(Deadline(Instant::now() + server.request_timeout));
     }
+    let headers = parts.headers.clone();
     let id = server.next.fetch_add(1, Ordering::Relaxed);
     let (reply, wait) = oneshot::channel();
     server
@@ -267,12 +282,12 @@ async fn handle(
                 reply,
             },
         );
+    let mut opts = server.gateway.root_call_options();
+    if opts.request_id.is_none() {
+        opts.request_id = request_id(&headers).map(Into::into);
+    }
     let outcome = match broker
-        .call_with(
-            &server.action,
-            json!({ "id": id }),
-            server.gateway.root_call_options(),
-        )
+        .call_with(&server.action, json!({ "id": id }), opts)
         .await
     {
         Ok(_) => wait
@@ -288,15 +303,26 @@ async fn handle(
     })))
 }
 
-/// A response body: whole bytes, or a file read in chunks as the client takes them.
-type Out = BoxBody<Bytes, std::io::Error>;
+/// `x-correlation-id`, else `x-request-id`: the `requestID` of the root call.
+fn request_id(headers: &HeaderMap) -> Option<&str> {
+    ["x-correlation-id", "x-request-id"]
+        .iter()
+        .filter_map(|h| headers.get(*h)?.to_str().ok())
+        .find(|v| !v.is_empty())
+}
+
+/// A response body: whole bytes, or a file or stream read in chunks as the client takes them.
+type Out = UnsyncBoxBody<Bytes, std::io::Error>;
 
 const FILE_CHUNK: usize = 64 * 1024;
 
 fn build(resp: Resp) -> Response<Out> {
     let body = match resp.body {
-        Body::Bytes(bytes) => Full::new(bytes).map_err(|never| match never {}).boxed(),
-        Body::File(file, len) => StreamBody::new(file_frames(file, len)).boxed(),
+        Body::Bytes(bytes) => Full::new(bytes)
+            .map_err(|never| match never {})
+            .boxed_unsync(),
+        Body::File(file, len) => StreamBody::new(file_frames(file, len)).boxed_unsync(),
+        Body::Stream(stream) => StreamBody::new(stream_frames(stream)).boxed_unsync(),
     };
     let mut out = Response::new(body);
     *out.status_mut() =
@@ -326,6 +352,25 @@ fn file_frames(
                 Some((Ok(Frame::data(Bytes::from(buf))), (file, left - n as u64)))
             }
             Err(err) => Some((Err(err), (file, 0))),
+        }
+    })
+}
+
+/// The chunks of an action's reply stream as body frames; an error aborts the response.
+fn stream_frames(
+    stream: Stream,
+) -> impl futures_util::Stream<Item = std::io::Result<Frame<Bytes>>> + Send {
+    futures_util::stream::unfold(stream, |stream| async move {
+        loop {
+            let data = match stream.next().await? {
+                Ok(Chunk::Bytes(bytes)) => Bytes::from(bytes),
+                Ok(Chunk::Value(value)) => Bytes::from(to_json(&value)),
+                Err(err) => return Some((Err(std::io::Error::other(err.to_string())), stream)),
+            };
+            // An empty chunk would end a chunked body.
+            if !data.is_empty() {
+                return Some((Ok(Frame::data(data)), stream));
+            }
         }
     })
 }

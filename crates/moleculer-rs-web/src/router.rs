@@ -13,6 +13,7 @@ use crate::{
     on_error::OnError,
     query::decode_strict,
     rate_limit::Limiter,
+    request::log_opt,
     settings::{
         AfterCall, Authenticate, Authorize, BeforeCall, BodyParsers, Cors, MappingPolicy,
         RouteConfig, Settings,
@@ -39,6 +40,16 @@ pub(crate) struct Route {
     pub camel_case_names: bool,
     pub etag: Etag,
     pub on_error: Option<OnError>,
+    pub logging: bool,
+}
+
+/// Which routes a build logs the registration of (`logRouteRegistration`).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Register {
+    Nothing,
+    All,
+    /// The route made from the config at this index.
+    One(usize),
 }
 
 pub(crate) struct Router {
@@ -51,13 +62,13 @@ pub(crate) type Params = Vec<(String, String)>;
 
 impl Router {
     /// Compiles the routes; `services` is the `$node.services` list that auto aliases come from.
-    pub(crate) fn build(settings: &Settings, services: &Value) -> Self {
-        let default = [RouteConfig::new("/")];
-        let configs = if settings.routes.is_empty() {
-            &default[..]
-        } else {
-            &settings.routes[..]
-        };
+    pub(crate) fn build(
+        settings: &Settings,
+        configs: &[RouteConfig],
+        services: &Value,
+        register: Register,
+    ) -> Self {
+        let log = |msg: &str| log_opt(settings.log_route_registration, msg);
         let global = settings
             .path
             .as_deref()
@@ -65,7 +76,11 @@ impl Router {
             .unwrap_or_default();
         let mut routes: Vec<Route> = Vec::new();
         let mut aliases: Vec<Alias> = Vec::new();
-        for cfg in configs {
+        for (n, cfg) in configs.iter().enumerate() {
+            let logged = register == Register::All || register == Register::One(n);
+            if logged {
+                log(&format!("Register route to '{}'", cfg.path));
+            }
             let route = compile(
                 cfg,
                 settings,
@@ -89,10 +104,30 @@ impl Router {
                     routes.len() - 1
                 }
             };
+            let first = aliases.len();
             aliases.extend(alias::of_config(idx, &routes[idx].path, cfg));
-            if cfg.auto_aliases {
-                aliases.extend(auto_aliases::generate(idx, &routes[idx], services));
+            if logged {
+                aliases[first..]
+                    .iter()
+                    .for_each(|a| log(&format!("  {}", a.describe())));
             }
+            if cfg.auto_aliases {
+                log(&format!(
+                    "♻ Generate aliases for '{}' route...",
+                    routes[idx].path
+                ));
+                let first = aliases.len();
+                aliases.extend(auto_aliases::generate(idx, &routes[idx], services));
+                aliases[first..]
+                    .iter()
+                    .for_each(|a| log(&format!("  {}", a.describe())));
+            }
+            if logged {
+                log("");
+            }
+        }
+        if !settings.optimize_order {
+            return Self { routes, aliases };
         }
         // Optimized order: deeper paths first, then fewer params.
         let mut order: Vec<usize> = (0..routes.len()).collect();
@@ -166,6 +201,7 @@ fn compile(cfg: &RouteConfig, settings: &Settings, path: &str) -> Route {
         camel_case_names: cfg.camel_case_names,
         etag: cfg.etag.clone().unwrap_or_else(|| settings.etag.clone()),
         on_error: cfg.on_error.clone(),
+        logging: cfg.logging,
     }
 }
 

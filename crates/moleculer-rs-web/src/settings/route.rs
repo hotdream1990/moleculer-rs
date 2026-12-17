@@ -45,6 +45,8 @@ pub struct RouteConfig {
     pub auto_aliases: bool,
     /// Camel-case the parts of action names taken from the URL (`user-profile/get-all`).
     pub camel_case_names: bool,
+    /// Log the requests and responses of this route. Default: true.
+    pub logging: bool,
     pub(crate) fn_aliases: Vec<(usize, String, AliasFn)>,
     pub(crate) on_error: Option<OnError>,
     pub(crate) before: Option<BeforeCall>,
@@ -72,6 +74,7 @@ impl RouteConfig {
             etag: None,
             auto_aliases: false,
             camel_case_names: false,
+            logging: true,
             fn_aliases: Vec::new(),
             on_error: None,
             before: None,

@@ -63,6 +63,12 @@ pub(crate) struct Alias {
 }
 
 impl Alias {
+    /// Like moleculer-web's `alias.toString()`: `   GET /api/users => users.list`.
+    pub(crate) fn describe(&self) -> String {
+        let target = self.action.as_deref().unwrap_or("<Function>");
+        format!("{:>6} {} => {target}", self.method, self.full)
+    }
+
     pub(crate) fn new(route: usize, route_path: &str, spec: Spec, target: Target) -> Self {
         let path = remove_trailing_slashes(&spec.path).to_owned();
         let mut full = spec

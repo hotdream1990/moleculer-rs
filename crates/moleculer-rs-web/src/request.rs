@@ -30,6 +30,13 @@ pub(crate) fn log_at(level: Level, msg: &str) {
     }
 }
 
+/// Logs at `level`, if there is one.
+pub(crate) fn log_opt(level: Option<Level>, msg: &str) {
+    if let Some(level) = level {
+        log_at(level, msg);
+    }
+}
+
 /// What a request has collected so far: headers for the response, and the route it matched.
 pub(crate) struct State {
     pub out: HeaderMap,
