@@ -36,7 +36,9 @@ impl Gateway {
     /// Rebuilds the routes with the auto aliases of a `$node.services` list.
     pub(crate) fn rebuild(&self, services: &Value) {
         *self.services.write().unwrap_or_else(|e| e.into_inner()) = services.clone();
-        let built = Router::build(&self.settings, &self.configs(), services, Register::Nothing);
+        // The configs stay locked until the router is set, so a route added meanwhile is not lost.
+        let configs = self.configs();
+        let built = Router::build(&self.settings, &configs, services, Register::Nothing);
         // The configs compiled before: only the auto aliases change.
         if let Ok(router) = built {
             *self.router.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(router);
