@@ -6,6 +6,8 @@
 
 use std::{
     fmt,
+    path::PathBuf,
+    str::FromStr,
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -19,8 +21,16 @@ use moleculer_rs_core::{
 use tokio::task::JoinHandle;
 
 /// NATS transporter, wire-compatible with the Moleculer JS `NatsTransporter`.
+///
+/// `user:pass@` in the URL authenticates, as in JS; [`auth`](Self::auth) and
+/// [`token`](Self::token) take precedence over it.
 pub struct Nats {
     url: String,
+    credentials: Option<(String, String)>,
+    token: Option<String>,
+    ca_file: Option<PathBuf>,
+    client_cert: Option<PathBuf>,
+    client_key: Option<PathBuf>,
     state: Arc<Mutex<Option<State>>>,
     cluster: Arc<Mutex<Option<Cluster>>>,
     /// Set on our own `disconnect`, so the client closing is not a lost connection.
@@ -41,10 +51,95 @@ impl Nats {
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: url.into(),
+            credentials: None,
+            token: None,
+            ca_file: None,
+            client_cert: None,
+            client_key: None,
             state: Arc::default(),
             cluster: Arc::default(),
             closing: Arc::default(),
         }
+    }
+
+    /// Authenticates with a user name and password.
+    #[must_use]
+    pub fn auth(mut self, user: impl Into<String>, pass: impl Into<String>) -> Self {
+        self.credentials = Some((user.into(), pass.into()));
+        self
+    }
+
+    /// Authenticates with a token.
+    #[must_use]
+    pub fn token(mut self, token: impl Into<String>) -> Self {
+        self.token = Some(token.into());
+        self
+    }
+
+    /// Trusts the PEM certificates in `path` and connects over TLS (JS `tls.ca`).
+    #[must_use]
+    pub fn tls_ca_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.ca_file = Some(path.into());
+        self
+    }
+
+    /// PEM client certificate for TLS (JS `tls.cert`); needs [`tls_client_key`](Self::tls_client_key).
+    #[must_use]
+    pub fn tls_client_cert(mut self, path: impl Into<PathBuf>) -> Self {
+        self.client_cert = Some(path.into());
+        self
+    }
+
+    /// PEM private key of the client certificate (JS `tls.key`).
+    #[must_use]
+    pub fn tls_client_key(mut self, path: impl Into<PathBuf>) -> Self {
+        self.client_key = Some(path.into());
+        self
+    }
+
+    /// The servers of the URL and the client options for authentication and TLS.
+    /// As JS, the first user name and the first password found in the URLs are used.
+    fn options(&self) -> Result<(async_nats::ConnectOptions, Vec<async_nats::ServerAddr>)> {
+        let servers = self
+            .url
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(async_nats::ServerAddr::from_str)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(nats_error)?;
+        let mut options = async_nats::ConnectOptions::new();
+        let user = servers
+            .iter()
+            .find_map(|s| s.username())
+            .map(percent_decode);
+        let pass = servers
+            .iter()
+            .find_map(|s| s.password())
+            .map(percent_decode);
+        if let Some((user, pass)) = self.credentials.clone() {
+            options = options.user_and_password(user, pass);
+        } else if let Some(user) = user {
+            options = options.user_and_password(user, pass.unwrap_or_default());
+        }
+        if let Some(token) = self.token.clone() {
+            options = options.token(token);
+        }
+        if let Some(ca) = &self.ca_file {
+            options = options.add_root_certificates(ca.clone());
+        }
+        match (&self.client_cert, &self.client_key) {
+            (Some(cert), Some(key)) => {
+                options = options.add_client_certificate(cert.clone(), key.clone());
+            }
+            (None, None) => {}
+            _ => {
+                return Err(nats_error(
+                    "tls_client_cert and tls_client_key must be set together",
+                ));
+            }
+        }
+        Ok((options, servers))
     }
 
     fn state(&self) -> MutexGuard<'_, Option<State>> {
@@ -62,48 +157,61 @@ impl Transporter for Nats {
         subscriptions: Vec<Subscription>,
         incoming: Incoming,
     ) -> BoxFuture<Result<()>> {
-        let (url, slot) = (self.url.clone(), self.state.clone());
+        let slot = self.state.clone();
         let (cluster, closing) = (self.cluster.clone(), self.closing.clone());
+        let setup = self.options();
         self.closing.store(false, Ordering::Release);
         Box::pin(async move {
-            // The client reconnects and resubscribes by itself; only report it to the broker.
-            let down = Arc::new(AtomicBool::new(false));
-            let options = async_nats::ConnectOptions::new().event_callback(move |event| {
-                let (cluster, closing, down) = (cluster.clone(), closing.clone(), down.clone());
-                async move {
-                    if closing.load(Ordering::Acquire) {
-                        return;
-                    }
-                    let cluster = cluster.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    let Some(cluster) = cluster else { return };
-                    match event {
-                        async_nats::Event::Disconnected => {
-                            down.store(true, Ordering::Release);
-                            cluster.connection_lost();
+            let reporter = cluster.clone();
+            let result = async {
+                let (options, servers) = setup?;
+                // The client reconnects and resubscribes by itself; only report it to the broker.
+                let down = Arc::new(AtomicBool::new(false));
+                let options = options.event_callback(move |event| {
+                    let (cluster, closing, down) = (cluster.clone(), closing.clone(), down.clone());
+                    async move {
+                        if closing.load(Ordering::Acquire) {
+                            return;
                         }
-                        async_nats::Event::Connected if down.swap(false, Ordering::AcqRel) => {
-                            cluster.reconnected();
+                        let cluster = cluster.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        let Some(cluster) = cluster else { return };
+                        match event {
+                            async_nats::Event::Disconnected => {
+                                down.store(true, Ordering::Release);
+                                cluster.connection_lost();
+                            }
+                            async_nats::Event::Connected if down.swap(false, Ordering::AcqRel) => {
+                                cluster.reconnected();
+                            }
+                            _ => {}
                         }
-                        _ => {}
                     }
+                });
+                let client = options.connect(servers).await.map_err(nats_error)?;
+                let mut readers = Vec::with_capacity(subscriptions.len());
+                for Subscription { topic, kind } in subscriptions {
+                    let subscriber = client.subscribe(topic).await.map_err(nats_error)?;
+                    readers.push(read(subscriber, kind, incoming.clone()));
                 }
-            });
-            let client = options.connect(url.as_str()).await.map_err(nats_error)?;
-            let mut readers = Vec::with_capacity(subscriptions.len());
-            for Subscription { topic, kind } in subscriptions {
-                let subscriber = client.subscribe(topic).await.map_err(nats_error)?;
-                readers.push(read(subscriber, kind, incoming.clone()));
+                // Subscriptions must reach the server before the first DISCOVER goes out.
+                client.flush().await.map_err(nats_error)?;
+                let state = State {
+                    client,
+                    incoming,
+                    readers,
+                    balanced: Vec::new(),
+                };
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
+                Ok(())
             }
-            // Subscriptions must reach the server before the first DISCOVER goes out.
-            client.flush().await.map_err(nats_error)?;
-            let state = State {
-                client,
-                incoming,
-                readers,
-                balanced: Vec::new(),
-            };
-            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
-            Ok(())
+            .await;
+            if let Err(err) = &result {
+                let cluster = reporter.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(cluster) = cluster {
+                    cluster.transporter_error(err);
+                }
+            }
+            result
         })
     }
 
@@ -186,4 +294,28 @@ fn read(
 
 fn nats_error(err: impl fmt::Display) -> Error {
     Error::server(format!("NATS: {err}"))
+}
+
+/// `%40` to `@`: user info of a URL is percent-encoded.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = bytes
+            .get(at + 1..at + 3)
+            .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        match (bytes[at], hex) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                at += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
