@@ -2,6 +2,7 @@
 
 use std::{
     future::Future,
+    panic::{self, AssertUnwindSafe},
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
@@ -12,6 +13,7 @@ use tokio::sync::oneshot;
 use super::{Pending, Transit, lock, streams};
 use crate::{
     ActionHandler, BoxFuture, Context, Error, Meta, Result, ServiceBroker,
+    dispatch::{CatchPanic, panicked},
     packets::{PacketType, PingPacket, RequestPacket, ResponsePacket},
     stream::Stream,
 };
@@ -180,35 +182,50 @@ impl ServiceBroker {
             false => self.registry().local_action(&p.action, self.node_id()),
         };
         let answer: BoxFuture<Result<Value>> = match local {
-            Ok(ep) => (ep.handler)(Context {
-                id: p.id.clone(),
-                broker: self.clone(),
-                node_id: sender.clone(),
-                action: Some(ep.def.name.clone()),
-                event: None,
-                service: Some(ep.def.service.clone()),
-                params: p.params,
-                meta: meta.clone(),
-                level: p.level.max(1),
-                request_id: p.request_id.unwrap_or(p.id),
-                parent_id: p.parent_id,
-                caller: p.caller,
-                tracing: p.tracing,
-                span: None,
-                // The caller's timeout wins, and its 0 means none, as in Moleculer; only a
-                // request without one gets this node's action or broker timeout.
-                timeout: p
-                    .timeout
-                    .filter(|ms| ms.is_finite())
-                    .map(|ms| Duration::from_secs_f64(ms.max(0.0) / 1000.0)),
-                stream,
-                deadline: None,
-            }),
+            Ok(ep) => {
+                let ctx = Context {
+                    id: p.id.clone(),
+                    broker: self.clone(),
+                    node_id: sender.clone(),
+                    action: Some(ep.def.name.clone()),
+                    event: None,
+                    service: Some(ep.def.service.clone()),
+                    params: p.params,
+                    meta: meta.clone(),
+                    level: p.level.max(1),
+                    request_id: p.request_id.unwrap_or(p.id),
+                    parent_id: p.parent_id,
+                    caller: p.caller,
+                    tracing: p.tracing,
+                    span: None,
+                    // The caller's timeout wins, and its 0 means none, as in Moleculer; only a
+                    // request without one gets this node's action or broker timeout.
+                    timeout: p
+                        .timeout
+                        .filter(|ms| ms.is_finite())
+                        .map(|ms| Duration::from_secs_f64(ms.max(0.0) / 1000.0)),
+                    stream,
+                    deadline: None,
+                };
+                // The handler starts now, in the transporter's task: its panic must not end it.
+                match panic::catch_unwind(AssertUnwindSafe(|| (ep.handler)(ctx))) {
+                    Ok(answer) => answer,
+                    Err(payload) => {
+                        let err = panicked(payload);
+                        Box::pin(async move { Err(err) })
+                    }
+                }
+            }
             Err(err) => Box::pin(async move { Err(err) }),
         };
         let broker = self.clone();
         tokio::spawn(async move {
-            let result = answer.await;
+            // As a throw does in Moleculer, a panic answers with an error instead of leaving
+            // the caller to wait for its timeout.
+            let result = match CatchPanic(answer).await {
+                Ok(result) => result,
+                Err(payload) => Err(panicked(payload)),
+            };
             if let Err(err) = broker.respond(id, sender, meta, result).await {
                 tracing::warn!(%err, "unable to send response");
             }

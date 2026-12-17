@@ -54,6 +54,7 @@ impl ServiceBroker {
             stream: None,
             deadline: None,
         };
+        // A handler that panics fails alone; its error is logged there.
         let _ = deliver_local(ctx, &endpoints, true).await;
         Ok(())
     }
