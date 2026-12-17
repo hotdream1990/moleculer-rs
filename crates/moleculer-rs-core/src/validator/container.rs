@@ -28,7 +28,7 @@ fn strict_of(v: Option<&Value>) -> Strict {
 pub(super) struct Obj {
     props: Option<Vec<(String, Rule)>>,
     /// What `strict` lets through, as `expected` of the error: `Object.keys(schema).join(", ")`.
-    allowed: Vec<String>,
+    allowed: HashSet<String>,
     allowed_text: String,
     strict: Strict,
     min_props: Limit,
@@ -69,7 +69,7 @@ fn allowed_of(
     props: &Map<String, Value>,
     meta: bool,
     strict: Strict,
-) -> Compiled<(Vec<String>, String)> {
+) -> Compiled<(HashSet<String>, String)> {
     let keys = js_order(props.keys()).into_iter();
     let allowed: Vec<String> = keys
         .filter(|k| !(meta && k.starts_with("$$")))
@@ -79,7 +79,7 @@ fn allowed_of(
         Strict::Error => js::unescape(&allowed.join(", "))?,
         _ => String::new(),
     };
-    Ok((allowed, text))
+    Ok((allowed.into_iter().collect(), text))
 }
 
 impl Obj {
@@ -195,7 +195,7 @@ impl Obj {
         }
         let invalid: Vec<String> = obj
             .keys()
-            .filter(|k| !self.allowed.contains(k))
+            .filter(|k| !self.allowed.contains(*k))
             .cloned()
             .collect();
         if invalid.is_empty() {
