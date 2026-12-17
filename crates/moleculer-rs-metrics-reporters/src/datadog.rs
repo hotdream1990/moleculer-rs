@@ -9,7 +9,7 @@ use moleculer_rs_core::{
 use serde_json::{Value, json};
 
 use crate::{
-    common::{Naming, Ticker, label_text, naming_setters},
+    common::{Naming, Ticker, label_text, naming_setters, ordered},
     http::post_json,
 };
 
@@ -179,7 +179,7 @@ impl Flush {
                 continue;
             }
             for item in metric["values"].as_array().into_iter().flatten() {
-                let tags = self.tags(&item["labels"]);
+                let tags = self.tags(metric, &item["labels"]);
                 let mut add = |suffix: String, kind: &str, value: &Value| {
                     out.push(json!({
                         "metric": self.naming.metric(&format!("{raw}{suffix}")), "type": kind,
@@ -197,12 +197,12 @@ impl Flush {
     }
 
     /// Default labels, then the item's; an item label replaces a default one in place.
-    fn tags(&self, item: &Value) -> Vec<String> {
+    fn tags(&self, metric: &Value, item: &Value) -> Vec<String> {
         let mut all = self.labels.clone();
-        for (key, value) in item.as_object().into_iter().flatten() {
+        for (key, value) in ordered(metric, item) {
             match all.iter_mut().find(|(k, _)| k == key) {
                 Some(slot) => slot.1 = label_text(value),
-                None => all.push((key.clone(), label_text(value))),
+                None => all.push((key.to_owned(), label_text(value))),
             }
         }
         let escape = |v: &str| v.replace('\\', "\\\\").replace('"', "\\\"");

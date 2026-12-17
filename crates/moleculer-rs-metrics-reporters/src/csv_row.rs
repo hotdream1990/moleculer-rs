@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::common::{Naming, js_text, label_text};
+use crate::common::{Naming, js_text, label_text, ordered};
 
 /// `Some((headers, data))`, or `None` when the item has no value to write.
 pub(crate) fn row(name: &str, metric: &Value, item: &Value) -> Option<(Vec<String>, Vec<String>)> {
@@ -49,12 +49,9 @@ pub(crate) fn row(name: &str, metric: &Value, item: &Value) -> Option<(Vec<Strin
 }
 
 /// `k=v--k=v` with spaces as `_` and the characters `|&:;$%@"<>()+,/?` removed.
-pub(crate) fn labels_text(labels: &Value, naming: &Naming) -> String {
-    let Some(map) = labels.as_object() else {
-        return String::new();
-    };
-    let text = map
-        .iter()
+pub(crate) fn labels_text(metric: &Value, labels: &Value, naming: &Naming) -> String {
+    let text = ordered(metric, labels)
+        .into_iter()
         .map(|(k, v)| format!("{}={}", naming.label(k), label_text(v)))
         .collect::<Vec<_>>()
         .join("--");

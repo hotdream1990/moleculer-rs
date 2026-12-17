@@ -133,7 +133,7 @@ impl CsvReporter {
         match self.mode {
             CsvMode::Metric => self.folder.join(format!("{name}.csv")),
             CsvMode::Label => {
-                let labels = labels_text(&item["labels"], &self.naming);
+                let labels = labels_text(metric, &item["labels"], &self.naming);
                 let sep = if labels.is_empty() { "" } else { "--" };
                 self.folder
                     .join(name)
@@ -149,7 +149,7 @@ impl CsvReporter {
                 let key = format!(
                     "{}|{}",
                     js_text(&metric["name"]),
-                    labels_text(&item["labels"], &self.naming)
+                    labels_text(metric, &item["labels"], &self.naming)
                 );
                 if !changes.changed(key, item) {
                     continue;

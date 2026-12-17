@@ -9,7 +9,7 @@ use moleculer_rs_core::{
 use serde_json::Value;
 use tokio::net::UdpSocket;
 
-use crate::common::{Naming, Ticker, js_text, label_text, naming_setters};
+use crate::common::{Naming, Ticker, js_text, label_text, naming_setters, ordered};
 
 /// Pause between two datagrams of one flush.
 const CHUNK_PAUSE: Duration = Duration::from_millis(100);
@@ -164,7 +164,7 @@ impl Flush {
                     _ => continue,
                 };
                 let tags = if tagged {
-                    format!("|#{}", tags(&item["labels"], &self.naming))
+                    format!("|#{}", tags(metric, &item["labels"], &self.naming))
                 } else {
                     String::new()
                 };
@@ -176,9 +176,8 @@ impl Flush {
 }
 
 /// `key:value` pairs joined by commas, with `\` and `"` escaped in the values.
-fn tags(labels: &Value, naming: &Naming) -> String {
-    let pairs = labels.as_object().into_iter().flatten();
-    let pairs = pairs.map(|(k, v)| {
+fn tags(metric: &Value, labels: &Value, naming: &Naming) -> String {
+    let pairs = ordered(metric, labels).into_iter().map(|(k, v)| {
         format!(
             "{}:{}",
             naming.label(k),

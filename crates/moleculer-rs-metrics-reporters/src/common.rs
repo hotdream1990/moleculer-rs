@@ -70,6 +70,16 @@ macro_rules! naming_setters {
 }
 pub(crate) use naming_setters;
 
+/// The labels of a series in the order of the metric's `labelNames`, as Moleculer's `pick` keeps
+/// them. A JSON object is sorted by name, so the order has to come from the metric.
+pub(crate) fn ordered<'a>(metric: &'a Value, labels: &'a Value) -> Vec<(&'a str, &'a Value)> {
+    let names = metric["labelNames"].as_array().into_iter().flatten();
+    names
+        .filter_map(|n| n.as_str())
+        .filter_map(|n| Some((n, labels.get(n)?)))
+        .collect()
+}
+
 /// A label value as JS prints it in a template string: `null` is `null`.
 pub(crate) fn label_text(v: &Value) -> String {
     match v {
@@ -96,14 +106,22 @@ pub(crate) fn js_text(v: &Value) -> String {
 pub(crate) struct Changes(HashMap<String, String>);
 
 impl Changes {
-    /// True when `item` differs from the last call with the same `key`; the timestamp is ignored.
+    /// True when `item` (a series, or a list of them) differs from the last call with the same
+    /// `key`; the timestamps are ignored.
     pub fn changed(&mut self, key: String, item: &Value) -> bool {
         let mut item = item.clone();
-        if let Some(obj) = item.as_object_mut() {
-            obj.remove("timestamp");
+        match &mut item {
+            Value::Array(list) => list.iter_mut().for_each(without_timestamp),
+            other => without_timestamp(other),
         }
         let now = item.to_string();
         self.0.insert(key, now.clone()).is_none_or(|old| old != now)
+    }
+}
+
+fn without_timestamp(item: &mut Value) {
+    if let Some(obj) = item.as_object_mut() {
+        obj.remove("timestamp");
     }
 }
 

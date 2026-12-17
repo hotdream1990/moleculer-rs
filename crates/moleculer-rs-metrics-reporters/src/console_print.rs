@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
-use crate::common::{Naming, js_text, label_text};
+use crate::common::{Naming, js_text, label_text, ordered};
 
 pub(crate) type Logger = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -55,7 +55,7 @@ impl Printer {
                 _ => format!("{u}s"),
             });
             for item in values {
-                let labels = self.labels(&item["labels"]);
+                let labels = self.labels(metric, &item["labels"]);
                 let val = self.value(&kind, item);
                 let unit = unit
                     .as_deref()
@@ -70,12 +70,13 @@ impl Printer {
         ));
     }
 
-    fn labels(&self, labels: &Value) -> String {
-        let Some(map) = labels.as_object().filter(|m| !m.is_empty()) else {
+    fn labels(&self, metric: &Value, labels: &Value) -> String {
+        let pairs = ordered(metric, labels);
+        if pairs.is_empty() {
             return self.paint("90", "{}");
-        };
-        let pairs: Vec<String> = map
-            .iter()
+        }
+        let pairs: Vec<String> = pairs
+            .into_iter()
             .map(|(k, v)| {
                 let name = self.naming.label(k);
                 format!(
