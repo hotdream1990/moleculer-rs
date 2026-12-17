@@ -24,6 +24,12 @@ impl ServiceBroker {
             transit.connect(self).await?;
         }
         try_join_all(self.0.services.iter().map(|svc| self.start_service(svc))).await?;
+        // Without the balancer, join the queues before any INFO lists the services.
+        if let Some(transit) = self.transit().filter(|_| self.options().disable_balancer) {
+            transit
+                .subscribe_balanced(&self.local_services_info())
+                .await?;
+        }
         self.0.started.store(true, Ordering::Release);
         self.emit_internal("$broker.started", Value::Null).await;
         if let Some(transit) = self.transit() {
@@ -59,6 +65,9 @@ impl ServiceBroker {
     pub async fn stop(&self) -> Result<()> {
         self.0.started.store(false, Ordering::Release);
         if let Some(transit) = self.transit() {
+            if self.options().disable_balancer {
+                transit.subscribe_balanced(&[]).await?;
+            }
             transit.services_changed();
             self.send_info(None).await?;
             tokio::time::sleep(self.options().stop_delay).await;

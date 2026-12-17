@@ -64,6 +64,12 @@ impl BrokerBuilder {
         self
     }
 
+    /// Leaves balancing to the transporter; see [`BrokerOptions::disable_balancer`].
+    pub fn disable_balancer(mut self, disable: bool) -> Self {
+        self.options.disable_balancer = disable;
+        self
+    }
+
     /// Sets the load balancing strategy.
     pub fn strategy(mut self, strategy: Strategy) -> Self {
         self.options.strategy = strategy;
@@ -197,11 +203,18 @@ impl BrokerBuilder {
             .map(|svc| prepare(svc, &node_id, &middlewares, user))
             .collect();
         let registry = Registry::new(self.options.strategy.clone(), self.options.prefer_local);
+        let balances = self.transporter.as_ref().is_some_and(|tx| tx.balances());
+        if self.options.disable_balancer && !balances {
+            tracing::warn!("the transporter cannot balance, so disable_balancer is ignored");
+        }
         let transit = self
             .transporter
             .map(|tx| Transit::new(tx, self.serializer, &self.options.namespace));
         ServiceBroker(Arc::new(Inner {
-            options: self.options,
+            options: BrokerOptions {
+                disable_balancer: self.options.disable_balancer && balances,
+                ..self.options
+            },
             node_id,
             registry,
             services,

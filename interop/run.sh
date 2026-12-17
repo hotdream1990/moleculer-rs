@@ -28,9 +28,9 @@ fi
 sleep 0.5
 
 failed=0
-run() { # serializer transporter url [namespace]
-	echo "== serializer: $1, transporter: $2${4:+, namespace: $4}"
-	export SERIALIZER="$1" TRANSPORTER="$2" NAMESPACE="${4:-}"
+run() { # serializer transporter url [namespace] [disable-balancer]
+	echo "== serializer: $1, transporter: $2${4:+, namespace: $4}${5:+, balancing: transporter}"
+	export SERIALIZER="$1" TRANSPORTER="$2" NAMESPACE="${4:-}" DISABLE_BALANCER="${5:-}"
 	cargo run -q "${features[@]}" -- "$3" &
 	rust=$!
 	node node.js "$3"
@@ -47,6 +47,7 @@ for serializer in ${SERIALIZERS:-JSON MsgPack}; do
 	run "$serializer" NATS "$nats_url"
 done
 run JSON NATS "$nats_url" proj-a # a node in namespace proj-a-other on the same server must stay unseen
+run JSON NATS "$nats_url" "" 1 # disableBalancer: NATS queue groups balance REQB/EVENTB topics
 run JSON TCP "$nats_url"
 run JSON TCP-UDP "$nats_url" # discovery over UDP multicast
 run JSON Redis "$redis_url"
@@ -59,6 +60,7 @@ optional() { # transporter url-variable-name url
 }
 optional MQTT MQTT_URL "${MQTT_URL:-}"
 optional AMQP AMQP_URL "${AMQP_URL:-}"
+[ -z "${AMQP_URL:-}" ] || run JSON AMQP "$AMQP_URL" "" 1 # disableBalancer over AMQP queues
 optional Kafka KAFKA_URL "${KAFKA_URL:-}"
 # TLS passes: TLS_CA is a PEM CA trusted by both sides; *_TLS_URL point to TLS-only servers.
 if [ -n "${TLS_CA:-}" ]; then

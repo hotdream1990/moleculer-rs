@@ -47,7 +47,7 @@ impl ServiceBroker {
         }
     }
 
-    fn local_services_info(&self) -> Vec<ServiceInfo> {
+    pub(crate) fn local_services_info(&self) -> Vec<ServiceInfo> {
         let services = self.registry().services().into_iter().filter(|s| s.local);
         services.map(describe).collect()
     }

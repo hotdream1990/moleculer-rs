@@ -140,6 +140,7 @@ async fn main() -> Result<()> {
     let done = Arc::new(Notify::new());
     let builder = ServiceBroker::builder()
         .namespace(std::env::var("NAMESPACE").unwrap_or_default())
+        .disable_balancer(std::env::var_os("DISABLE_BALANCER").is_some_and(|v| !v.is_empty()))
         .node_id("rust-node")
         .serializer(serializer)
         .request_timeout(Duration::from_secs(5))
@@ -196,6 +197,11 @@ async fn main() -> Result<()> {
     broker
         .wait_for_services(&["js-math"], Duration::from_secs(10))
         .await?;
+    // Without the balancer, Moleculer joins its REQB queues only when it broadcasts INFO,
+    // which can come just after an INFO answer to our DISCOVER listed the services.
+    if broker.options().disable_balancer {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 
     let (tx, upload) = Stream::channel(4, false);
     tokio::spawn(async move {

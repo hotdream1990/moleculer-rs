@@ -154,6 +154,13 @@ impl ServiceBroker {
             kind,
             groups: opts.groups,
         });
+        if kind == EventType::Emit && self.options().disable_balancer {
+            let groups = endpoints
+                .iter()
+                .map(|ep| ep.def.group.to_string())
+                .collect();
+            return self.emit_balanced(&base, groups).await;
+        }
         if endpoints.iter().any(|ep| ep.handler.is_none()) {
             self.send_remote_events(&base, &endpoints, broadcast)
                 .await?;

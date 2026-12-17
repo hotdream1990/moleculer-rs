@@ -12,6 +12,7 @@ const namespace = process.env.NAMESPACE || "";
 const broker = new ServiceBroker({
 	namespace,
 	nodeID: "js-node",
+	disableBalancer: !!process.env.DISABLE_BALANCER,
 	transporter: tcp
 		? { type: "TCP", options: { udpDiscovery: false, port: 6101, urls: ["127.0.0.1:6100/rust-node"] } }
 		: udp

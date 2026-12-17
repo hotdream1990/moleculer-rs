@@ -1,5 +1,6 @@
 // Ported from moleculerjs/moleculer src/transit.js
 
+mod balanced;
 mod cluster;
 mod events;
 mod info;
@@ -137,11 +138,21 @@ impl Transit {
         target: Option<&str>,
         packet: &T,
     ) -> Result<BoxFuture<Result<()>>> {
+        self.send_on(self.topic(kind, target), kind, packet)
+    }
+
+    /// [`send`](Self::send) to a given topic.
+    fn send_on<T: Serialize>(
+        &self,
+        topic: String,
+        kind: PacketType,
+        packet: &T,
+    ) -> Result<BoxFuture<Result<()>>> {
         let data = self.serializer.encode(packet)?;
         if let Some(registry) = self.metrics.get() {
             self.count_sent(registry, kind, data.len());
         }
-        Ok(self.tx.publish(self.topic(kind, target), data))
+        Ok(self.tx.publish(topic, data))
     }
 
     fn count_sent(&self, registry: &MetricRegistry, kind: PacketType, bytes: usize) {

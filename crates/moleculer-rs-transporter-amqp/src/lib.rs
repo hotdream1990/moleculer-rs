@@ -18,9 +18,9 @@ use lapin::{
     types::FieldTable,
 };
 use moleculer_rs_core::{
-    BoxFuture, Error, Incoming, PacketType, Result, Subscription, Transporter,
+    BalancedSubscription, BoxFuture, Error, Incoming, PacketType, Result, Subscription, Transporter,
 };
-use queues::{bind_exchange, declare_queue, targeted};
+use queues::{bind_exchange, declare_balanced_queue, declare_queue, targeted};
 
 /// Messages a node handles at once (JS `prefetch`).
 const PREFETCH: u16 = 1;
@@ -39,8 +39,11 @@ pub struct Amqp {
 struct State {
     connection: Connection,
     channel: Channel,
+    incoming: Incoming,
     /// `(queue, exchange)` pairs to unbind on disconnect.
     bindings: Vec<(String, String)>,
+    /// Consumer tags of the `disable_balancer` queues.
+    balanced: Vec<String>,
 }
 
 impl Amqp {
@@ -129,34 +132,52 @@ impl Transporter for Amqp {
                     queue
                 };
                 declare_queue(&channel, &queue, kind).await?;
-                let no_ack = kind != PacketType::Request;
-                let mut consumer = channel
-                    .basic_consume(
-                        queue.as_str().into(),
-                        "".into(),
-                        BasicConsumeOptions {
-                            no_ack,
-                            ..Default::default()
-                        },
-                        FieldTable::default(),
-                    )
-                    .await
-                    .map_err(amqp_error)?;
-                let incoming = incoming.clone();
-                tokio::spawn(async move {
-                    while let Some(Ok(delivery)) = consumer.next().await {
-                        incoming(kind, &delivery.data);
-                        if !no_ack {
-                            let _ = delivery.ack(BasicAckOptions::default()).await;
-                        }
-                    }
-                });
+                let ack = kind == PacketType::Request;
+                consume(&channel, &queue, kind, ack, incoming.clone()).await?;
             }
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(State {
                 connection,
                 channel,
+                incoming,
                 bindings,
+                balanced: Vec::new(),
             });
+            Ok(())
+        })
+    }
+
+    fn balances(&self) -> bool {
+        true
+    }
+
+    /// One acknowledged consumer per queue, as the JS `subscribeBalancedRequest` /
+    /// `subscribeBalancedEvent`. Balanced packets are published straight to these queues.
+    fn subscribe_balanced(
+        &self,
+        subscriptions: Vec<BalancedSubscription>,
+    ) -> BoxFuture<Result<()>> {
+        let slot = self.state.clone();
+        let current = self.state().as_mut().map(|s| {
+            let old = std::mem::take(&mut s.balanced);
+            (s.channel.clone(), s.incoming.clone(), old)
+        });
+        Box::pin(async move {
+            let Some((channel, incoming, old)) = current else {
+                return Ok(());
+            };
+            for tag in old {
+                let _ = channel
+                    .basic_cancel(tag.as_str().into(), Default::default())
+                    .await;
+            }
+            let mut tags = Vec::with_capacity(subscriptions.len());
+            for BalancedSubscription { topic, kind, .. } in subscriptions {
+                declare_balanced_queue(&channel, &topic, kind).await?;
+                tags.push(consume(&channel, &topic, kind, true, incoming.clone()).await?);
+            }
+            if let Some(state) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                state.balanced = tags;
+            }
             Ok(())
         })
     }
@@ -207,6 +228,34 @@ impl Transporter for Amqp {
             Ok(())
         })
     }
+}
+
+/// Consumes `queue`, handing every message to `incoming`; returns the consumer tag.
+async fn consume(
+    channel: &Channel,
+    queue: &str,
+    kind: PacketType,
+    ack: bool,
+    incoming: Incoming,
+) -> Result<String> {
+    let options = BasicConsumeOptions {
+        no_ack: !ack,
+        ..Default::default()
+    };
+    let mut consumer = channel
+        .basic_consume(queue.into(), "".into(), options, FieldTable::default())
+        .await
+        .map_err(amqp_error)?;
+    let tag = consumer.tag().to_string();
+    tokio::spawn(async move {
+        while let Some(Ok(delivery)) = consumer.next().await {
+            incoming(kind, &delivery.data);
+            if ack {
+                let _ = delivery.ack(BasicAckOptions::default()).await;
+            }
+        }
+    });
+    Ok(tag)
 }
 
 fn amqp_error(err: impl fmt::Display) -> Error {

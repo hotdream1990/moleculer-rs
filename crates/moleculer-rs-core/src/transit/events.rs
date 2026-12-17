@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use serde_json::Map;
 
+use super::Transit;
 use crate::{
     Context, EventInfo, EventType, Meta, Result, ServiceBroker,
     context::uid,
@@ -81,27 +82,41 @@ impl ServiceBroker {
                 true => Some(event.groups.clone()).filter(|g| !g.is_empty()),
                 false => Some(groups),
             };
-            let packet = EventPacket {
-                ver: transit.ver.clone(),
-                sender: self.node_id_arc(),
-                id: uid(),
-                event: event.name.clone(),
-                data: base.params.clone(),
-                groups,
-                broadcast,
-                meta: base.meta.to_map(),
-                headers: Map::new(),
-                level: base.level,
-                tracing: base.tracing,
-                parent_id: base.parent_id.clone(),
-                request_id: Some(base.request_id.clone()),
-                caller: base.caller.clone(),
-                need_ack: None,
-            };
+            let packet = self.event_packet(transit, base, groups, broadcast);
             transit
                 .publish(PacketType::Event, Some(&node_id), &packet)
                 .await?;
         }
         Ok(())
+    }
+
+    /// The `EVENT` packet of an event context.
+    pub(super) fn event_packet(
+        &self,
+        transit: &Transit,
+        base: &Context,
+        groups: Option<Vec<String>>,
+        broadcast: bool,
+    ) -> EventPacket {
+        EventPacket {
+            ver: transit.ver.clone(),
+            sender: self.node_id_arc(),
+            id: uid(),
+            event: base
+                .event
+                .as_ref()
+                .map_or_else(|| "".into(), |e| e.name.clone()),
+            data: base.params.clone(),
+            groups,
+            broadcast,
+            meta: base.meta.to_map(),
+            headers: Map::new(),
+            level: base.level,
+            tracing: base.tracing,
+            parent_id: base.parent_id.clone(),
+            request_id: Some(base.request_id.clone()),
+            caller: base.caller.clone(),
+            need_ack: None,
+        }
     }
 }

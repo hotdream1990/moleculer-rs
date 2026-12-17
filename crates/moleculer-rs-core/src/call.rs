@@ -59,7 +59,7 @@ impl ServiceBroker {
             Ok(ep) => ep,
             Err(err) => return Either::Left(boxed(async { Err(err) })),
         };
-        bind(&mut ctx, &ep);
+        self.bind(&mut ctx, &ep, opts.node_id.is_none());
         let Some(fallback) = ep.fallback.clone() else {
             if self.0.options.circuit_breaker.is_some() {
                 return Either::Left(boxed(self.invoke(ep, ctx, parent)));
@@ -104,7 +104,7 @@ impl ServiceBroker {
                 Ok(ep) => ep,
                 Err(err) => break err,
             };
-            bind(&mut ctx, &ep);
+            self.bind(&mut ctx, &ep, opts.node_id.is_none());
             let copy = ep.fallback.as_ref().map(|_| ctx.clone());
             let err = match self.invoke(ep.clone(), ctx, parent).await {
                 Ok(res) => return Ok(res),
@@ -149,6 +149,18 @@ impl ServiceBroker {
         self.registry()
             .action(action, node_id, &self.hint(ctx), usable)
             .inspect_err(|err| tracing::warn!("{}", err.message))
+    }
+
+    /// Points a context at the endpoint that will serve it. Without the balancer, a remote
+    /// call with no node given has no target: the transporter picks the node.
+    fn bind(&self, ctx: &mut Context, ep: &ActionEndpoint, any_node: bool) {
+        let balanced = self.0.options.disable_balancer && any_node && !ep.local;
+        ctx.node_id = match balanced && ctx.stream.is_none() {
+            true => Arc::from(""),
+            false => ep.node_id.clone(),
+        };
+        ctx.action = Some(ep.def.name.clone());
+        ctx.service = Some(ep.def.service.clone());
     }
 
     /// Shard key and node load source for the balancing strategy.
@@ -212,13 +224,6 @@ impl ServiceBroker {
             }
         });
     }
-}
-
-/// Points a context at the endpoint that will serve it.
-fn bind(ctx: &mut Context, ep: &ActionEndpoint) {
-    ctx.node_id = ep.node_id.clone();
-    ctx.action = Some(ep.def.name.clone());
-    ctx.service = Some(ep.def.service.clone());
 }
 
 type Boxed<'a> = Pin<Box<dyn Future<Output = Result<(Value, Option<Stream>)>> + Send + 'a>>;

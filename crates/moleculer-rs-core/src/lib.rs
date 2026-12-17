@@ -60,4 +60,4 @@ pub use tracer::{
     flatten_tags,
 };
 pub use transit::{Cluster, ClusterNode};
-pub use transporter::{Incoming, Subscription, Transporter};
+pub use transporter::{BalancedSubscription, Incoming, Subscription, Transporter};

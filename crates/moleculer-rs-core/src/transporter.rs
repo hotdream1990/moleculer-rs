@@ -16,8 +16,34 @@ pub struct Subscription {
     pub kind: PacketType,
 }
 
+/// A topic whose messages go to one member of a queue group, for the broker's
+/// `disable_balancer` option: `MOL.REQB.<action>` or `MOL.EVENTB.<group>.<event>`.
+#[derive(Debug, Clone)]
+pub struct BalancedSubscription {
+    /// Topic name, e.g. `MOL.REQB.math.add`.
+    pub topic: String,
+    /// Queue group: the action name, or the event group.
+    pub queue: String,
+    /// Packet type of its messages.
+    pub kind: PacketType,
+}
+
 /// Message bus between nodes, such as NATS.
 pub trait Transporter: Send + Sync + 'static {
+    /// Whether the transporter can balance requests and events itself (NATS queue groups,
+    /// AMQP queues), so the broker's `disable_balancer` option works with it.
+    fn balances(&self) -> bool {
+        false
+    }
+
+    /// Replaces the balanced subscriptions. Called when the local services are published.
+    fn subscribe_balanced(
+        &self,
+        _subscriptions: Vec<BalancedSubscription>,
+    ) -> BoxFuture<Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Whether the transporter discovers nodes itself, like TCP gossip.
     /// If so, the broker sends no `DISCOVER`/`INFO` and runs no heartbeat timers.
     fn discovery(&self) -> bool {

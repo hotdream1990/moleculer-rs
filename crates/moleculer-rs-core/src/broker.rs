@@ -30,6 +30,12 @@ pub struct BrokerOptions {
     pub max_call_level: u32,
     /// Prefer endpoints on this node.
     pub prefer_local: bool,
+    /// Leaves balancing to the transporter, as Moleculer's `disableBalancer`: calls without a
+    /// node go to `REQB.<action>` and emits to `EVENTB.<group>.<event>` topics, each served
+    /// by one node of a queue group. Local endpoints are still called directly. Every node of
+    /// the cluster must use the same setting. Ignored, with a warning, when the transporter
+    /// cannot balance (only NATS and AMQP can).
+    pub disable_balancer: bool,
     /// Load balancing strategy.
     pub strategy: Strategy,
     /// How often to send heartbeats.
@@ -61,6 +67,7 @@ impl Default for BrokerOptions {
             request_timeout: None,
             max_call_level: 0,
             prefer_local: true,
+            disable_balancer: false,
             strategy: Strategy::default(),
             heartbeat_interval: Duration::from_secs(5),
             heartbeat_timeout: Duration::from_secs(15),

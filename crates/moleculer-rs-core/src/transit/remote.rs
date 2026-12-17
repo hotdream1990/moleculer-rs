@@ -85,7 +85,15 @@ impl ServiceBroker {
             stream,
             seq,
         };
-        let sent = transit.send(PacketType::Request, Some(&node_id), &packet)?;
+        // No node: the transporter hands it to one member of the action's queue.
+        let sent = match &*node_id {
+            "" => transit.send_on(
+                transit.balanced_topic(PacketType::Request, &action),
+                PacketType::Request,
+                &packet,
+            )?,
+            node => transit.send(PacketType::Request, Some(node), &packet)?,
+        };
         let pump: Option<BoxFuture<()>> = ctx.stream.map(|out| {
             let chunk = streams::request_chunk(&packet);
             let pump = streams::pump(
