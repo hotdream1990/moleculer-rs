@@ -44,6 +44,11 @@ use crate::{
 };
 
 const ACCEPT_RETRY: Duration = Duration::from_millis(10);
+/// Node's default `headersTimeout`: the request head must arrive within this time.
+const HEADERS_TIMEOUT: Duration = Duration::from_secs(60);
+/// Largest request head read, 4 times Node's default `--max-http-header-size` (16 KiB); hyper
+/// would take about 400 KiB per connection.
+const MAX_HEAD: usize = 64 * 1024;
 /// Node's default `tlsHandshakeTimeout`.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -208,6 +213,8 @@ async fn accept(
     loop {
         tokio::select! {
             _ = stop.changed() => break,
+            // Reaps the connections that ended, else the set keeps every one of them.
+            Some(_) = conns.join_next(), if !conns.is_empty() => {}
             accepted = listener.accept() => {
                 let Ok((stream, peer)) = accepted else {
                     tokio::time::sleep(ACCEPT_RETRY).await;
@@ -246,8 +253,10 @@ where
     I: Read + Write + Unpin + Send + 'static,
 {
     let (timeout, http2) = (conn.server.request_timeout, conn.server.http2);
-    // Closes an idle connection; the nearest of the request timeout and the server timeout.
+    // Closes a connection that does not send a request head in time; the nearest of Node's
+    // headers timeout, the request timeout and the server timeout.
     let timeout = [
+        Some(HEADERS_TIMEOUT),
         Some(timeout).filter(|t| !t.is_zero()),
         conn.server.idle_timeout,
     ]
@@ -276,7 +285,8 @@ where
         let mut builder = http1::Builder::new();
         // Closes the connection when the request head is not complete in time.
         builder.timer(TokioTimer::new());
-        builder.header_read_timeout((!timeout.is_zero()).then_some(timeout));
+        builder.header_read_timeout(timeout);
+        builder.max_buf_size(MAX_HEAD);
         drive!(builder.serve_connection(io, svc));
     }
 }
@@ -298,6 +308,8 @@ async fn handle(
     let headers = parts.headers.clone();
     let id = server.next.fetch_add(1, Ordering::Relaxed);
     let (reply, wait) = oneshot::channel();
+    // A client that goes away drops this future: the job must not stay behind.
+    let _waiting = Waiting(&server, id);
     server
         .jobs
         .lock()
@@ -330,6 +342,15 @@ async fn handle(
     Ok(build(outcome.unwrap_or_else(|err| {
         error_response(Map::new(), HeaderMap::new(), &err)
     })))
+}
+
+/// Takes the job of a request back out when the request ends before the `rest` action took it.
+struct Waiting<'a>(&'a Server, u64);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.take(self.1);
+    }
 }
 
 /// `x-correlation-id`, else `x-request-id`: the `requestID` of the root call.
