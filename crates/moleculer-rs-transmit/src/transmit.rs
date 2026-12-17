@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use moleculer_rs_core::{BoxFuture, Cluster, Error, Incoming, Result, Subscription, Transporter};
+use moleculer_rs_core::{
+    BalancedSubscription, BoxFuture, Cluster, Error, Incoming, Result, Subscription, Transporter,
+};
 
 /// Reversible byte transform applied to every packet.
 pub trait Codec: Send + Sync + 'static {
@@ -28,6 +30,17 @@ impl<T, C> Transmit<T, C> {
 }
 
 impl<T: Transporter, C: Codec> Transporter for Transmit<T, C> {
+    fn balances(&self) -> bool {
+        self.inner.balances()
+    }
+
+    fn subscribe_balanced(
+        &self,
+        subscriptions: Vec<BalancedSubscription>,
+    ) -> BoxFuture<Result<()>> {
+        self.inner.subscribe_balanced(subscriptions)
+    }
+
     fn discovery(&self) -> bool {
         self.inner.discovery()
     }
