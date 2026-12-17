@@ -173,7 +173,32 @@ fn flaky_service() -> Service {
         Ok(())
     })
     .params(json!({ "n": "number" }));
-    Service::new("rust-flaky").action(once).event(checked)
+    // The same schema as `typedSchema` in node.js: its errors must match fastest-validator's.
+    let typed = Action::new("typed", |_ctx: Context| async { Ok(true) }).params(json!({
+        "tags": { "type": "record", "value": "number" },
+        "pair": { "type": "tuple", "items": ["string", "number"] },
+        "mac": "mac",
+        "card": "luhn",
+        "price": "currency",
+    }));
+    Service::new("rust-flaky")
+        .action(once)
+        .action(typed)
+        .event(checked)
+}
+
+/// Named as Moleculer names them: `rust-plain` despite version 2, and a bare `rust-bare-hi`.
+fn naming_services() -> [Service; 2] {
+    let plain = Service::new("rust-plain")
+        .version(2u32)
+        .settings(json!({ "$noVersionPrefix": true }))
+        .action(Action::new("hi", |_ctx: Context| async { Ok("plain") }));
+    let bare = Service::new("rust-bare")
+        .settings(json!({ "$noServiceNamePrefix": true }))
+        .action(Action::new("rust-bare-hi", |_ctx: Context| async {
+            Ok("bare")
+        }));
+    [plain, bare]
 }
 
 /// Tags every outgoing call through the middleware `call` hook.
@@ -243,6 +268,9 @@ async fn main() -> Result<()> {
                 }),
         )
         .service(flaky_service());
+    let builder = naming_services()
+        .into_iter()
+        .fold(builder, |b, svc| b.service(svc));
     let broker = match std::env::var("TRANSPORTER").as_deref() {
         Ok("TCP") => builder.transporter(Tcp::new(TcpOptions {
             port: 6100,
@@ -302,7 +330,7 @@ async fn main() -> Result<()> {
     .build();
     broker.start().await?;
     broker
-        .wait_for_services(&["js-math"], Duration::from_secs(10))
+        .wait_for_services(&["js-math", "js-plain"], Duration::from_secs(10))
         .await?;
     // A service added at run time; the JS node removes it through `drop_late`.
     let late =
@@ -350,6 +378,11 @@ async fn main() -> Result<()> {
         .as_ref()
         .is_ok_and(|v| v["headers"]["h"] == "rs" && v["viaHook"] == true);
     check("headers to js, meta from call hook", ok, &echoed);
+    let named = broker
+        .mcall([("js-plain.hi", json!({})), ("js-bare-hi", json!({}))])
+        .await;
+    let ok = named.as_ref().ok() == Some(&vec![json!("plain"), json!("bare")]);
+    check("JS $noVersionPrefix and $noServiceNamePrefix", ok, &named);
     let flaky = broker.call("js-math.flaky", ()).await;
     check(
         "retry by the JS action's policy",

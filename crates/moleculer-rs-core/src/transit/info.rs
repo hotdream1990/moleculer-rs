@@ -147,6 +147,7 @@ impl ServiceBroker {
                     group: group.map_or_else(|| svc.name.clone(), Into::into),
                     service: name.clone(),
                     params: None,
+                    bulkhead: None,
                 };
                 Arc::new(EventEndpoint {
                     node_id: node_id.clone(),
@@ -210,6 +211,9 @@ pub(crate) fn describe(s: ServiceEntry) -> ServiceInfo {
         let mut info = json!({ "name": e.def.name, "group": e.def.group });
         if let Some(params) = &e.def.params {
             info["params"] = params.clone();
+        }
+        if let Some(bulkhead) = e.def.bulkhead {
+            info["bulkhead"] = bulkhead.to_info();
         }
         (e.def.name.to_string(), info)
     });

@@ -10,6 +10,7 @@ pub(crate) struct Outgoing {
     pub call: Option<CallHandler>,
     pub emit: Option<EmitHandler>,
     pub broadcast: Option<EmitHandler>,
+    pub broadcast_local: Option<EmitHandler>,
 }
 
 impl Outgoing {
@@ -45,6 +46,9 @@ impl Outgoing {
             }),
             broadcast: wrap(event(EventType::Broadcast), middlewares, |mw, next| {
                 mw.broadcast(next)
+            }),
+            broadcast_local: wrap(event(EventType::BroadcastLocal), middlewares, |mw, next| {
+                mw.broadcast_local(next)
             }),
         }
     }

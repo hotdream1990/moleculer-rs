@@ -1,6 +1,7 @@
 // Moleculer (Node.js) side of the interop check. Driven by run.sh.
 
 const { ServiceBroker, Errors, Middlewares } = require("moleculer");
+const Validator = require("fastest-validator");
 const { PassThrough, Readable } = require("stream");
 
 const url = process.argv[2] || "nats://127.0.0.1:4222";
@@ -120,10 +121,16 @@ broker.createService({
 	}
 });
 
+// Named as Moleculer names them: `js-plain` despite version 2, and a bare `js-bare-hi`.
+broker.createService({ name: "js-plain", version: 2, settings: { $noVersionPrefix: true }, actions: { hi: () => "plain" } });
+broker.createService({ name: "js-bare", settings: { $noServiceNamePrefix: true }, actions: { "js-bare-hi": () => "bare" } });
+
 (async () => {
 	if (decoy) await decoy.start();
 	await broker.start();
-	await broker.waitForServices(["rust-greeter"], 10000);
+	await broker.waitForServices(["rust-greeter", "rust-plain"], 10000);
+	check("Rust $noVersionPrefix", (await broker.call("rust-plain.hi")) === "plain");
+	check("Rust $noServiceNamePrefix", (await broker.call("rust-bare-hi")) === "bare");
 
 	const hello = await broker.call("rust-greeter.hello");
 	check("call rust-greeter.hello", hello === "Hello from Rust, called by js-node", hello);
@@ -133,6 +140,22 @@ broker.createService({
 	check("headers to rust, locals from a hook", echoed.headers.h === "js" && echoed.local === true, echoed);
 	await broker.waitForServices(["rust-flaky"], 5000);
 	check("retry by the Rust action's policy", (await broker.call("rust-flaky.once")) === 2);
+
+	// The Rust validator must report what fastest-validator reports for the same schema.
+	const typedSchema = {
+		tags: { type: "record", value: "number" },
+		pair: { type: "tuple", items: ["string", "number"] },
+		mac: "mac",
+		card: "luhn",
+		price: "currency"
+	};
+	const bad = { tags: { a: "x" }, pair: ["a"], mac: "zz", card: "1234", price: "abc" };
+	const wanted = new Validator().validate(bad, typedSchema).map(e => `${e.type}:${e.field}`).sort();
+	await expectError("record, tuple, mac, luhn, currency as fastest-validator", () => broker.call("rust-flaky.typed", bad), err =>
+		err.name === "ValidationError" && JSON.stringify(err.data.map(e => `${e.type}:${e.field}`).sort()) === JSON.stringify(wanted)
+	);
+	const good = { tags: { a: 1 }, pair: ["a", 1], mac: "01:23:45:67:89:ab", card: "4532015112830366", price: "12.50" };
+	check("valid typed params on rust", (await broker.call("rust-flaky.typed", good)) === true);
 
 	const p = broker.call("rust-greeter.status", {}, { meta: { user: "js" } });
 	const status = await p;

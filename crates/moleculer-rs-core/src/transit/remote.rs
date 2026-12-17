@@ -111,7 +111,21 @@ impl ServiceBroker {
             node_id: node_id.clone(),
             tx,
         };
-        lock(&transit.pending).insert(ctx.id.clone(), pending);
+        // As Moleculer's `transit.maxQueueSize`: the packet is only sent once awaited, so a
+        // request refused here never leaves.
+        {
+            let mut waiting = lock(&transit.pending);
+            let limit = self.0.options.max_queue_size;
+            if limit > 0 && waiting.len() >= limit {
+                let mut err = Error::queue_is_full(&action, self.node_id());
+                if let Some(data) = err.data.as_mut() {
+                    data["size"] = waiting.len().into();
+                    data["limit"] = limit.into();
+                }
+                return Err(err);
+            }
+            waiting.insert(ctx.id.clone(), pending);
+        }
         let guard = PendingGuard {
             broker: self,
             id: ctx.id,

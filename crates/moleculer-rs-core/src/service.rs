@@ -203,12 +203,22 @@ impl Service {
     }
 
     /// Name with the version prefix, e.g. `v2.math`.
+    /// Versioned name, `v2.users`; just the name with the `$noVersionPrefix` setting, as in
+    /// Moleculer.
     pub fn full_name(&self) -> String {
-        match &self.version {
+        let version = self
+            .version
+            .as_ref()
+            .filter(|_| !self.setting("$noVersionPrefix"));
+        match version {
             Some(Version::Number(v)) => format!("v{v}.{}", self.name),
             Some(Version::Name(v)) => format!("{v}.{}", self.name),
             None => self.name.clone(),
         }
+    }
+
+    pub(crate) fn setting(&self, flag: &str) -> bool {
+        self.settings.get(flag) == Some(&Value::Bool(true))
     }
 }
 

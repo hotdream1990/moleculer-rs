@@ -58,6 +58,9 @@ pub struct BrokerOptions {
     pub shutdown_timeout: Duration,
     /// Pause after unpublishing services on `stop`, so other nodes stop sending requests.
     pub stop_delay: Duration,
+    /// Most remote requests waiting for an answer; more fail with `QueueIsFullError`. `0`
+    /// means no limit. Moleculer's `transit.maxQueueSize`.
+    pub max_queue_size: usize,
 }
 
 impl Default for BrokerOptions {
@@ -81,6 +84,7 @@ impl Default for BrokerOptions {
             tracking: false,
             shutdown_timeout: Duration::from_secs(5),
             stop_delay: Duration::from_millis(100),
+            max_queue_size: 50_000,
         }
     }
 }

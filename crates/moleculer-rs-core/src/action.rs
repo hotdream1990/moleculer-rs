@@ -161,6 +161,7 @@ pub struct Event {
     pub(crate) debounce: Option<Duration>,
     pub(crate) throttle: Option<Duration>,
     pub(crate) params: Option<Value>,
+    pub(crate) bulkhead: Option<Bulkhead>,
 }
 
 impl Event {
@@ -178,6 +179,7 @@ impl Event {
             debounce: None,
             throttle: None,
             params: None,
+            bulkhead: None,
         }
     }
 
@@ -185,6 +187,13 @@ impl Event {
     /// other nodes and checked before the handler runs.
     pub fn params(mut self, schema: Value) -> Self {
         self.params = Some(schema);
+        self
+    }
+
+    /// Limits concurrent runs of this handler, in place of the broker's bulkhead. Set
+    /// `enabled: false` to turn the broker's off here.
+    pub fn bulkhead(mut self, bulkhead: Bulkhead) -> Self {
+        self.bulkhead = Some(bulkhead);
         self
     }
 

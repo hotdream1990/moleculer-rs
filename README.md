@@ -19,14 +19,14 @@ Rust and Node.js services can share one cluster: they discover each other, call 
 
 ## Features
 
-- **Services**: actions, events (wildcards, groups), versions, action visibility, settings, metadata, mixins, dependencies, lifecycle and action hooks (`before`, `after`, `error`), request and response headers, `ctx.locals`, params validation for actions and events with Moleculer's schemas; services can be added and removed at run time.
-- **Middlewares**: wrap local and remote actions, local events, outgoing calls, emits and broadcasts, and run on broker start and stop, as Moleculer's middleware hooks.
+- **Services**: actions, events (wildcards, groups), versions, action visibility, settings, metadata, mixins, dependencies, lifecycle and action hooks (`before`, `after`, `error`), request and response headers, `ctx.locals`, `$noVersionPrefix` and `$noServiceNamePrefix`, params validation for actions and events with Moleculer's schemas (the common fastest-validator rules); services can be added and removed at run time.
+- **Middlewares**: wrap local and remote actions, local events, outgoing calls, emits and broadcasts (local ones too), and run on broker start and stop, as Moleculer's middleware hooks.
 - **Transporters**: NATS, TCP (gossip, UDP discovery), Redis, MQTT, AMQP, Kafka and an in-process `Fake`; TLS; compression and encryption compatible with Moleculer's transmit middlewares.
 - **Serializers**: JSON, MessagePack (also Moleculer's Notepack) and CBOR.
 - **Balancing**: round-robin, random, CPU usage, latency and shard strategies, or the transporter's own queues (`disable_balancer`, NATS and AMQP).
 - **Namespaces**: several projects can share one transporter without seeing each other.
 - **Discovery**: through the transporter, or through Redis or etcd3 keys like Moleculer's discoverers (`RedisDiscoverer`, `EtcdDiscoverer` with the `etcd` feature).
-- **Fault tolerance**: timeouts, retries, circuit breaker, bulkhead, fallbacks, graceful stop; per broker or per action, and published so Moleculer callers follow an action's retry policy and circuit breaker.
+- **Fault tolerance**: timeouts, retries, circuit breaker, bulkhead, fallbacks, a limit on waiting requests, graceful stop; per broker or per action (bulkhead also per event handler), and published so Moleculer callers follow an action's retry policy and circuit breaker.
 - **Caching**: memory, LRU and Redis cachers with Moleculer's cache keys and locks.
 - **Streams**, `mcall`, `ping`, internal events and the `$node` service (`list`, `services`, `actions`, `events`, `health`, `options`, `metrics`).
 - **Observability**: metrics with Prometheus, Event (`$metrics.snapshot`), Console, CSV, StatsD and Datadog reporters; `ActionLogger` and `TransitLogger` for debugging; tracing with an OpenTelemetry bridge whose trace and span IDs match the Moleculer Jaeger exporter, so mixed traces join. Logs go through `tracing`: set levels per module with `RUST_LOG`, as Moleculer's `logLevel` per module.

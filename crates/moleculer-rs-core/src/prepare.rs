@@ -32,6 +32,11 @@ pub(crate) fn prepare(
     user: usize,
 ) -> Prepared {
     let name: Arc<str> = svc.full_name().into();
+    // `$noServiceNamePrefix`: actions keep their bare names, as in Moleculer.
+    let prefix = match svc.setting("$noServiceNamePrefix") {
+        true => String::new(),
+        false => format!("{name}."),
+    };
     let group: Arc<str> = svc.name.as_str().into();
     let (inner, outer) = middlewares.split_at(user.min(middlewares.len()));
     let service_hooks = svc.hooks;
@@ -41,7 +46,7 @@ pub(crate) fn prepare(
         .filter(|a| a.visibility != Visibility::Private)
         .map(|action| {
             let def = ActionDef {
-                name: format!("{name}.{}", action.name).into(),
+                name: format!("{prefix}{}", action.name).into(),
                 service: name.clone(),
                 timeout: action.timeout,
                 cache: action.cache,
@@ -68,6 +73,7 @@ pub(crate) fn prepare(
             group: event.group.map_or_else(|| group.clone(), Into::into),
             service: name.clone(),
             params: event.params,
+            bulkhead: event.bulkhead,
         };
         let handler = validator::wrap_event(event.handler, &def);
         let mut handler = middlewares

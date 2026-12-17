@@ -27,7 +27,8 @@ pub struct CallRequest {
 /// Makes an outgoing call; what [`Middleware::call`] wraps.
 pub type CallHandler = Arc<dyn Fn(CallRequest) -> BoxFuture<Result<Value>> + Send + Sync>;
 
-/// An outgoing event, as [`Middleware::emit`] and [`Middleware::broadcast`] see it.
+/// An outgoing event, as [`Middleware::emit`], [`Middleware::broadcast`] and
+/// [`Middleware::broadcast_local`] see it.
 pub struct EventRequest {
     /// Event name.
     pub event: String,
@@ -112,6 +113,8 @@ pub struct EventDef {
     pub service: Arc<str>,
     /// Payload schema in Moleculer's validator format, checked before the handler runs.
     pub params: Option<Value>,
+    /// Bulkhead of this handler, replacing the broker's.
+    pub bulkhead: Option<Bulkhead>,
 }
 
 /// Wraps handlers once, when services are created. Later middlewares wrap earlier ones.
@@ -144,6 +147,11 @@ pub trait Middleware: Send + Sync + 'static {
 
     /// Wraps outgoing broadcasts: `broadcast`, `broadcast_with` and [`Context::broadcast`].
     fn broadcast(&self, next: EmitHandler) -> EmitHandler {
+        next
+    }
+
+    /// Wraps local-only broadcasts: `broadcast_local` and internal `$` events.
+    fn broadcast_local(&self, next: EmitHandler) -> EmitHandler {
         next
     }
 

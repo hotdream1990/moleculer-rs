@@ -141,6 +141,7 @@ impl ServiceBroker {
         let hooked = match kind {
             EventType::Emit if hooks => self.0.outgoing.emit.as_ref(),
             EventType::Broadcast if hooks => self.0.outgoing.broadcast.as_ref(),
+            EventType::BroadcastLocal if hooks => self.0.outgoing.broadcast_local.as_ref(),
             _ => None,
         };
         if let Some(send) = hooked {

@@ -194,6 +194,12 @@ impl BrokerBuilder {
         self
     }
 
+    /// Most remote requests waiting for an answer; `0` means no limit. Default 50 000.
+    pub fn max_queue_size(mut self, size: usize) -> Self {
+        self.options.max_queue_size = size;
+        self
+    }
+
     /// Adds a middleware.
     pub fn middleware(mut self, middleware: impl Middleware) -> Self {
         self.middlewares.push(Arc::new(middleware));
