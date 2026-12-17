@@ -50,6 +50,9 @@ impl Transit {
         };
         if let Some(pending) = lock(&self.pending).remove(&answer.0.id) {
             let _ = pending.tx.send(answer);
+        } else if let Some(registry) = self.metrics.get() {
+            // Moleculer counts a response nobody waits for any more.
+            registry.core().transit.orphan_response();
         }
     }
 

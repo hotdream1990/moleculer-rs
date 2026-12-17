@@ -71,6 +71,12 @@ impl ServiceBroker {
             .arrived
             .map_or(0.0, |at| (now - at) as f64 - elapsed as f64 / 2.0)
             .round();
+        if let Some(registry) = self.metrics() {
+            registry
+                .core()
+                .transit
+                .pong(&pong.sender, elapsed as f64, diff);
+        }
         let value = json!({
             "nodeID": pong.sender,
             "elapsedTime": elapsed,

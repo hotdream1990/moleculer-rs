@@ -77,7 +77,9 @@ async fn expect_sum(broker: &ServiceBroker) -> Result<()> {
     let sum = broker.call("math.add", json!({ "a": 1, "b": 2 })).await?;
     match sum == json!(3) {
         true => Ok(()),
-        false => Err(Error::server(format!("math.add(1, 2) answered {sum}, expected 3"))),
+        false => Err(Error::server(format!(
+            "math.add(1, 2) answered {sum}, expected 3"
+        ))),
     }
 }
 

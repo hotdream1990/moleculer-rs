@@ -36,8 +36,11 @@ pub enum Strategy {
 #[derive(Clone)]
 pub struct CustomStrategy {
     name: Arc<str>,
-    select: Arc<dyn Fn(&[&str]) -> usize + Send + Sync>,
+    select: Selector,
 }
+
+/// Picks an endpoint from the node IDs of the candidates.
+type Selector = Arc<dyn Fn(&[&str]) -> usize + Send + Sync>;
 
 impl fmt::Debug for CustomStrategy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -34,10 +34,6 @@ struct Store {
 }
 
 impl MetricRegistry {
-    pub(crate) fn new(namespace: &str, node_id: &str) -> Self {
-        Self::with_options(namespace, node_id, MetricsOptions::default())
-    }
-
     /// A registry with other settings than Moleculer's defaults.
     pub fn with_options(namespace: &str, node_id: &str, options: MetricsOptions) -> Self {
         let registry = Self(Arc::new(Shared {

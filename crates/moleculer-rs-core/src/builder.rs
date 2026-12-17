@@ -16,7 +16,7 @@ use crate::{
     broker::Inner,
     cacher::CacherMiddleware,
     error_handler::ErrorHandlerMiddleware,
-    metrics::{MetricRegistry, MetricsMiddleware, MetricsReporter},
+    metrics::{MetricRegistry, MetricsMiddleware, MetricsOptions, MetricsReporter},
     middleware::Timeout,
     prepare::prepare_with,
     registry::Registry,
@@ -36,6 +36,7 @@ pub struct BrokerBuilder {
     tracing: Option<Tracing>,
     serializer: Serializer,
     metrics: bool,
+    metrics_options: MetricsOptions,
     reporters: Vec<Arc<dyn MetricsReporter>>,
     uid_generator: Option<UidGenerator>,
     error_regenerator: Option<ErrorRegenerator>,
@@ -161,6 +162,14 @@ impl BrokerBuilder {
     /// Collects request and event metrics, readable through [`ServiceBroker::metrics`]. Off by default.
     pub fn metrics(mut self, enabled: bool) -> Self {
         self.metrics = enabled;
+        self
+    }
+
+    /// Settings of the metric registry (process metrics, collect interval, default buckets and
+    /// quantiles). Enables metrics.
+    pub fn metrics_options(mut self, options: MetricsOptions) -> Self {
+        self.metrics = true;
+        self.metrics_options = options;
         self
     }
 
@@ -327,9 +336,13 @@ impl BrokerBuilder {
         if let Some(tracer) = &tracer {
             middlewares.push(Arc::new(TracingMiddleware(tracer.clone())));
         }
-        let metrics = self
-            .metrics
-            .then(|| MetricRegistry::new(&self.options.namespace, &self.options.node_id));
+        let metrics = self.metrics.then(|| {
+            MetricRegistry::with_options(
+                &self.options.namespace,
+                &self.options.node_id,
+                self.metrics_options,
+            )
+        });
         if let Some(registry) = &metrics {
             middlewares.push(Arc::new(MetricsMiddleware::new(registry)));
         }

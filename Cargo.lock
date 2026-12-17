@@ -2012,6 +2012,7 @@ dependencies = [
  "moleculer-rs-web",
  "serde",
  "tokio",
+ "tracing",
  "tracing-subscriber",
 ]
 

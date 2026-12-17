@@ -321,9 +321,12 @@ fn endpoint_list(ctx: &Context, events: bool) -> Value {
     Value::Array(list)
 }
 
-/// The actions or events of a service: name, event group, published definition, and whether
-/// the endpoint can be called.
-fn endpoints(svc: &ServiceEntry, events: bool) -> Vec<(Arc<str>, Option<Arc<str>>, Value, bool)> {
+/// One action or event of a service: name, event group, published definition, and whether the
+/// endpoint can be called.
+type EndpointItem = (Arc<str>, Option<Arc<str>>, Value, bool);
+
+/// The actions or events of a service.
+fn endpoints(svc: &ServiceEntry, events: bool) -> Vec<EndpointItem> {
     let info = describe(svc.clone());
     let def = |map: &serde_json::Map<String, Value>, name: &str| map.get(name).cloned();
     match events {
