@@ -1,10 +1,12 @@
 // Ported from moleculerjs/moleculer src/validators/base.js, with the common rules of
 // fastest-validator (any, string, number, boolean, object, array, email, enum, equal,
-// forbidden, uuid, url, multi). Unknown rule types are accepted as `any`.
+// forbidden, uuid, url, multi, record, tuple, mac, luhn, currency, objectID). Unknown rule types are accepted as `any`.
 
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
+
+mod rules;
 
 use crate::{ActionDef, ActionHandler, Context, Error, EventDef, EventHandler, Result};
 
@@ -20,6 +22,8 @@ struct Rule {
     strict: Option<Value>,
     items: Option<Box<Rule>>,
     multi: Vec<Rule>,
+    key: Option<Box<Rule>>,
+    value: Option<Box<Rule>>,
 }
 
 /// Checks `ctx.params` against the action's `params` schema before the handler runs.
@@ -107,21 +111,30 @@ fn compile(schema: &Value) -> Rule {
             multi: list.iter().map(compile).collect(),
             ..Rule::default()
         },
-        Value::Object(spec) => Rule {
-            kind: spec
+        Value::Object(spec) => {
+            let kind: String = spec
                 .get("type")
                 .and_then(Value::as_str)
                 .unwrap_or("any")
-                .into(),
-            optional: spec.get("optional") == Some(&json!(true)),
-            convert: spec.get("convert") == Some(&json!(true)),
-            default: spec.get("default").cloned(),
-            props: spec.get("props").and_then(Value::as_object).map(props),
-            strict: spec.get("strict").cloned(),
-            items: spec.get("items").map(|i| Box::new(compile(i))),
-            multi: Vec::new(),
-            spec: spec.clone(),
-        },
+                .into();
+            let sub = |k: &str, d: &str| {
+                (kind == "record").then(|| Box::new(compile(spec.get(k).unwrap_or(&json!(d)))))
+            };
+            let (key, value) = (sub("key", "string"), sub("value", "any"));
+            Rule {
+                kind,
+                optional: spec.get("optional") == Some(&json!(true)),
+                convert: spec.get("convert") == Some(&json!(true)),
+                default: spec.get("default").cloned(),
+                props: spec.get("props").and_then(Value::as_object).map(props),
+                strict: spec.get("strict").cloned(),
+                items: spec.get("items").map(|i| Box::new(compile(i))),
+                multi: Vec::new(),
+                key,
+                value,
+                spec: spec.clone(),
+            }
+        }
         _ => Rule::default(),
     }
 }
@@ -335,6 +348,9 @@ fn check(rule: &Rule, value: &mut Value, field: &str, errors: &mut Vec<Value>) {
             }
             errors.extend(first);
         }
+        "record" | "tuple" | "mac" | "luhn" | "currency" | "objectID" => {
+            rules::run(rule, value, field, errors, actual)
+        }
         _ => {}
     }
 }
@@ -402,6 +418,14 @@ fn fail(
         "equalValue" => "The '{field}' field value must be equal to '{expected}'.",
         "forbidden" => "The '{field}' field is forbidden.",
         "uuid" => "The '{field}' field must be a valid UUID.",
+        "record" => "The '{field}' must be an Object.",
+        "tuple" => "The '{field}' field must be an array.",
+        "tupleEmpty" => "The '{field}' field must not be an empty array.",
+        "tupleLength" => "The '{field}' field must contain {expected} items.",
+        "mac" => "The '{field}' field must be a valid MAC address.",
+        "luhn" => "The '{field}' field must be a valid checksum luhn.",
+        "currency" => "The '{field}' must be a valid currency format",
+        "objectID" => "The '{field}' field must be an valid ObjectID",
         _ => "The '{field}' field must be a valid URL.",
     };
     let text = |v: &Option<Value>| v.as_ref().map(js_string).unwrap_or_default();
