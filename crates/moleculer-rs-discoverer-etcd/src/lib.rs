@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use etcd_client::{Client, GetOptions, LeaseKeeper, PutOptions};
+use etcd_client::{Client, GetOptions, LeaseKeepAliveStream, LeaseKeeper, PutOptions};
 use moleculer_rs_core::{
     BalancedSubscription, BoxFuture, Cluster, Error, Incoming, Result, Subscription, Transporter,
 };
@@ -18,6 +18,9 @@ use tokio::{sync::Notify, task::JoinHandle};
 
 /// Lease of the INFO key, kept alive every round (JS: 60 s).
 const INFO_LEASE_SECS: i64 = 60;
+
+/// How long a round waits for etcd to answer a keep-alive.
+const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Wraps a transporter so nodes find each other through keys in etcd instead of DISCOVER,
 /// INFO and HEARTBEAT packets. Requests and events still go through the wrapped transporter.
@@ -90,10 +93,12 @@ impl<T: Transporter> Transporter for EtcdDiscoverer<T> {
         let (endpoints, cluster) = (self.endpoints.clone(), self.cluster.get().cloned());
         let (wake, full_check, slot) = (self.wake.clone(), self.full_check, self.task.clone());
         Box::pin(async move {
-            inner.await?;
             let cluster =
                 cluster.ok_or_else(|| etcd_error("discoverer not attached to a broker"))?;
+            // Before the transporter: a failed attempt is tried again, and the wrapped
+            // transporter must not be connected twice.
             let client = Client::connect(endpoints, None).await.map_err(etcd_error)?;
+            inner.await?;
             let (every, timeout) = cluster.heartbeat_times();
             let round = Round::new(client.clone(), cluster, full_check, timeout);
             let task = tokio::spawn(round.run(wake, every));
@@ -161,7 +166,23 @@ impl Keys {
 struct Leased {
     id: i64,
     keeper: LeaseKeeper,
+    answers: LeaseKeepAliveStream,
     seq: u64,
+}
+
+impl Leased {
+    /// Whether etcd still has the lease: it does not after the node was stopped for longer
+    /// than the lease, and then the key is gone.
+    async fn keep_alive(&mut self) -> bool {
+        let answer = async {
+            self.keeper.keep_alive().await.ok()?;
+            self.answers.message().await.ok().flatten()
+        };
+        match tokio::time::timeout(KEEP_ALIVE_TIMEOUT, answer).await {
+            Ok(Some(answer)) => answer.ttl() > 0,
+            _ => false,
+        }
+    }
 }
 
 /// One heartbeat round, as JS `sendLocalNodeInfo`, `sendHeartbeat` and `collectOnlineNodes`.
@@ -241,8 +262,7 @@ impl Round {
         ttl: i64,
     ) -> Result<Option<Leased>> {
         if let Some(mut leased) = current {
-            if leased.seq == seq {
-                leased.keeper.keep_alive().await.map_err(etcd_error)?;
+            if leased.seq == seq && leased.keep_alive().await {
                 return Ok(Some(leased));
             }
             let _ = self.client.lease_revoke(leased.id).await;
@@ -258,8 +278,13 @@ impl Round {
             .put(key, value, options)
             .await
             .map_err(etcd_error)?;
-        let (keeper, _stream) = self.client.lease_keep_alive(id).await.map_err(etcd_error)?;
-        Ok(Some(Leased { id, keeper, seq }))
+        let (keeper, answers) = self.client.lease_keep_alive(id).await.map_err(etcd_error)?;
+        Ok(Some(Leased {
+            id,
+            keeper,
+            answers,
+            seq,
+        }))
     }
 
     async fn collect(&mut self) -> Result<()> {
