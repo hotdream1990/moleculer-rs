@@ -197,7 +197,7 @@ fn typed_service() -> Service {
 }
 
 /// Named as Moleculer names them: `rust-plain` despite version 2, and a bare `rust-bare-hi`.
-fn naming_services() -> [Service; 2] {
+fn naming_services() -> [Service; 3] {
     let plain = Service::new("rust-plain")
         .version(2u32)
         .settings(json!({ "$noVersionPrefix": true }))
@@ -207,7 +207,18 @@ fn naming_services() -> [Service; 2] {
         .action(Action::new("rust-bare-hi", |_ctx: Context| async {
             Ok("bare")
         }));
-    [plain, bare]
+    // Options other nodes must see: the action timeout and a custom property.
+    let slow = Action::new("slow", |_ctx: Context| async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        Ok("late")
+    });
+    let compat = Service::new("rust-compat")
+        .action(slow.timeout(Duration::from_millis(50)))
+        .action(
+            Action::new("props", |_ctx: Context| async { Ok(true) })
+                .prop("openapi", json!({ "summary": "props" })),
+        );
+    [plain, bare, compat]
 }
 
 /// Tags every outgoing call through the middleware `call` hook.
@@ -253,6 +264,7 @@ async fn main() -> Result<()> {
         .node_id("rust-node")
         .serializer(serializer)
         .request_timeout(Duration::from_secs(5))
+        .metadata(Map::from_iter([("region".to_owned(), json!("test"))]))
         .metrics_reporter(EventReporter::new().interval(Duration::from_millis(300)))
         .middleware(ActionLogger::new().whitelist(vec!["rust-greeter.*".into()]))
         .middleware(TagCalls)
@@ -462,6 +474,12 @@ async fn main() -> Result<()> {
     let missing = broker.call("js-math.nothing", ()).await;
     let ok = matches!(&missing, Err(err) if err.name == "ServiceNotFoundError");
     check("unknown action", ok, &missing);
+
+    // `utils.match` quirk: `quirk*` matches `quirk.x`, so the JS subscriber gets it.
+    broker.emit("quirk.x", json!({})).await?;
+    let slow = broker.call("js-math.slow", ()).await;
+    let ok = matches!(&slow, Err(err) if err.name == "RequestTimeoutError");
+    check("JS action timeout from INFO", ok, &slow);
 
     broker.emit("rust.ping", json!({ "from": "rust" })).await?;
     broker

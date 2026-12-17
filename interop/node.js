@@ -52,6 +52,7 @@ if (decoy) decoy.createService({ name: "js-math", actions: { add: () => "wrong n
 
 let failures = 0;
 let metricsSeen = false;
+let quirkSeen = null;
 let flakyCalls = 0;
 function check(name, ok, detail) {
 	console.log(`${ok ? "PASS" : "FAIL"} [js] ${name}${ok ? "" : ": " + JSON.stringify(detail)}`);
@@ -90,6 +91,14 @@ broker.createService({
 		},
 		// Only the JS node may call it: the Rust node must not register it.
 		secret: { visibility: "protected", handler: () => "secret" },
+		// Its timeout is published: callers on other nodes apply it.
+		slow: {
+			timeout: 50,
+			async handler() {
+				await delay(300);
+				return "late";
+			}
+		},
 		echo(ctx) {
 			const out = new PassThrough();
 			ctx.stream.on("data", chunk => out.write(Buffer.from(chunk.toString().toUpperCase())));
@@ -112,6 +121,9 @@ broker.createService({
 			// A root emit's request ID is its context ID, made by the Rust uid_generator.
 			check("event ID from rust uid_generator", String(ctx.requestID).startsWith("rs-"), ctx.requestID);
 			check("event rust.ping received", ctx.params.from === "rust" && ctx.nodeID === "rust-node", ctx.params);
+		},
+		"quirk*"(ctx) {
+			quirkSeen = ctx.eventName;
 		},
 		"rust.headers"(ctx) {
 			check("event headers from rust", ctx.headers.h === "rs", ctx.headers);
@@ -265,12 +277,27 @@ broker.createService({ name: "js-bare", settings: { $noServiceNamePrefix: true }
 
 	const rustNode = broker.registry.nodes.get("rust-node");
 	check("rust node info", rustNode && rustNode.client.type === "rust", rustNode && rustNode.client);
+	check("rust node metadata", rustNode && rustNode.metadata.region === "test", rustNode && rustNode.metadata);
+	await expectError("Rust action timeout from INFO", () => broker.call("rust-compat.slow"), err => err.name === "RequestTimeoutError");
+	const propsList = broker.registry.getActionEndpoints("rust-compat.props");
+	const props = propsList && propsList.endpoints[0] && propsList.endpoints[0].action;
+	check("Rust custom action props", props && props.openapi && props.openapi.summary === "props", props);
+	const [jsList, rsList] = await Promise.all([
+		broker.call("$node.list"),
+		broker.call("$node.list", {}, { nodeID: "rust-node" })
+	]);
+	const rsSelf = rsList.find(n => n.id === "rust-node") || {};
+	const missingKeys = Object.keys(jsList.find(n => n.local)).filter(k => !(k in rsSelf));
+	check("$node.list fields on rust", missingKeys.length === 0, missingKeys);
+	const blob = await broker.call("rust-greeter.add", { a: 2, b: 3 }, { meta: { blob: Buffer.from("ab") } });
+	check("binary meta to rust", blob === 5, blob);
 
 	await broker.emit("js.hello", { from: "js" });
 	await broker.emit("js.headers", {}, { headers: { h: "js" } });
 	await broker.emit("js.checked", { n: "not a number" });
 	await broker.emit("js.checked", { n: 1 });
 	await delay(1000);
+	check("utils.match quirk from rust", quirkSeen === "quirk.x", quirkSeen);
 	await broker.emit("js.done", {});
 	await delay(500);
 	await broker.stop();
