@@ -114,6 +114,42 @@ pub struct SpanOptions {
     pub tags: Map<String, Value>,
 }
 
+impl SpanOptions {
+    /// Options of a custom span: sampled by the tracer, no parent.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a tag.
+    pub fn tag(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
+        self.tags.insert(key.into(), value.into());
+        self
+    }
+
+    /// Sets the trace ID.
+    pub fn trace_id(mut self, trace_id: impl Into<Arc<str>>) -> Self {
+        self.trace_id = Some(trace_id.into());
+        self
+    }
+
+    /// Sets the ID of the parent span.
+    pub fn parent_id(mut self, parent_id: impl Into<Arc<str>>) -> Self {
+        self.parent_id = Some(parent_id.into());
+        self
+    }
+
+    /// Joins the trace of `parent`: its trace ID, its ID as the parent and its sampling decision
+    /// (`parentSpan` in Moleculer). Does nothing for a span of a broker without tracing.
+    pub fn parent(mut self, parent: &Span) -> Self {
+        if let Some(data) = parent.data() {
+            self.trace_id = Some(data.trace_id);
+            self.parent_id = Some(data.id);
+            self.sampled = Some(data.sampled);
+        }
+        self
+    }
+}
+
 /// A span in progress. Cheap to clone. [`finish`](Self::finish) it to export it.
 /// Without a tracer (tracing off) every method does nothing.
 #[derive(Clone)]
@@ -226,7 +262,7 @@ impl Span {
 
     /// Marks the span as failed.
     pub fn set_error(&self, err: &Error) -> &Self {
-        self.with(|_, d| d.error = Some(error_object(err)));
+        self.with(|i, d| d.error = Some(error_object(err, &i.tracer.opts().error_fields)));
         self
     }
 

@@ -43,14 +43,26 @@ fn flatten_into(out: &mut Map<String, Value>, path: &str, tags: &Map<String, Val
     }
 }
 
-/// Error as a span records it: `name`, `message`, `code`, `type` and `data`.
-pub(crate) fn error_object(err: &Error) -> Value {
-    let mut obj = json!({ "name": err.name, "message": err.message, "code": err.code });
-    if !err.kind.is_empty() {
-        obj["type"] = err.kind.clone().into();
+/// Error as a span records it: the `fields` that the error has, as lodash `pick` does.
+pub(crate) fn error_object(err: &Error, fields: &[String]) -> Value {
+    let mut obj = Map::new();
+    for field in fields {
+        let value = match field.as_str() {
+            "name" => Some(json!(err.name)),
+            "message" => Some(json!(err.message)),
+            "code" => Some(json!(err.code)),
+            "type" => Some(err.kind.as_str())
+                .filter(|k| !k.is_empty())
+                .map(Into::into),
+            "data" => err.data.clone(),
+            "retryable" => Some(json!(err.retryable)),
+            "nodeID" => err.node_id.clone().map(Into::into),
+            "stack" => err.stack.clone().map(Into::into),
+            other => err.extra.get(other).cloned(),
+        };
+        if let Some(value) = value {
+            obj.insert(field.clone(), value);
+        }
     }
-    if let Some(data) = &err.data {
-        obj["data"] = data.clone();
-    }
-    obj
+    Value::Object(obj)
 }

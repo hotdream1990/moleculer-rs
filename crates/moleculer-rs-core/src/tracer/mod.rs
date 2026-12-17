@@ -12,7 +12,7 @@ mod span;
 
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     time::Instant,
@@ -42,10 +42,15 @@ struct Inner {
     origin: Instant,
     counter: AtomicU64,
     limiter: Option<Mutex<RateLimiter>>,
+    /// Tags from `default_tags_fn`, computed when the broker starts.
+    computed_tags: OnceLock<Map<String, Value>>,
 }
 
 impl Tracer {
-    pub(crate) fn new(opts: Tracing) -> Self {
+    pub(crate) fn new(mut opts: Tracing) -> Self {
+        if opts.stack_trace && !opts.error_fields.iter().any(|f| f == "stack") {
+            opts.error_fields.push("stack".into());
+        }
         let limiter = opts
             .sampling
             .traces_per_second
@@ -56,6 +61,7 @@ impl Tracer {
             origin: Instant::now(),
             counter: AtomicU64::new(0),
             limiter,
+            computed_tags: OnceLock::new(),
         }))
     }
 
@@ -64,6 +70,9 @@ impl Tracer {
     }
 
     pub(crate) fn init(&self, broker: &ServiceBroker) {
+        if let Some(tags) = &self.0.opts.default_tags_fn {
+            let _ = self.0.computed_tags.set(tags(self));
+        }
         for exporter in &self.0.opts.exporters {
             exporter.init(broker);
         }
@@ -76,7 +85,10 @@ impl Tracer {
     }
 
     pub(crate) fn default_tags(&self) -> Map<String, Value> {
-        self.0.opts.default_tags.clone()
+        match &self.0.opts.default_tags_fn {
+            Some(_) => self.0.computed_tags.get().cloned().unwrap_or_default(),
+            None => self.0.opts.default_tags.clone(),
+        }
     }
 
     pub(crate) fn ticks(&self, at: Instant) -> f64 {

@@ -7,10 +7,18 @@ use std::{
 
 use super::{Exporter, SpanData};
 
-/// Prints each finished trace as a tree with a timeline gauge, without colors.
+const GREY: (&str, &str) = ("\x1b[90m", "\x1b[39m");
+const BOLD: (&str, &str) = ("\x1b[1m", "\x1b[22m");
+const RED: (&str, &str) = ("\x1b[31m", "\x1b[39m");
+const YELLOW: (&str, &str) = ("\x1b[33m", "\x1b[39m");
+const CYAN: (&str, &str) = ("\x1b[36m", "\x1b[39m");
+
+/// Prints each finished trace as a tree with a timeline gauge. Colors are off by default;
+/// turn them on with [`colors`](Self::colors).
 pub struct ConsoleExporter {
     width: usize,
     gauge_width: usize,
+    colors: bool,
     logger: Arc<dyn Fn(&str) + Send + Sync>,
     spans: Mutex<HashMap<Arc<str>, Item>>,
 }
@@ -25,6 +33,7 @@ impl Default for ConsoleExporter {
         Self {
             width: 100,
             gauge_width: 40,
+            colors: false,
             logger: Arc::new(|line| println!("{line}")),
             spans: Mutex::default(),
         }
@@ -44,18 +53,55 @@ impl ConsoleExporter {
         self
     }
 
+    /// Uses ANSI colors, as Moleculer's `colors` option.
+    pub fn colors(mut self, colors: bool) -> Self {
+        self.colors = colors;
+        self
+    }
+
+    /// Sets the width of the timeline gauge. Default: 40.
+    pub fn gauge_width(mut self, gauge_width: usize) -> Self {
+        self.gauge_width = gauge_width.max(1);
+        self
+    }
+
+    /// Wraps `text` in the escape codes, which also hold inside nested ones; plain without colors.
+    fn paint(&self, codes: &[(&str, &str)], text: &str) -> String {
+        if !self.colors {
+            return text.to_owned();
+        }
+        let (mut open, mut close, mut text) = (String::new(), String::new(), text.to_owned());
+        for (on, off) in codes.iter().filter(|(on, _)| !on.is_empty()) {
+            open.push_str(on);
+            close.push_str(off);
+            text = text.replace(off, &format!("{off}{on}"));
+        }
+        format!("{open}{text}{close}")
+    }
+
     fn print(&self, spans: &HashMap<Arc<str>, Item>, id: &str) {
         let Some(main) = spans.get(id) else { return };
         let (depth, total) = measure(spans, main, 1);
-        let inner = self.width - 4;
-        let line = |text: &str| (self.logger)(&format!("│ {text} │"));
-        let rule =
-            |l: &str, r: &str| (self.logger)(&format!("{l}{}{r}", "─".repeat(self.width - 2)));
-        let tail = format!(" Depth: {depth} Total: {total}");
+        let inner = self.width.saturating_sub(4);
+        let line = |text: &str| {
+            let (open, close) = (self.paint(&[GREY], "│ "), self.paint(&[GREY], " │"));
+            (self.logger)(&format!("{open}{text}{close}"))
+        };
+        let rule = |l: &str, r: &str| {
+            let rule = format!("{l}{}{r}", "─".repeat(self.width.saturating_sub(2)));
+            (self.logger)(&self.paint(&[GREY], &rule))
+        };
+        let tail_len = format!(" Depth: {depth} Total: {total}").len();
+        let id_text = fit(id, inner.saturating_sub(tail_len + "ID: ".len()));
         rule("┌", "┐");
         line(&format!(
-            "{}{tail}",
-            fit(&format!("ID: {id}"), inner - tail.len())
+            "{}{} {}{} {}{}",
+            self.paint(&[GREY], "ID: "),
+            self.paint(&[BOLD], &id_text),
+            self.paint(&[GREY], "Depth: "),
+            self.paint(&[BOLD], &depth.to_string()),
+            self.paint(&[GREY], "Total: "),
+            self.paint(&[BOLD], &total.to_string()),
         ));
         rule("├", "┤");
         self.print_span(spans, main, main, "", None, &line);
@@ -96,10 +142,17 @@ impl ConsoleExporter {
         if span.error.is_some() {
             caption += " ×";
         }
-        let space = (self.width - 4) - gw - 3 - time.chars().count() - 1;
+        let space = self
+            .width
+            .saturating_sub(4 + gw + 3 + time.chars().count() + 1);
         let space = space.saturating_sub(indent.chars().count());
-        let gauge = gauge(&main.span, span, gw);
-        line(&format!("{indent}{} {time} {gauge}", fit(&caption, space)));
+        let gauge = self.gauge(&main.span, span, gw);
+        let row = format!(
+            "{}{} {time} {gauge}",
+            self.paint(&[GREY], &indent),
+            fit(&caption, space)
+        );
+        line(&self.paint(&[BOLD, color(span)], &row));
         let child_prefix = match last {
             None => String::new(),
             Some(last) => format!("{prefix}{}", if last { "  " } else { "│ " }),
@@ -184,7 +237,35 @@ fn fit(s: &str, space: usize) -> String {
     format!("{cut}{}", ".".repeat(space.min(3)))
 }
 
-fn gauge(main: &SpanData, span: &SpanData, width: usize) -> String {
+/// Color of a span row: red on error, grey while it runs, cyan for remote calls, yellow for
+/// cache hits.
+fn color(span: &SpanData) -> (&'static str, &'static str) {
+    let on = |key: &str| span.tags.get(key).is_some_and(|v| v == true);
+    if span.error.is_some() {
+        RED
+    } else if span.duration.is_none() {
+        GREY
+    } else if on("remoteCall") {
+        CYAN
+    } else if on("fromCache") {
+        YELLOW
+    } else {
+        ("", "")
+    }
+}
+
+impl ConsoleExporter {
+    fn gauge(&self, main: &SpanData, span: &SpanData, width: usize) -> String {
+        gauge_parts(main, span, width, |dots| self.paint(&[GREY], dots))
+    }
+}
+
+fn gauge_parts(
+    main: &SpanData,
+    span: &SpanData,
+    width: usize,
+    grey: impl Fn(&str) -> String,
+) -> String {
     let total = main.finish_time.unwrap_or(main.start_time) - main.start_time;
     let at = |t: f64| ((t - main.start_time) / total * 100.0).min(100.0);
     let (start, stop) = match (total > 0.0, span.finish_time) {
@@ -196,7 +277,14 @@ fn gauge(main: &SpanData, span: &SpanData, width: usize) -> String {
         .saturating_sub(p1)
         .max(1);
     let p3 = width.saturating_sub(p1 + p2);
-    format!("[{}{}{}]", ".".repeat(p1), "■".repeat(p2), ".".repeat(p3))
+    format!(
+        "{}{}{}{}{}",
+        grey("["),
+        grey(&".".repeat(p1)),
+        "■".repeat(p2),
+        grey(&".".repeat(p3)),
+        grey("]")
+    )
 }
 
 fn humanize(ms: f64) -> String {

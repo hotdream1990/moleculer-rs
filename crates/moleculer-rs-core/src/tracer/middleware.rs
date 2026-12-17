@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
-use super::{HandlerTracing, Span, SpanOptions, SpanService, TagFields, Tracer};
+use super::{HandlerTracing, Span, SpanOptions, SpanService, Tracer, options::Picks};
 use crate::{ActionDef, ActionHandler, Context, EventDef, EventHandler, EventType, Middleware};
 
 use crate::cacher::CACHED_RESULT;
@@ -17,8 +17,8 @@ impl Middleware for TracingMiddleware {
         let fields = match &action.tracing {
             _ if !self.0.opts().actions => return next,
             Some(HandlerTracing::Off) => return next,
-            Some(HandlerTracing::Tags(own)) => own.clone(),
-            None => self.0.opts().action_tags.clone(),
+            Some(HandlerTracing::Tags(own)) => self.0.opts().action_tags.resolve(Some(own)),
+            None => self.0.opts().action_tags.resolve(None),
         };
         let (tracer, action) = (self.0.clone(), action.clone());
         let service = SpanService::from_full_name(&action.service);
@@ -55,14 +55,14 @@ impl Middleware for TracingMiddleware {
             };
             // the cacher marks a cache hit in the locals, shared with this clone of the meta
             let meta = ctx.meta.clone();
-            let (fut, response) = (next(ctx), fields.response.clone());
+            let (fut, picks) = (next(ctx), fields.clone());
             Box::pin(async move {
                 let res = fut.await;
                 match &res {
                     Ok(value) => {
                         let cached = meta.local(CACHED_RESULT) == Some(Value::Bool(true));
                         span.add_tag("fromCache", cached);
-                        if let Some(r) = response.pick(value) {
+                        if let Some(r) = picks.response.pick(value) {
                             span.add_tag("response", r);
                         }
                     }
@@ -80,8 +80,8 @@ impl Middleware for TracingMiddleware {
         let fields = match &event.tracing {
             _ if !self.0.opts().events => return next,
             Some(HandlerTracing::Off) => return next,
-            Some(HandlerTracing::Tags(own)) => own.clone(),
-            None => self.0.opts().event_tags.clone(),
+            Some(HandlerTracing::Tags(own)) => self.0.opts().event_tags.resolve(Some(own)),
+            None => self.0.opts().event_tags.resolve(None),
         };
         let (tracer, event) = (self.0.clone(), event.clone());
         let service = SpanService::from_full_name(&event.service);
@@ -124,7 +124,7 @@ fn begin(
     ctx: &mut Context,
     kind: &str,
     service: &SpanService,
-    fields: &TagFields,
+    fields: &Picks,
     extra: impl FnOnce(&Context, &mut Map<String, Value>) -> String,
 ) -> Option<Span> {
     let sampled = *ctx.tracing.get_or_insert_with(|| tracer.should_sample(5));
