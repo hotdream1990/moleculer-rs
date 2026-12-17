@@ -3,21 +3,23 @@
 use std::{
     collections::HashSet,
     sync::{Arc, Mutex, OnceLock},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use moleculer_rs_core::{
     BalancedSubscription, BoxFuture, Cluster, Incoming, Result, Subscription, Transporter,
 };
-use redis::aio::MultiplexedConnection;
+use redis::aio::ConnectionManager;
 use serde_json::{Value, json};
 use tokio::{sync::Notify, task::JoinHandle};
 
 use crate::{open_client, redis_error};
 
-/// INFO keys live this long, and are written again before (JS: 30 min, refreshed every 20).
+/// INFO keys live this long and get the time back every round (JS: 30 min, refreshed every 20 min).
 const INFO_TTL: Duration = Duration::from_secs(30 * 60);
-const INFO_REFRESH: Duration = Duration::from_secs(20 * 60);
+
+/// How long `disconnect` waits for Redis to drop this node's keys.
+const CLEAN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Wraps a transporter so nodes find each other through keys in Redis instead of DISCOVER,
 /// INFO and HEARTBEAT packets, as Moleculer's `registry.discoverer: "Redis"`. Requests and
@@ -36,7 +38,7 @@ pub struct RedisDiscoverer<T> {
 }
 
 /// The discovery task, with what `disconnect` needs to clean up.
-type Running = (JoinHandle<()>, Keys, MultiplexedConnection);
+type Running = (JoinHandle<()>, Keys, ConnectionManager);
 
 impl<T> RedisDiscoverer<T> {
     /// Discovers through the Redis at `url`, e.g. `redis://localhost:6379`.
@@ -111,13 +113,12 @@ impl<T: Transporter> Transporter for RedisDiscoverer<T> {
             (self.wake.clone(), self.full_check, self.scan_length);
         let slot = self.task.clone();
         Box::pin(async move {
-            inner.await?;
             let cluster =
                 cluster.ok_or_else(|| redis_error("discoverer not attached to a broker"))?;
-            let conn = client?
-                .get_multiplexed_async_connection()
-                .await
-                .map_err(redis_error)?;
+            // Before the transporter: a failed attempt is tried again, and the wrapped
+            // transporter must not be connected twice.
+            let conn = ConnectionManager::new(client?).await.map_err(redis_error)?;
+            inner.await?;
             let keys = Keys::new(&cluster);
             let (every, timeout) = cluster.heartbeat_times();
             let round = Round {
@@ -151,14 +152,20 @@ impl<T: Transporter> Transporter for RedisDiscoverer<T> {
             if let Some((task, keys, mut conn)) = running {
                 task.abort();
                 // As JS `localNodeDisconnected`: remove the INFO key and this instance's beats.
-                let beats = scan(&mut conn, &format!("{}*", keys.beat), 100)
-                    .await
-                    .unwrap_or_default();
-                let _: redis::RedisResult<()> = redis::cmd("DEL")
-                    .arg(&keys.info)
-                    .arg(beats)
-                    .query_async(&mut conn)
-                    .await;
+                let clean = async {
+                    let beats = scan(&mut conn, &format!("{}*", keys.beat), 100).await?;
+                    redis::cmd("DEL")
+                        .arg(&keys.info)
+                        .arg(beats)
+                        .query_async::<()>(&mut conn)
+                        .await
+                        .map_err(redis_error)
+                };
+                match tokio::time::timeout(CLEAN_TIMEOUT, clean).await {
+                    Ok(Err(err)) => tracing::warn!(%err, "unable to remove the discovery keys"),
+                    Err(_) => tracing::warn!("timed out removing the discovery keys"),
+                    Ok(Ok(())) => {}
+                }
             }
             inner.await
         })
@@ -200,12 +207,11 @@ struct State {
     rounds: u32,
     beat_seq: u64,
     info_seq: u64,
-    info_written: Option<Instant>,
 }
 
 /// One heartbeat round, as JS `sendHeartbeat` and `collectOnlineNodes`.
 struct Round {
-    conn: MultiplexedConnection,
+    conn: ConnectionManager,
     cluster: Cluster,
     keys: Keys,
     full_check: u32,
@@ -231,11 +237,15 @@ impl Round {
     async fn once(&mut self) -> Result<()> {
         let mut info = self.cluster.local_info();
         let seq = info["seq"].as_u64().unwrap_or(0);
-        let stale = self
-            .state
-            .info_written
-            .is_none_or(|at| at.elapsed() > INFO_REFRESH);
-        if seq != self.state.info_seq || stale {
+        // The INFO key is also written again when Redis lost it (a restart without persistence),
+        // which EXPIRE tells while it gives the key its time back.
+        let kept: bool = redis::cmd("EXPIRE")
+            .arg(&self.keys.info)
+            .arg(INFO_TTL.as_secs())
+            .query_async(&mut self.conn)
+            .await
+            .map_err(redis_error)?;
+        if !kept || seq != self.state.info_seq {
             info["ver"] = "5".into();
             info["sender"] = self.keys.node_id.as_str().into();
             let _: () = redis::cmd("SETEX")
@@ -245,7 +255,7 @@ impl Round {
                 .query_async(&mut self.conn)
                 .await
                 .map_err(redis_error)?;
-            (self.state.info_seq, self.state.info_written) = (seq, Some(Instant::now()));
+            self.state.info_seq = seq;
         }
         self.beat(seq, &info).await?;
         self.collect().await
@@ -341,11 +351,7 @@ impl Round {
 }
 
 /// Every key matching `pattern`, with `SCAN`.
-async fn scan(
-    conn: &mut MultiplexedConnection,
-    pattern: &str,
-    count: usize,
-) -> Result<Vec<String>> {
+async fn scan(conn: &mut ConnectionManager, pattern: &str, count: usize) -> Result<Vec<String>> {
     let (mut cursor, mut keys) = (0u64, Vec::new());
     loop {
         let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
