@@ -4,12 +4,13 @@
 
 // Ported from moleculerjs/moleculer src/cachers/redis.js
 
+mod state;
+
 use std::{sync::Arc, sync::OnceLock, time::Duration};
 
 use moleculer_rs_core::{
-    BoxFuture, Cacher, Error, Keygen, Result, Unlock, Value,
+    BoxFuture, Cacher, Error, Keygen, Result, Serializer, ServiceBroker, Unlock, Value,
     metrics::{CacherMetrics, CacherTimer},
-    serde_json,
 };
 use redis::{
     Client, Cmd, RedisFuture,
@@ -19,6 +20,7 @@ use redis::{
     cluster_routing::{RoutingInfo, SingleNodeRoutingInfo},
     cmd,
 };
+use state::State;
 
 const SCAN_COUNT: usize = 100;
 const LOCK_TTL: Duration = Duration::from_secs(15);
@@ -26,17 +28,23 @@ const LOCK_POLL: Duration = Duration::from_millis(50);
 /// Deletes the lock only if it still holds our token.
 const UNLOCK: &str = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 
-/// Cache in Redis. Values are stored as JSON, keys get the prefix `MOL-<namespace>-`,
-/// so Moleculer nodes with the same namespace share the cache.
+/// Cache in Redis. Values are stored as JSON (see [`serializer`](Self::serializer)), keys get
+/// the prefix `MOL-<namespace>-`, so Moleculer nodes with the same namespace share the cache.
+///
+/// After a connection error actions run without the cache, as in Moleculer, until Redis
+/// answers again. A `$cacher.error` event is broadcast locally then.
 #[derive(Clone)]
 pub struct RedisCacher {
     conn: Conn,
     prefix: Arc<OnceLock<String>>,
     metrics: Arc<OnceLock<CacherMetrics>>,
+    state: Arc<State>,
     custom_prefix: Option<String>,
     ttl: Option<Duration>,
     max_params_length: Option<usize>,
     keygen: Option<Keygen>,
+    serializer: Serializer,
+    ping_interval: Option<Duration>,
 }
 
 impl RedisCacher {
@@ -66,10 +74,13 @@ impl RedisCacher {
             conn,
             prefix: Default::default(),
             metrics: Default::default(),
+            state: State::new(),
             custom_prefix: None,
             ttl: None,
             max_params_length: None,
             keygen: None,
+            serializer: Serializer::Json,
+            ping_interval: None,
         }
     }
 
@@ -97,21 +108,35 @@ impl RedisCacher {
         self
     }
 
+    /// Wire format of the cached values, `serializer` in Moleculer. Default: JSON. Nodes that
+    /// share the cache must use the same one.
+    pub fn serializer(mut self, serializer: Serializer) -> Self {
+        self.serializer = serializer;
+        self
+    }
+
+    /// Pings Redis this often once the broker has started and marks the cacher connected or
+    /// not by the answer (`pingInterval`). Default: off.
+    pub fn ping_interval(mut self, interval: Duration) -> Self {
+        self.ping_interval = Some(interval);
+        self
+    }
+
     /// One `SET NX PX` attempt; the unlock handle is `None` if the lock is held.
     async fn acquire(&self, key: &str, ttl: Option<Duration>) -> Result<Option<Unlock>> {
         let key = format!("{}{key}-lock", self.prefix_str());
         let token = format!("{:x}", fastrand::u128(..));
         let ttl = ttl.unwrap_or(LOCK_TTL).as_millis().max(1) as u64;
         let mut conn = self.conn.clone();
-        let set: Option<String> = cmd("SET")
+        let set = cmd("SET")
             .arg(&key)
             .arg(&token)
             .arg("NX")
             .arg("PX")
             .arg(ttl)
-            .query_async(&mut conn)
-            .await
-            .map_err(fail)?;
+            .query_async::<Option<String>>(&mut conn)
+            .await;
+        let set = set.map_err(|e| self.state.failed(e, &conn))?;
         Ok(set.map(|_| {
             Unlock::new(move || {
                 // best effort: the lock expires by itself anyway
@@ -149,6 +174,23 @@ impl Cacher for RedisCacher {
         let _ = self.metrics.set(metrics);
     }
 
+    fn start(&self, broker: &ServiceBroker) {
+        self.state
+            .start(broker, self.ping_interval, self.conn.clone());
+    }
+
+    fn close(&self) -> BoxFuture<Result<()>> {
+        let (state, conn) = (self.state.clone(), self.conn.clone());
+        Box::pin(async move {
+            state.close(conn).await;
+            Ok(())
+        })
+    }
+
+    fn connected(&self) -> bool {
+        self.state.is_connected()
+    }
+
     fn max_params_length(&self) -> Option<usize> {
         self.max_params_length
     }
@@ -159,22 +201,23 @@ impl Cacher for RedisCacher {
 
     fn get_with_ttl(&self, key: &str) -> BoxFuture<Result<(Option<Value>, Option<Duration>)>> {
         let (mut conn, key) = (self.conn.clone(), self.prefix_str() + key);
+        let (state, format) = (self.state.clone(), self.serializer);
         Box::pin(async move {
-            let (data, ttl): (Option<Vec<u8>>, i64) = redis::pipe()
+            let got = redis::pipe()
                 .cmd("GET")
                 .arg(&key)
                 .cmd("TTL")
                 .arg(&key)
-                .query_async(&mut conn)
-                .await
-                .map_err(fail)?;
+                .query_async::<(Option<Vec<u8>>, i64)>(&mut conn)
+                .await;
+            let (data, ttl) = got.map_err(|e| state.failed(e, &conn))?;
             // TTL is -1 without expiry and -2 for a missing key. Moleculer passes -1 on and its
             // stale refresh treats it as below `stale_time`, so it is a zero TTL here.
             let ttl = match ttl {
                 -1 => Some(Duration::ZERO),
                 t => u64::try_from(t).ok().map(Duration::from_secs),
             };
-            Ok((data.and_then(|d| serde_json::from_slice(&d).ok()), ttl))
+            Ok((data.and_then(|d| format.decode(&d).ok()), ttl))
         })
     }
 
@@ -206,18 +249,19 @@ impl Cacher for RedisCacher {
         let (mut conn, key) = (self.conn.clone(), self.prefix_str() + key);
         let metrics = self.metrics.get().cloned();
         let timer = metrics.as_ref().map(CacherMetrics::get);
+        let (state, format) = (self.state.clone(), self.serializer);
         Box::pin(async move {
-            let data: Result<Option<Vec<u8>>> = cmd("GET")
+            let got = cmd("GET")
                 .arg(&key)
-                .query_async(&mut conn)
-                .await
-                .map_err(fail);
+                .query_async::<Option<Vec<u8>>>(&mut conn)
+                .await;
+            let data = got.map_err(|e| state.failed(e, &conn));
             if let (Some(m), Ok(Some(_))) = (&metrics, &data) {
                 m.found();
             }
             end(timer);
             // unparsable data counts as a miss
-            Ok(data?.and_then(|d| serde_json::from_slice(&d).ok()))
+            Ok(data?.and_then(|d| format.decode(&d).ok()))
         })
     }
 
@@ -225,15 +269,16 @@ impl Cacher for RedisCacher {
         let (mut conn, key) = (self.conn.clone(), self.prefix_str() + key);
         let ttl = ttl.or(self.ttl).filter(|t| !t.is_zero());
         let timer = self.metrics.get().map(CacherMetrics::set);
+        let (state, format) = (self.state.clone(), self.serializer);
         Box::pin(async move {
             let mut set = cmd("SET");
-            set.arg(&key).arg(serde_json::to_vec(&value)?);
+            set.arg(&key).arg(format.encode(&value)?);
             if let Some(ttl) = ttl {
                 set.arg("PX").arg(ttl.as_millis().max(1) as u64);
             }
-            let res = set.query_async::<()>(&mut conn).await.map_err(fail);
+            let res = set.query_async::<()>(&mut conn).await;
             end(timer);
-            res
+            res.map_err(|e| state.failed(e, &conn))
         })
     }
 
@@ -242,18 +287,15 @@ impl Cacher for RedisCacher {
         let keys: Vec<String> = keys.iter().map(|k| format!("{prefix}{k}")).collect();
         let mut conn = self.conn.clone();
         let timer = self.metrics.get().map(CacherMetrics::del);
+        let state = self.state.clone();
         Box::pin(async move {
             if keys.is_empty() {
                 end(timer);
                 return Ok(());
             }
-            let res = cmd("DEL")
-                .arg(&keys)
-                .query_async::<()>(&mut conn)
-                .await
-                .map_err(fail);
+            let res = cmd("DEL").arg(&keys).query_async::<()>(&mut conn).await;
             end(timer);
-            res
+            res.map_err(|e| state.failed(e, &conn))
         })
     }
 
@@ -396,6 +438,6 @@ fn end(timer: Option<CacherTimer>) {
     }
 }
 
-fn fail(err: redis::RedisError) -> Error {
+fn fail(err: impl std::fmt::Display) -> Error {
     Error::server(format!("Redis cacher: {err}"))
 }

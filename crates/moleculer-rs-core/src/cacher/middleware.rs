@@ -19,7 +19,12 @@ impl Middleware for CacherMiddleware {
         if let Some(registry) = broker.metrics() {
             self.0.set_metrics(CacherMetrics::new(registry));
         }
+        self.0.start(broker);
         Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn stopped(&self, _broker: &ServiceBroker) -> BoxFuture<Result<()>> {
+        self.0.close()
     }
 
     /// Cleans the cache once the transporter has connected, if the cacher asks for it.
@@ -51,6 +56,10 @@ impl Middleware for CacherMiddleware {
         Arc::new(move |ctx: Context| {
             // `meta.$cache = false` turns caching off for the call
             if ctx.meta.get("$cache") == Some(Value::Bool(false)) {
+                return next(ctx);
+            }
+            // a cacher that lost its connection is skipped, as Moleculer does
+            if !cacher.connected() {
                 return next(ctx);
             }
             let key = match &keygen {

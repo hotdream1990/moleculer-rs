@@ -25,7 +25,8 @@ pub enum Serializer {
 }
 
 impl Serializer {
-    pub(crate) fn encode<T: Serialize>(self, value: &T) -> Result<Vec<u8>> {
+    /// Encodes any value in this format, e.g. a cached value.
+    pub fn encode<T: Serialize>(self, value: &T) -> Result<Vec<u8>> {
         match self {
             // Sized for a typical packet, so it is not grown while writing.
             Self::Json => {
@@ -63,7 +64,8 @@ impl Serializer {
         }
     }
 
-    pub(crate) fn decode<T: DeserializeOwned>(self, data: &[u8]) -> Result<T> {
+    /// Decodes a value written by [`encode`](Self::encode).
+    pub fn decode<T: DeserializeOwned>(self, data: &[u8]) -> Result<T> {
         let res = match self {
             #[cfg(all(
                 feature = "simd-json",

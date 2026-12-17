@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::{BoxFuture, Result, metrics::CacherMetrics};
+use crate::{BoxFuture, Result, ServiceBroker, metrics::CacherMetrics};
 
 /// Local that marks a call answered from the cache, read by the tracing middleware.
 pub(crate) const CACHED_RESULT: &str = "$cachedResult";
@@ -27,6 +27,21 @@ pub trait Cacher: Send + Sync + 'static {
     /// Called when the broker starts with metrics enabled. Count `get`, `set`, `del` and
     /// `clean` with it, as Moleculer's cachers do. Default: not counted.
     fn set_metrics(&self, _metrics: CacherMetrics) {}
+
+    /// Called when the broker has started, with the broker, e.g. to broadcast `$cacher.error`
+    /// events. Default: nothing.
+    fn start(&self, _broker: &ServiceBroker) {}
+
+    /// Called when the broker has stopped: closes connections. Default: nothing.
+    fn close(&self) -> BoxFuture<Result<()>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// Whether the cache can be used right now. While it is `false`, as in Moleculer after a
+    /// Redis client error, actions run without the cache. Default: always.
+    fn connected(&self) -> bool {
+        true
+    }
 
     /// Whether the broker cleans this cache (`**`) when the transporter connects, as the memory
     /// cachers of Moleculer do, since `cache.clean` events may have been missed. Default: no.
