@@ -76,51 +76,54 @@ pub(crate) enum Ranges {
     Unsatisfiable,
 }
 
-/// `range-parser` with `combine`: one range is a 206, several a full answer.
+/// `range-parser` 1.3 with `combine`: one range is a 206, several or a malformed header a full
+/// answer, none that fits a 416.
 pub(crate) fn parse_range(header: &str, size: u64) -> Ranges {
     let Some((_, specs)) = header.split_once('=') else {
         return Ranges::Other;
     };
-    let mut ranges: Vec<(i64, i64)> = Vec::new();
+    // JS numbers: a position too big for an integer is still a number to compare.
+    let pos = |s: &str| match !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) {
+        true => s.parse::<f64>().unwrap_or(f64::NAN),
+        false => f64::NAN,
+    };
+    let last = size as f64 - 1.0;
+    let mut ranges: Vec<(u64, u64)> = Vec::new();
     for spec in specs.split(',') {
-        let mut p = spec.split('-');
-        let (a, b) = (p.next().unwrap_or_default(), p.next().unwrap_or_default());
-        let (mut start, mut end) = (parse_int(a), parse_int(b));
-        match (start, end) {
-            (None, Some(n)) => (start, end) = (Some(size as i64 - n), Some(size as i64 - 1)),
-            (Some(_), None) => end = Some(size as i64 - 1),
-            _ => {}
+        let Some((a, b)) = spec.split_once('-') else {
+            return Ranges::Other;
+        };
+        let (a, b) = (a.trim(), b.trim());
+        let (mut start, mut end) = (pos(a), pos(b));
+        if a.is_empty() {
+            (start, end) = (size as f64 - end, last);
+        } else if b.is_empty() {
+            end = last;
         }
-        let end = end.map(|e| e.min(size as i64 - 1));
-        if let (Some(s), Some(e)) = (start, end)
-            && s <= e
-            && s >= 0
-        {
-            ranges.push((s, e));
+        if end > last {
+            end = last;
         }
+        if start.is_nan() || end.is_nan() {
+            return Ranges::Other;
+        }
+        if start > end || start < 0.0 {
+            continue;
+        }
+        ranges.push((start as u64, end as u64));
     }
     ranges.sort();
-    let mut merged: Vec<(i64, i64)> = Vec::new();
+    let mut merged: Vec<(u64, u64)> = Vec::new();
     for (s, e) in ranges {
         match merged.last_mut() {
-            Some(last) if s - last.1 <= 1 => last.1 = last.1.max(e),
+            Some(last) if s <= last.1 + 1 => last.1 = last.1.max(e),
             _ => merged.push((s, e)),
         }
     }
     match merged.as_slice() {
         [] => Ranges::Unsatisfiable,
-        [(s, e)] => Ranges::One(*s as u64, *e as u64),
+        [(s, e)] => Ranges::One(*s, *e),
         _ => Ranges::Other,
     }
-}
-
-/// `parseInt`: leading digits, or none.
-pub(crate) fn parse_int(text: &str) -> Option<i64> {
-    let text = text.trim();
-    let end = text
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(text.len());
-    text[..end].parse().ok()
 }
 
 /// `Date.prototype.toUTCString`.

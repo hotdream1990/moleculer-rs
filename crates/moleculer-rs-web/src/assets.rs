@@ -10,11 +10,11 @@ use std::{
 
 use bytes::Bytes;
 use hyper::{HeaderMap, Method, header::HeaderValue, http::request::Parts};
-use percent_encoding::percent_decode_str;
 use tokio::io::AsyncSeekExt;
 
 use crate::{
     mime::content_type,
+    query::decode_strict,
     response::{Body, Resp, set_header},
     static_http::{
         Ranges, encode_url, escape_html, http_date, is_fresh, parse_range, precondition_failed,
@@ -124,7 +124,15 @@ pub(crate) enum Served {
 
 /// Serves the request from the folder. A miss gives back the headers: moleculer-web sends its
 /// 404 with the headers send had set (`Accept-Ranges`, `ETag`, ... and `Content-Range` of a 416).
-pub(crate) async fn serve(assets: &Assets, parts: &Parts, headers: HeaderMap) -> Served {
+///
+/// `route` is the path of the route that matched but did not answer: moleculer-web cuts it off the
+/// URL before serve-static sees it, so `/api/app.css` serves `app.css` of the folder.
+pub(crate) async fn serve(
+    assets: &Assets,
+    parts: &Parts,
+    headers: HeaderMap,
+    route: Option<&str>,
+) -> Served {
     let opts = &assets.options;
     if parts.method != Method::GET && parts.method != Method::HEAD {
         if opts.fallthrough {
@@ -135,8 +143,9 @@ pub(crate) async fn serve(assets: &Assets, parts: &Parts, headers: HeaderMap) ->
         out.insert("content-length", HeaderValue::from(0));
         return Served::Hit(resp(405, out, Bytes::new()));
     }
-    let slash = parts.uri.path().ends_with('/');
-    match locate(assets, parts).await {
+    let path = served_path(parts, route);
+    let slash = path.ends_with('/');
+    match locate(assets, &path).await {
         Some(Located::File(found)) => match send(opts, parts, headers, found).await {
             Ok(resp) => Served::Hit(resp),
             Err(out) => Served::Miss(out),
@@ -154,10 +163,29 @@ enum Located {
     Dir,
 }
 
+/// The path serve-static is given for a request.
+fn served_path(parts: &Parts, route: Option<&str>) -> String {
+    let original = parts.uri.path();
+    let Some(route) = route else {
+        return original.to_owned();
+    };
+    let full = parts.uri.path_and_query().map_or(original, |p| p.as_str());
+    let rest = full.get(route.len()..).unwrap_or_default();
+    let url = match rest.starts_with('/') {
+        true => rest.to_owned(),
+        false => format!("/{rest}"),
+    };
+    let path = url.split('?').next().unwrap_or_default();
+    // serve-static makes a folder at the mount point redirect to its slash form.
+    match path == "/" && !original.ends_with('/') {
+        true => String::new(),
+        false => path.to_owned(),
+    }
+}
+
 /// Finds the file of the request, as send does; `None` is a miss.
-async fn locate(assets: &Assets, parts: &Parts) -> Option<Located> {
-    let raw = parts.uri.path();
-    let decoded = percent_decode_str(raw).decode_utf8().ok()?;
+async fn locate(assets: &Assets, raw: &str) -> Option<Located> {
+    let decoded = decode_strict(raw)?;
     if decoded.contains('\0') {
         return None;
     }

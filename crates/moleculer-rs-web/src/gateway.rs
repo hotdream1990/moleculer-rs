@@ -113,8 +113,9 @@ impl Gateway {
             ) {
                 Ok(Some(resp)) => resp,
                 Ok(None) => {
+                    let base = st.route.map(|i| router.routes[i].path.as_str());
                     let served = match &self.assets {
-                        Some(a) => assets::serve(a, &parts, st.out.clone()).await,
+                        Some(a) => assets::serve(a, &parts, st.out.clone(), base).await,
                         None => Served::Miss(st.out.clone()),
                     };
                     match served {
@@ -296,7 +297,11 @@ impl Gateway {
                         );
                     }
                 }
-                Some(Value::Object(map)) => params = map,
+                // `Object.assign` sets the prototype for `__proto__`, so that key never gets through.
+                Some(Value::Object(mut map)) => {
+                    map.remove("__proto__");
+                    params = map;
+                }
                 Some(Value::Array(items)) => params.extend(
                     items
                         .into_iter()
