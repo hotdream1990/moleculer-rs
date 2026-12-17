@@ -4,6 +4,79 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.1.0](https://github.com/hotdream1990/moleculer-rs/releases/tag/v0.1.0) - 2026-12-17
+
+### Added
+
+- *(web)* alias forms, hooks reading the request, route handle and body parser options
+- *(moleculer-rs)* configure the broker from URL and environment
+- *(tracing)* add Zipkin, NewRelic and DatadogSimple exporters
+- *(web)* add autoAliases, ETag, HTTPS and HTTP/2 to the gateway
+- *(web)* add file uploads and static files to the gateway
+- *(amqp10)* add TLS to the AMQP 1.0 transporter
+- *(cli)* add mol, a command line and REPL for Moleculer clusters
+- *(web)* add an API gateway that answers as moleculer-web
+- *(amqp10)* add the AMQP 1.0 transporter
+- *(serializer)* add Moleculer's JSONExt serializer
+- *(macros)* take per-action and per-event options in #[action] and #[event]
+- *(tracing)* add per-action and per-event tracing options
+- *(core)* add naming settings, a request queue limit and more hooks
+- *(core)* add headers, locals, call hooks and per-action fault options
+- add the Datadog reporter and the etcd3 discoverer
+- *(redis)* add RedisDiscoverer, as Moleculer's Redis discoverer
+- *(core)* add services at run time, ID and error hooks, debug loggers
+- *(metrics)* add Console, CSV and StatsD reporters
+- *(core)* add $node.metrics, the Event metrics reporter and disable_version_check
+- *(core)* add the CBOR serializer and check Notepack
+- *(core)* add action visibility, as Moleculer's
+- *(core)* add disable_balancer to balance with NATS and AMQP queues
+- *(transporters)* add opt-in TLS for Redis, MQTT, AMQP and Kafka
+- *(metrics)* match Moleculer's built-in metrics
+- *(core)* port service hooks, mixins, validation and internal events
+- *(transmit)* add compression and encryption transporter wrappers
+- *(bench)* compare with Moleculer (Node.js) on the same machine
+- *(transporters)* add MQTT, AMQP and Kafka transporters
+- *(tracing)* add spans, sampling, exporters and OpenTelemetry bridge
+- *(metrics)* add metric registry and Prometheus reporter
+- *(transit)* add request and response streams
+- *(cacher)* add memory, LRU and Redis cachers
+- *(redis)* add Redis transporter
+- *(tcp)* add TCP transporter with gossip discovery
+- *(core)* add retry, circuit breaker, bulkhead and fallback
+- *(serializer)* add MessagePack serializer
+- *(transit)* connect nodes over NATS with Moleculer protocol v5
+- *(core)* add service broker, services, context and service macro
+
+### Fixed
+
+- *(web)* answer as moleculer-web for forms, array indices and plain errors
+
+### Other
+
+- *(readme)* describe the relationship to Moleculer, thank only Moleculer
+- *(interop)* shorten the Rust heartbeat in the discoverer passes
+- *(interop)* check event groups, call chains, errors, versions, mixins and listings against Node.js
+- list Redis cluster, reconnects, use middlewares and tracing exporters
+- list the Moleculer parity added by the audit
+- *(interop)* check action timeouts, props, metadata and binary meta
+- *(core)* keep the new context features off the hot path
+- list run-time services, more reporters and the debug loggers
+- list $node.metrics and the Event reporter
+- list visibility, CBOR, disable_balancer, namespaces and logging
+- *(interop)* check namespaces with a node of another namespace
+- *(core)* read JSON packets with sonic-rs on x86_64 and aarch64
+- *(cargo)* drop homepage, which only repeated repository
+- *(interop)* add TLS passes for Redis, MQTT, AMQP and Kafka
+- do not run the README example in doctests
+- remove duplicated features section
+- add NestJS to the benchmarks and document the new features
+- *(interop)* add a TCP pass with UDP multicast discovery
+- *(interop)* check validation, ping, health, options and settings with Node.js
+- *(core)* start handlers at call time and slim remote request futures
+- *(core)* make local calls about 2x faster
+- raise MSRV to 1.91 and mark 0.3 done
+- scaffold workspace and project files
+
 ### Added
 
 - Workspace with the `moleculer-rs`, `moleculer-rs-core`, `moleculer-rs-macros` and `moleculer-rs-transporter-nats` crates.
