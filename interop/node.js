@@ -421,6 +421,7 @@ async function listChecks() {
 	await actionListChecks();
 	await eventListChecks();
 	await serviceListChecks();
+	await servedBackChecks();
 	await listFlagChecks();
 }
 
@@ -475,6 +476,25 @@ async function serviceListChecks() {
 	check("$node.services answered by Rust has the keys of a JS node", diffs.length === 0, diffs);
 }
 
+// The node.js service `js-eq` as the Rust node serves it back from its INFO.
+async function servedBackChecks() {
+	const diffs = [];
+	const every = { skipInternal: true, withEndpoints: true };
+	const [jsActions, rsActions] = [wire(await ask("$node.actions", every, "js-node")), await ask("$node.actions", every, "rust-node")];
+	const [jsEvents, rsEvents] = [wire(await ask("$node.events", every, "js-node")), await ask("$node.events", every, "rust-node")];
+	for (const [what, jsList, rsList, sub] of [["actions", jsActions, rsActions, "action"], ["events", jsEvents, rsEvents, "event"]]) {
+		for (const name of what === "actions" ? ["js-eq.plain", "js-eq.full"] : ["js-eq.ev", "js-eq.ev2"]) {
+			const [a, b] = [jsList.find(i => i.name === name), rsList.find(i => i.name === name)];
+			diffs.push(...keyDiff(`$node.${what} ${name} item`, a, b), ...keyDiff(`$node.${what} ${name} ${sub}`, a[sub], b[sub]));
+		}
+	}
+	const full = { skipInternal: true, withActions: true, withEvents: true };
+	const [jsEq, rsEq] = [wire(await ask("$node.services", full, "js-node")), await ask("$node.services", full, "rust-node")];
+	const [x, y] = [jsEq.find(i => i.name === "js-eq"), rsEq.find(i => i.name === "js-eq")];
+	diffs.push(...keyDiff("$node.services js-eq item", x, y), ...keyDiff("$node.services js-eq action", x.actions["js-eq.full"], y.actions["js-eq.full"]));
+	diffs.push(...keyDiff("$node.services js-eq event", x.events["js-eq.ev"], y.events["js-eq.ev"]));
+	check("$node.*, a node.js service served back by Rust keeps the keys of its definition", diffs.length === 0, diffs);
+}
 
 async function listFlagChecks() {
 	const all = await ask("$node.services", {}, "rust-node");

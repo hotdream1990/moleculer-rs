@@ -162,7 +162,16 @@ impl ServiceBroker {
                         info.get("strategy"),
                         info.get("strategyOptions"),
                     ),
-                    published: as_published(info, &["bulkhead", "retryPolicy", "circuitBreaker"]),
+                    published: as_published(
+                        info,
+                        &[
+                            "bulkhead",
+                            "retryPolicy",
+                            "circuitBreaker",
+                            "cache",
+                            "tracing",
+                        ],
+                    ),
                 };
                 let handler = self
                     .middlewares()
@@ -180,7 +189,7 @@ impl ServiceBroker {
                     bulkhead: None,
                     tracing: None,
                     strategy: Strategy::from_info(def.get("strategy"), def.get("strategyOptions")),
-                    published: as_published(def, &["group", "bulkhead"]),
+                    published: as_published(def, &["group", "params", "bulkhead", "tracing"]),
                 };
                 Arc::new(EventEndpoint {
                     node_id: node_id.clone(),
