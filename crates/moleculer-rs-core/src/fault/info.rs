@@ -3,31 +3,58 @@
 
 use std::time::Duration;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
-use super::{Bulkhead, CircuitBreaker, RetryPolicy};
+use super::{CircuitBreaker, RetryPolicy};
+use crate::action::{BulkheadOptions, CircuitBreakerOptions, RetryOptions};
 
-impl Bulkhead {
+// What an action declares, without the broker's options merged in: Moleculer publishes the
+// action schema as it is, and callers fill the rest from their own options.
+impl BulkheadOptions {
     pub(crate) fn to_info(self) -> Value {
-        json!({
-            "enabled": self.enabled,
-            "concurrency": self.concurrency,
-            "maxQueueSize": self.max_queue_size,
-        })
+        let mut info = Map::new();
+        put(&mut info, "enabled", self.enabled);
+        put(&mut info, "concurrency", self.concurrency);
+        put(&mut info, "maxQueueSize", self.max_queue_size);
+        Value::Object(info)
+    }
+}
+
+impl RetryOptions {
+    pub(crate) fn to_info(self) -> Value {
+        let mut info = Map::new();
+        put(&mut info, "enabled", self.enabled);
+        put(&mut info, "retries", self.retries);
+        put(&mut info, "delay", self.delay.map(millis));
+        put(&mut info, "maxDelay", self.max_delay.map(millis));
+        put(&mut info, "factor", self.factor);
+        Value::Object(info)
+    }
+}
+
+impl CircuitBreakerOptions {
+    pub(crate) fn to_info(self) -> Value {
+        let mut info = Map::new();
+        put(&mut info, "enabled", self.enabled);
+        put(&mut info, "threshold", self.threshold);
+        put(
+            &mut info,
+            "windowTime",
+            self.window_time.map(|t| t.as_secs_f64()),
+        );
+        put(&mut info, "minRequestCount", self.min_request_count);
+        put(&mut info, "halfOpenTime", self.half_open_time.map(millis));
+        Value::Object(info)
+    }
+}
+
+fn put(info: &mut Map<String, Value>, key: &str, value: Option<impl Into<Value>>) {
+    if let Some(value) = value {
+        info.insert(key.into(), value.into());
     }
 }
 
 impl RetryPolicy {
-    pub(crate) fn to_info(self) -> Value {
-        json!({
-            "enabled": self.enabled,
-            "retries": self.retries,
-            "delay": millis(self.delay),
-            "maxDelay": millis(self.max_delay),
-            "factor": self.factor,
-        })
-    }
-
     /// The policy of a remote action, merged over `base` as Moleculer merges it over the
     /// broker's options.
     pub(crate) fn from_info(value: Option<&Value>, base: Self) -> Option<Self> {
@@ -44,16 +71,6 @@ impl RetryPolicy {
 }
 
 impl CircuitBreaker {
-    pub(crate) fn to_info(self) -> Value {
-        json!({
-            "enabled": self.enabled,
-            "threshold": self.threshold,
-            "windowTime": self.window_time.as_secs_f64(),
-            "minRequestCount": self.min_request_count,
-            "halfOpenTime": millis(self.half_open_time),
-        })
-    }
-
     /// The breaker of a remote action, merged over `base` as Moleculer merges it over the
     /// broker's options. `windowTime` is in seconds there, `halfOpenTime` in milliseconds.
     pub(crate) fn from_info(value: Option<&Value>, base: Self) -> Option<Self> {

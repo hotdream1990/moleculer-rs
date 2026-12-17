@@ -162,6 +162,7 @@ impl ServiceBroker {
                         info.get("strategy"),
                         info.get("strategyOptions"),
                     ),
+                    published: as_published(info, &["bulkhead", "retryPolicy", "circuitBreaker"]),
                 };
                 let handler = self
                     .middlewares()
@@ -179,6 +180,7 @@ impl ServiceBroker {
                     bulkhead: None,
                     tracing: None,
                     strategy: Strategy::from_info(def.get("strategy"), def.get("strategyOptions")),
+                    published: as_published(def, &["bulkhead"]),
                 };
                 Arc::new(EventEndpoint {
                     node_id: node_id.clone(),
@@ -273,15 +275,6 @@ fn action_info(service: &str, a: &ActionEndpoint) -> Value {
     if a.def.visibility != Visibility::Published {
         info["visibility"] = a.def.visibility.as_str().into();
     }
-    if let Some(bulkhead) = a.def.bulkhead {
-        info["bulkhead"] = bulkhead.to_info();
-    }
-    if let Some(retry) = a.def.retry_policy {
-        info["retryPolicy"] = retry.to_info();
-    }
-    if let Some(breaker) = a.def.circuit_breaker {
-        info["circuitBreaker"] = breaker.to_info();
-    }
     if let Some(rest) = &a.def.rest {
         info["rest"] = rest.clone();
     }
@@ -293,6 +286,7 @@ fn action_info(service: &str, a: &ActionEndpoint) -> Value {
     }
     publish_strategy(&mut info, a.def.strategy.as_ref());
     if let Some(obj) = info.as_object_mut() {
+        obj.extend(a.def.published.clone());
         for (key, value) in &a.def.props {
             obj.entry(key.as_str()).or_insert_with(|| value.clone());
         }
@@ -306,14 +300,22 @@ fn event_info(e: &EventEndpoint) -> Value {
     if let Some(params) = &e.def.params {
         info["params"] = params.clone();
     }
-    if let Some(bulkhead) = e.def.bulkhead {
-        info["bulkhead"] = bulkhead.to_info();
-    }
     if e.def.tracing == Some(HandlerTracing::Off) {
         info["tracing"] = false.into();
     }
     publish_strategy(&mut info, e.def.strategy.as_ref());
+    if let Some(obj) = info.as_object_mut() {
+        obj.extend(e.def.published.clone());
+    }
     info
+}
+
+/// The listed keys of a published definition, as they came.
+fn as_published(info: &Value, keys: &[&str]) -> Map<String, Value> {
+    let found = keys
+        .iter()
+        .filter_map(|k| Some((k.to_string(), info.get(k)?.clone())));
+    found.collect()
 }
 
 /// `strategy` and `strategyOptions` of an action or event that has its own.

@@ -405,6 +405,8 @@ async function optionChecks() {
 	await expectError("Rust retry policy gives up after its retries", () => broker.call("rust-opt.flaky", { fails: 3 }), err => err.name === "MoleculerServerError");
 
 	// `retryPolicy: { retries: 2 }` alone: Moleculer publishes just that, the caller's own options fill the rest.
+	const partial = broker.registry.getActionEndpoints("rust-opt.partial").endpoints[0].action;
+	check("partial retryPolicy of a Rust action published as given", same(keys(partial.retryPolicy), ["retries"]), partial.retryPolicy);
 	await expectError("retries alone do not turn retries on", () => broker.call("rust-opt.partial", { fails: 1 }), err => err.name === "MoleculerServerError");
 
 	const shard = broker.registry.getActionEndpoints("rust-opt.sharded");

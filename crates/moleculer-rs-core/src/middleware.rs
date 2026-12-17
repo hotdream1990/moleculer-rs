@@ -73,6 +73,9 @@ pub struct ActionDef {
     pub props: Map<String, Value>,
     /// Balancing strategy of this action, in place of the broker's.
     pub strategy: Option<Strategy>,
+    /// `bulkhead`, `retryPolicy` and `circuitBreaker` as declared, with only the fields that
+    /// were set, published as they are; a remote action's, as its node published them.
+    pub published: Map<String, Value>,
 }
 
 /// Who may call an action, as Moleculer's `visibility`.
@@ -128,6 +131,9 @@ pub struct EventDef {
     pub tracing: Option<HandlerTracing>,
     /// Balancing strategy of this event, in place of the broker's.
     pub strategy: Option<Strategy>,
+    /// `bulkhead` as declared, with only the fields that were set, published as it is; a
+    /// remote event's, as its node published it.
+    pub published: Map<String, Value>,
 }
 
 /// A local service as the service hooks of [`Middleware`] see it.

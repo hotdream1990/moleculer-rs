@@ -11,7 +11,9 @@ use tokio::task::AbortHandle;
 
 use crate::{
     ActionDef, ActionHandler, BrokerOptions, CacheOptions, Context, EventDef, EventHandler,
-    FallbackHandler, Hook, Middleware, Service, Version, Visibility, hooks,
+    FallbackHandler, Hook, Middleware, Service, Version, Visibility,
+    action::{BulkheadOptions, CircuitBreakerOptions, RetryOptions},
+    hooks,
     middleware::ServiceDef,
     registry::{ActionEndpoint, EventEndpoint, ServiceEntry},
     validator,
@@ -78,6 +80,17 @@ pub(crate) fn prepare_with(
     let dependency_interval = millis("$dependencyInterval");
     let shutdown_timeout = millis("$shutdownTimeout");
     let endpoints = svc.actions.into_iter().map(|action| {
+        let declared = [
+            ("bulkhead", action.bulkhead.map(BulkheadOptions::to_info)),
+            (
+                "retryPolicy",
+                action.retry_policy.map(RetryOptions::to_info),
+            ),
+            (
+                "circuitBreaker",
+                action.circuit_breaker.map(CircuitBreakerOptions::to_info),
+            ),
+        ];
         let def = ActionDef {
             name: format!("{prefix}{}", action.name).into(),
             service: name.clone(),
@@ -92,6 +105,10 @@ pub(crate) fn prepare_with(
             rest: action.rest,
             props: action.props,
             strategy: action.strategy,
+            published: declared
+                .into_iter()
+                .filter_map(|(key, info)| Some((key.to_owned(), info?)))
+                .collect(),
         };
         let handler = inner
             .iter()
@@ -119,6 +136,11 @@ pub(crate) fn prepare_with(
             bulkhead: event.bulkhead.map(|o| o.merged(options)),
             tracing: event.tracing,
             strategy: event.strategy,
+            published: event
+                .bulkhead
+                .map(|o| ("bulkhead".to_owned(), o.to_info()))
+                .into_iter()
+                .collect(),
         };
         // The user's middlewares see the payload after the validator, as in Moleculer.
         let handler = inner
