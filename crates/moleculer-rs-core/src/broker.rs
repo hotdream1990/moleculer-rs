@@ -226,7 +226,7 @@ impl ServiceBroker {
             .0
             .registry
             .events(event, &[], true, false, &Hint::none());
-        let listeners = endpoints.into_iter().map(|ep| EventListener {
+        let listeners = endpoints.iter().map(|ep| EventListener {
             node_id: ep.node_id.clone(),
             local: ep.handler.is_some(),
             def: ep.def.clone(),

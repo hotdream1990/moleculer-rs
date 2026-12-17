@@ -286,9 +286,9 @@ impl Registry {
         broadcast: bool,
         local_only: bool,
         hint: &Hint,
-    ) -> Vec<Arc<EventEndpoint>> {
+    ) -> EventTargets {
         let catalog = self.catalog.load();
-        let mut out = Vec::new();
+        let mut out = EventTargets::None;
         let lists = catalog.events.iter().filter(|l| {
             matches(name, &l.name) && (groups.is_empty() || groups.iter().any(|g| **g == *l.group))
         });
@@ -296,7 +296,7 @@ impl Registry {
             let eps = &list.endpoints;
             let all = if local_only { &eps.local } else { &eps.all };
             if broadcast {
-                out.extend(all.iter().cloned());
+                all.iter().for_each(|ep| out.push(ep.clone()));
             } else if let Some(ep) = if local_only {
                 eps.pick(all, &self.strategy, hint).cloned()
             } else {
@@ -306,6 +306,38 @@ impl Registry {
             }
         }
         out
+    }
+}
+
+/// The endpoints an event goes to. The common case, one handler, needs no allocation.
+pub(crate) enum EventTargets {
+    None,
+    One(Arc<EventEndpoint>),
+    Many(Vec<Arc<EventEndpoint>>),
+}
+
+impl EventTargets {
+    fn push(&mut self, ep: Arc<EventEndpoint>) {
+        *self = match std::mem::replace(self, Self::None) {
+            Self::None => Self::One(ep),
+            Self::One(first) => Self::Many(vec![first, ep]),
+            Self::Many(mut all) => {
+                all.push(ep);
+                Self::Many(all)
+            }
+        };
+    }
+}
+
+impl std::ops::Deref for EventTargets {
+    type Target = [Arc<EventEndpoint>];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::None => &[],
+            Self::One(ep) => std::slice::from_ref(ep),
+            Self::Many(all) => all,
+        }
     }
 }
 
