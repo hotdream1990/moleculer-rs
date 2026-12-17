@@ -8,7 +8,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-moleculer-rs = { path = "../../../crates/moleculer-rs", default-features = false, features = ["nats"] }
+moleculer-rs = { path = "../../../crates/moleculer-rs", default-features = false, features = ["nats", "simd-json"] }
 tokio = { workspace = true, features = ["rt"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

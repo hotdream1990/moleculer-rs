@@ -12,7 +12,7 @@ authors.workspace = true
 repository.workspace = true
 
 [features]
-default = ["macros", "nats"]
+default = ["macros", "nats", "simd-json"]
 macros = ["dep:moleculer-rs-macros"]
 nats = ["dep:moleculer-rs-transporter-nats"]
 mqtt = ["dep:moleculer-rs-transporter-mqtt"]
@@ -30,6 +30,8 @@ otel = ["dep:moleculer-rs-otel"]
 compression = ["dep:moleculer-rs-transmit", "moleculer-rs-transmit/compression"]
 encryption = ["dep:moleculer-rs-transmit", "moleculer-rs-transmit/encryption"]
 msgpack = ["moleculer-rs-core/msgpack"]
+# Faster JSON packet reading with SIMD (see moleculer-rs-core); turn off for the smallest binary.
+simd-json = ["moleculer-rs-core/simd-json"]
 preserve-order = ["moleculer-rs-core/preserve-order"]
 
 [dependencies]

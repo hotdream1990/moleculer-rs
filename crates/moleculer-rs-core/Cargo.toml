@@ -12,6 +12,10 @@ authors.workspace = true
 repository.workspace = true
 
 [features]
+default = ["simd-json"]
+# Reads JSON packets with sonic-rs (SIMD) on x86_64 and aarch64: about 7% less CPU per
+# remote request, for about 450 KB of binary. Other targets always use serde_json.
+simd-json = ["dep:sonic-rs"]
 msgpack = ["dep:rmp-serde"]
 # Keep JSON object keys in arrival order, as JS does. Slower; needed only for cache keys
 # shared with Moleculer JS nodes when params keys are not sorted.
@@ -31,6 +35,9 @@ sha2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
+sonic-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread"] }

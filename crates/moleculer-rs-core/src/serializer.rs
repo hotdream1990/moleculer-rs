@@ -35,6 +35,15 @@ impl Serializer {
 
     pub(crate) fn decode<T: DeserializeOwned>(self, data: &[u8]) -> Result<T> {
         let res = match self {
+            #[cfg(all(
+                feature = "simd-json",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            Self::Json => sonic_rs::from_slice(data).map_err(|err| err.to_string()),
+            #[cfg(not(all(
+                feature = "simd-json",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )))]
             Self::Json => serde_json::from_slice(data).map_err(|err| err.to_string()),
             #[cfg(feature = "msgpack")]
             Self::MsgPack => rmp_serde::from_slice(data).map_err(|err| err.to_string()),
