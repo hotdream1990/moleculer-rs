@@ -21,15 +21,22 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::frame::{self, Kind};
+use crate::{
+    frame::{self, Kind},
+    socket,
+};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Where to reach a node: last seen address, host name, then first IP.
-pub(crate) fn node_address(node: &ClusterNode) -> Option<String> {
+/// The least time a peer gets to take a packet before its connection counts as dead.
+const MIN_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Where to reach a node: last seen address, host name (unless `use_hostname` is off), then
+/// first IP.
+pub(crate) fn node_address(node: &ClusterNode, use_hostname: bool) -> Option<String> {
     node.udp_address
         .clone()
-        .or_else(|| Some(node.hostname.clone()).filter(|h| !h.is_empty()))
+        .or_else(|| Some(node.hostname.clone()).filter(|h| use_hostname && !h.is_empty()))
         .or_else(|| node.ip_list.first().cloned())
 }
 
@@ -37,6 +44,8 @@ struct Conn {
     id: u64,
     half: OwnedWriteHalf,
     monitor: JoinHandle<()>,
+    /// Set while a packet is written; still set at the next send, the caller gave up half way.
+    writing: bool,
 }
 
 impl Drop for Conn {
@@ -55,16 +64,22 @@ struct Slot {
 pub(crate) struct Writer {
     cluster: Cluster,
     max_connections: usize,
+    use_hostname: bool,
+    write_timeout: Duration,
     slots: Mutex<HashMap<Arc<str>, Arc<Slot>>>,
     next_id: AtomicU64,
     epoch: Instant,
 }
 
 impl Writer {
-    pub fn new(cluster: Cluster, max_connections: usize) -> Self {
+    pub fn new(cluster: Cluster, max_connections: usize, use_hostname: bool) -> Self {
+        // A peer that does not read for a whole heartbeat timeout is gone.
+        let write_timeout = cluster.heartbeat_times().1.max(MIN_WRITE_TIMEOUT);
         Self {
             cluster,
             max_connections,
+            use_hostname,
+            write_timeout,
             slots: Mutex::default(),
             next_id: AtomicU64::new(1),
             epoch: Instant::now(),
@@ -84,6 +99,11 @@ impl Writer {
     pub async fn send(&self, node_id: &str, kind: Kind, payload: &[u8]) -> io::Result<()> {
         let slot = self.slot(node_id);
         let mut guard = slot.conn.lock().await;
+        // A cancelled send left half a packet on the wire: the peer could not tell where the
+        // next one starts, so the connection is dropped and opened again.
+        if guard.as_ref().is_some_and(|conn| conn.writing) {
+            *guard = None;
+        }
         let fresh = guard.is_none();
         if fresh {
             match self.connect(node_id, &slot).await {
@@ -99,7 +119,15 @@ impl Writer {
             slot.last_used.store(self.now(), Ordering::Relaxed);
         }
         let conn = guard.as_mut().expect("connected above");
-        if let Err(err) = conn.half.write_all(&frame::encode(kind, payload)).await {
+        let packet = frame::encode(kind, payload);
+        conn.writing = true;
+        let written = conn.half.write_all(&packet);
+        let written = match tokio::time::timeout(self.write_timeout, written).await {
+            Ok(result) => result,
+            Err(_) => Err(io::ErrorKind::TimedOut.into()),
+        };
+        conn.writing = false;
+        if let Err(err) = written {
             *guard = None;
             drop(guard);
             self.cluster.disconnected(node_id);
@@ -116,13 +144,13 @@ impl Writer {
         let node = self.cluster.node(node_id);
         let (host, port) = node
             .as_ref()
-            .and_then(|n| Some((node_address(n)?, n.port?)))
+            .and_then(|n| Some((node_address(n, self.use_hostname)?, n.port?)))
             .ok_or_else(|| io::Error::other(format!("missing address of node '{node_id}'")))?;
         let stream =
             tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host.as_str(), port)))
                 .await
                 .map_err(|_| io::ErrorKind::TimedOut)??;
-        stream.set_nodelay(true)?;
+        socket::tune(&stream);
         let (read, mut half) = stream.into_split();
         // Tell the peer who we are before anything else (racing problem).
         half.write_all(&frame::encode(Kind::GossipHello, &self.hello()?))
@@ -130,12 +158,19 @@ impl Writer {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         slot.last_used.store(self.now(), Ordering::Relaxed);
         let monitor = self.monitor(id, node_id, slot.clone(), read);
-        Ok(Conn { id, half, monitor })
+        Ok(Conn {
+            id,
+            half,
+            monitor,
+            writing: false,
+        })
     }
 
     fn hello(&self) -> io::Result<Vec<u8>> {
         let local = self.cluster.node(&self.cluster.node_id());
-        let host = local.as_ref().and_then(node_address);
+        let host = local
+            .as_ref()
+            .and_then(|n| node_address(n, self.use_hostname));
         let port = local.and_then(|n| n.port);
         let payload = json!({ "host": host, "port": port });
         let map = payload.as_object().cloned().unwrap_or_default();

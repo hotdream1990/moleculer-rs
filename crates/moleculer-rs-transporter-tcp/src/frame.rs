@@ -8,6 +8,9 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 /// 1 byte CRC + 4 bytes length + 1 byte type.
 const HEADER_SIZE: usize = 6;
 
+/// What a packet reserves before its bytes arrive.
+const FIRST_CHUNK: usize = 64 * 1024;
+
 /// Packet kinds that travel over TCP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -106,8 +109,16 @@ pub(crate) async fn read<R: AsyncRead + Unpin>(
     }
     let kind = Kind::from_id(header[5])
         .ok_or_else(|| invalid(format!("unsupported packet ID {}", header[5])))?;
-    let mut payload = vec![0u8; len - HEADER_SIZE];
-    reader.read_exact(&mut payload).await?;
+    // The buffer grows with the bytes that arrive: a header alone must not reserve `len` bytes.
+    let want = len - HEADER_SIZE;
+    let mut payload = Vec::with_capacity(want.min(FIRST_CHUNK));
+    let got = (&mut *reader)
+        .take(want as u64)
+        .read_to_end(&mut payload)
+        .await?;
+    if got < want {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     Ok(Some((kind, payload)))
 }
 

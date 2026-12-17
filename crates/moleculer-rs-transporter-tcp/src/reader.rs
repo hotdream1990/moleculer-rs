@@ -12,6 +12,7 @@ use tokio::{
 use crate::{
     frame::{self, Kind},
     gossip::Gossip,
+    socket,
 };
 
 pub(crate) struct Reader {
@@ -41,7 +42,7 @@ impl Reader {
     }
 
     async fn handle(self: Arc<Self>, stream: TcpStream, mut shutdown: watch::Receiver<bool>) {
-        let _ = stream.set_nodelay(true);
+        socket::tune(&stream);
         let remote = stream
             .peer_addr()
             .map(|addr| addr.ip().to_canonical().to_string())
