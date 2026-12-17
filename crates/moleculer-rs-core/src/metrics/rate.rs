@@ -26,8 +26,8 @@ impl Rate {
         }))
     }
 
-    /// Rate per minute for the current `value`; `None` while it is zero, like Moleculer.
-    pub fn get(&self, value: f64) -> Option<f64> {
+    /// Rate per minute for the current `value`.
+    pub fn get(&self, value: f64) -> f64 {
         let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         let elapsed = now.duration_since(s.last_tick);
@@ -38,6 +38,13 @@ impl Rate {
             s.last_value = value;
             s.last_tick = now;
         }
-        (s.rate != 0.0).then_some(s.rate)
+        s.rate
+    }
+
+    /// Forgets the history, like `reset` of Moleculer's `MetricRate`.
+    pub fn reset(&self) {
+        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        s.rate = 0.0;
+        s.last_value = 0.0;
     }
 }

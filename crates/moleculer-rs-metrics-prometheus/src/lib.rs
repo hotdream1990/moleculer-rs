@@ -123,6 +123,25 @@ impl Prometheus {
         self
     }
 
+    /// Rewrites every metric name, after the prefix and suffix are added and before `.` and `-`
+    /// become `_` (`metricNameFormatter`).
+    pub fn metric_name_formatter(
+        mut self,
+        format: impl Fn(&str) -> String + Send + Sync + 'static,
+    ) -> Self {
+        self.opts.metric_name_formatter = Some(Arc::new(format));
+        self
+    }
+
+    /// Rewrites every label name, `le` and `quantile` too (`labelNameFormatter`).
+    pub fn label_name_formatter(
+        mut self,
+        format: impl Fn(&str) -> String + Send + Sync + 'static,
+    ) -> Self {
+        self.opts.label_name_formatter = Some(Arc::new(format));
+        self
+    }
+
     /// The address being served, once the broker has started.
     pub fn local_addr(&self) -> Option<SocketAddr> {
         *self.state.addr.lock().unwrap_or_else(|e| e.into_inner())

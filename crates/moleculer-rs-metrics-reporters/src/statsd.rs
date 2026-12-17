@@ -9,7 +9,7 @@ use moleculer_rs_core::{
 use serde_json::Value;
 use tokio::net::UdpSocket;
 
-use crate::common::{Naming, Ticker, js_text};
+use crate::common::{Naming, Ticker, js_text, label_text, naming_setters};
 
 /// Pause between two datagrams of one flush.
 const CHUNK_PAUSE: Duration = Duration::from_millis(100);
@@ -77,17 +77,7 @@ impl StatsDReporter {
         self
     }
 
-    /// Text put before the metric names.
-    pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
-        self.naming.prefix = prefix.into();
-        self
-    }
-
-    /// Text put after the metric names.
-    pub fn suffix(mut self, suffix: impl Into<String>) -> Self {
-        self.naming.suffix = suffix.into();
-        self
-    }
+    naming_setters!();
 }
 
 impl MetricsReporter for StatsDReporter {
@@ -174,7 +164,7 @@ impl Flush {
                     _ => continue,
                 };
                 let tags = if tagged {
-                    format!("|#{}", tags(&item["labels"]))
+                    format!("|#{}", tags(&item["labels"], &self.naming))
                 } else {
                     String::new()
                 };
@@ -186,12 +176,13 @@ impl Flush {
 }
 
 /// `key:value` pairs joined by commas, with `\` and `"` escaped in the values.
-fn tags(labels: &Value) -> String {
+fn tags(labels: &Value, naming: &Naming) -> String {
     let pairs = labels.as_object().into_iter().flatten();
     let pairs = pairs.map(|(k, v)| {
         format!(
-            "{k}:{}",
-            js_text(v).replace('\\', "\\\\").replace('"', "\\\"")
+            "{}:{}",
+            naming.label(k),
+            label_text(v).replace('\\', "\\\\").replace('"', "\\\"")
         )
     });
     pairs.collect::<Vec<_>>().join(",")

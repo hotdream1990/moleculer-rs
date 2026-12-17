@@ -161,7 +161,8 @@ impl CacheOptions {
                     Some(Value::Bool(true)) => Some(LockOptions::default()),
                     Some(Value::Object(l)) => Some(LockOptions {
                         enabled: l.get("enabled").and_then(Value::as_bool).unwrap_or(true),
-                        ttl: secs(l.get("ttl")),
+                        // `lock.ttl` is in milliseconds, `staleTime` and `ttl` in seconds
+                        ttl: millis(l.get("ttl")),
                         stale_time: secs(l.get("staleTime")),
                     }),
                     _ => None,
@@ -193,7 +194,7 @@ impl CacheOptions {
         if let Some(lock) = &self.lock {
             let mut l = json!({ "enabled": lock.enabled });
             if let Some(ttl) = lock.ttl {
-                l["ttl"] = to_secs(ttl);
+                l["ttl"] = to_millis(ttl);
             }
             if let Some(stale) = lock.stale_time {
                 l["staleTime"] = to_secs(stale);
@@ -209,6 +210,22 @@ fn secs(value: Option<&Value>) -> Option<Duration> {
         .and_then(Value::as_f64)
         .filter(|t| *t > 0.0)
         .map(Duration::from_secs_f64)
+}
+
+fn millis(value: Option<&Value>) -> Option<Duration> {
+    value
+        .and_then(Value::as_f64)
+        .filter(|t| *t > 0.0)
+        .map(|t| Duration::from_secs_f64(t / 1000.0))
+}
+
+fn to_millis(d: Duration) -> Value {
+    let ms = d.as_secs_f64() * 1000.0;
+    if ms.fract() == 0.0 {
+        json!(d.as_millis() as u64)
+    } else {
+        json!(ms)
+    }
 }
 
 fn to_secs(d: Duration) -> Value {

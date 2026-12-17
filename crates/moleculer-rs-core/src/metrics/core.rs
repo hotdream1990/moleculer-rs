@@ -2,10 +2,7 @@
 
 use std::sync::Arc;
 
-use super::{
-    DEFAULT_BUCKETS, DEFAULT_QUANTILES, Metric, MetricKind, MetricOptions, MetricRegistry, Series,
-    constants::*,
-};
+use super::{Metric, MetricKind, MetricOptions, MetricRegistry, Series, constants::*};
 use crate::{EventType, packets::PacketType};
 
 /// Registers a metric; an empty `unit` means none.
@@ -25,7 +22,7 @@ pub(super) fn define(
         opts = opts.unit(unit);
     }
     if kind == MetricKind::Histogram {
-        opts = opts.buckets(&DEFAULT_BUCKETS).quantiles(&DEFAULT_QUANTILES);
+        opts = opts.default_buckets().default_quantiles();
     }
     registry.register(if rate { opts.rate() } else { opts })
 }

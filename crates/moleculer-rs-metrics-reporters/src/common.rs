@@ -1,20 +1,80 @@
 // Shared by the reporters: naming, number text, change tracking and the interval task.
 
-use std::{collections::HashMap, future::Future, sync::Mutex, time::Duration};
+use std::{collections::HashMap, future::Future, sync::Arc, sync::Mutex, time::Duration};
 
 use serde_json::Value;
 use tokio::task::JoinHandle;
 
-/// Prefix and suffix of the metric names (`metricNamePrefix`, `metricNameSuffix`).
-#[derive(Debug, Default, Clone)]
+pub(crate) type Formatter = Arc<dyn Fn(&str) -> String + Send + Sync>;
+
+/// Naming options of the base reporter of Moleculer: `metricNamePrefix`, `metricNameSuffix`,
+/// `metricNameFormatter` and `labelNameFormatter`.
+#[derive(Default, Clone)]
 pub(crate) struct Naming {
     pub prefix: String,
     pub suffix: String,
+    pub metric_formatter: Option<Formatter>,
+    pub label_formatter: Option<Formatter>,
 }
 
 impl Naming {
     pub fn metric(&self, name: &str) -> String {
-        format!("{}{}{}", self.prefix, name, self.suffix)
+        let name = format!("{}{}{}", self.prefix, name, self.suffix);
+        match &self.metric_formatter {
+            Some(format) => format(&name),
+            None => name,
+        }
+    }
+
+    pub fn label(&self, name: &str) -> String {
+        match &self.label_formatter {
+            Some(format) => format(name),
+            None => name.to_owned(),
+        }
+    }
+}
+
+/// The builder methods of [`Naming`], for a reporter with a `naming` field.
+macro_rules! naming_setters {
+    () => {
+        /// Text put before the metric names.
+        pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
+            self.naming.prefix = prefix.into();
+            self
+        }
+
+        /// Text put after the metric names.
+        pub fn suffix(mut self, suffix: impl Into<String>) -> Self {
+            self.naming.suffix = suffix.into();
+            self
+        }
+
+        /// Rewrites every metric name, after the prefix and suffix are added.
+        pub fn metric_name_formatter(
+            mut self,
+            format: impl Fn(&str) -> String + Send + Sync + 'static,
+        ) -> Self {
+            self.naming.metric_formatter = Some(std::sync::Arc::new(format));
+            self
+        }
+
+        /// Rewrites every label name.
+        pub fn label_name_formatter(
+            mut self,
+            format: impl Fn(&str) -> String + Send + Sync + 'static,
+        ) -> Self {
+            self.naming.label_formatter = Some(std::sync::Arc::new(format));
+            self
+        }
+    };
+}
+pub(crate) use naming_setters;
+
+/// A label value as JS prints it in a template string: `null` is `null`.
+pub(crate) fn label_text(v: &Value) -> String {
+    match v {
+        Value::Null => "null".to_owned(),
+        v => js_text(v),
     }
 }
 

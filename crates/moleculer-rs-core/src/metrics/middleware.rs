@@ -2,14 +2,13 @@
 
 use std::{sync::Arc, time::Instant};
 
-use super::{Metric, MetricKind, MetricRegistry, Series, constants::*, core::define};
+use super::{LabelValue, Metric, MetricKind, MetricRegistry, Series, constants::*, core::define};
 use crate::{
     ActionDef, ActionHandler, BoxFuture, Context, Error, EventDef, EventHandler, Middleware, Result,
 };
 
 const REQUEST: [&str; 4] = ["service", "action", "type", "caller"];
 const EVENT: [&str; 4] = ["service", "group", "event", "caller"];
-const NO_CALLER: &str = "null";
 
 /// Records request and event metrics of local handlers and remote calls.
 #[derive(Clone)]
@@ -120,27 +119,51 @@ impl MetricsMiddleware {
         let m = self.clone();
         let (service, action) = (def.service.clone(), def.name.clone());
         Arc::new(move |ctx: Context| {
-            let caller = ctx.caller.as_deref().unwrap_or(NO_CALLER);
-            let values = [
-                service.to_string(),
-                action.to_string(),
-                kind.into(),
-                caller.into(),
-            ];
-            let labels = pairs(&REQUEST, &values);
-            m.request_total.increment(&labels, 1.0);
+            let labels = request_labels(&service, &action, kind, ctx.caller.as_deref());
+            m.request_total.series_with(&labels).add(1.0);
             m.request_levels
-                .increment(&[("level", &ctx.level.to_string())], 1.0);
+                .series_with(&[("level", ctx.level.into())])
+                .add(1.0);
             let (active, time) = (
-                m.request_active.series(&labels),
-                m.request_time.series(&labels),
+                m.request_active.series_with(&labels),
+                m.request_time.series_with(&labels),
             );
             let errors = m.request_errors.clone();
+            let (service, action, caller) = (service.clone(), action.clone(), ctx.caller.clone());
             track(active, time, next(ctx), move |err| {
-                record_error(&errors, &REQUEST, &values, err);
+                let labels = request_labels(&service, &action, kind, caller.as_deref());
+                record_error(&errors, &labels, err);
             })
         })
     }
+}
+
+fn request_labels<'a>(
+    service: &'a str,
+    action: &'a str,
+    kind: &'a str,
+    caller: Option<&'a str>,
+) -> [(&'static str, LabelValue<'a>); 4] {
+    [
+        ("service", service.into()),
+        ("action", action.into()),
+        ("type", kind.into()),
+        ("caller", caller.into()),
+    ]
+}
+
+fn event_labels<'a>(
+    service: &'a str,
+    group: &'a str,
+    event: &'a str,
+    caller: Option<&'a str>,
+) -> [(&'static str, LabelValue<'a>); 4] {
+    [
+        ("service", service.into()),
+        ("group", group.into()),
+        ("event", event.into()),
+        ("caller", caller.into()),
+    ]
 }
 
 impl Middleware for MetricsMiddleware {
@@ -155,33 +178,26 @@ impl Middleware for MetricsMiddleware {
     fn local_event(&self, next: EventHandler, event: &EventDef) -> EventHandler {
         let m = self.clone();
         // `event.service.name`: without the version, unlike the actions' full name
-        let (service, group, pattern) = (
-            crate::tracer::SpanService::from_full_name(&event.service).name,
-            event.group.clone(),
-            event.name.clone(),
-        );
+        let service: Arc<str> = crate::tracer::SpanService::from_full_name(&event.service)
+            .name
+            .into();
+        let (group, pattern) = (event.group.clone(), event.name.clone());
         Arc::new(move |ctx: Context| {
-            let name = ctx.event.as_ref().map_or(&pattern, |e| &e.name);
-            let caller = ctx.caller.as_deref().unwrap_or(NO_CALLER);
-            let values = [
-                service.to_string(),
-                group.to_string(),
-                name.to_string(),
-                caller.into(),
-            ];
-            let labels = pairs(&EVENT, &values);
-            m.event_total.increment(&labels, 1.0);
-            let (active, time) = (m.event_active.series(&labels), m.event_time.series(&labels));
+            let name = ctx.event.as_ref().map_or(&pattern, |e| &e.name).clone();
+            let labels = event_labels(&service, &group, &name, ctx.caller.as_deref());
+            m.event_total.series_with(&labels).add(1.0);
+            let (active, time) = (
+                m.event_active.series_with(&labels),
+                m.event_time.series_with(&labels),
+            );
             let errors = m.event_errors.clone();
+            let (service, group, caller) = (service.clone(), group.clone(), ctx.caller.clone());
             track(active, time, next(ctx), move |err| {
-                record_error(&errors, &EVENT, &values, err);
+                let labels = event_labels(&service, &group, &name, caller.as_deref());
+                record_error(&errors, &labels, err);
             })
         })
     }
-}
-
-fn pairs<'a>(names: &[&'a str; 4], values: &'a [String; 4]) -> [(&'a str, &'a str); 4] {
-    std::array::from_fn(|i| (names[i], values[i].as_str()))
 }
 
 /// Counts the run as active until it finishes or is dropped, then records its time.
@@ -221,13 +237,13 @@ impl Drop for Run {
     }
 }
 
-fn record_error(metric: &Metric, names: &[&str; 4], values: &[String; 4], err: &Error) {
-    let code = err.code.to_string();
-    let mut labels = pairs(names, values).to_vec();
-    labels.extend([
-        ("errorName", err.name.as_str()),
-        ("errorCode", code.as_str()),
-        ("errorType", err.kind.as_str()),
+fn record_error(metric: &Metric, labels: &[(&str, LabelValue<'_>); 4], err: &Error) {
+    let kind = Some(err.kind.as_str()).filter(|k| !k.is_empty());
+    let mut all = labels.to_vec();
+    all.extend([
+        ("errorName", err.name.as_str().into()),
+        ("errorCode", LabelValue::from(u32::from(err.code))),
+        ("errorType", kind.into()),
     ]);
-    metric.increment(&labels, 1.0);
+    metric.series_with(&all).add(1.0);
 }

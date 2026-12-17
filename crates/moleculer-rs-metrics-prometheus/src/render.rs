@@ -2,9 +2,14 @@
 
 use std::fmt::Write;
 
+use std::sync::Arc;
+
 use moleculer_rs_core::metrics::{
     HistogramSnapshot, MetricFilter, MetricKind, MetricRegistry, MetricSnapshot, SeriesValue,
 };
+
+/// Rewrites a metric or label name.
+pub(crate) type Formatter = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 /// Reporter options of the base reporter of Moleculer, and `defaultLabels`.
 #[derive(Clone, Default)]
@@ -14,6 +19,11 @@ pub(crate) struct Options {
     pub suffix: String,
     /// Replaces `namespace` and `nodeID`.
     pub default_labels: Option<Vec<(String, String)>>,
+    /// `metricNameFormatter`: runs on the name with prefix and suffix, before `.` and `-`
+    /// become `_`.
+    pub metric_name_formatter: Option<Formatter>,
+    /// `labelNameFormatter`: runs on every label name, `le` and `quantile` too.
+    pub label_name_formatter: Option<Formatter>,
 }
 
 type Labels = [(String, String)];
@@ -42,7 +52,12 @@ pub(crate) fn render(registry: &MetricRegistry, opts: &Options) -> String {
 }
 
 fn render_metric(out: &mut String, opts: &Options, defaults: &Labels, metric: &MetricSnapshot) {
-    let name = format!("{}{}{}", opts.prefix, metric.name, opts.suffix).replace(['.', '-'], "_");
+    let name = format!("{}{}{}", opts.prefix, metric.name, opts.suffix);
+    let name = match &opts.metric_name_formatter {
+        Some(format) => format(&name),
+        None => name,
+    }
+    .replace(['.', '-'], "_");
     let help = if metric.description.is_empty() {
         let unit = metric.unit.as_deref().map(|u| format!(" ({u})"));
         format!("{}{}", metric.name, unit.unwrap_or_default())
@@ -54,71 +69,53 @@ fn render_metric(out: &mut String, opts: &Options, defaults: &Labels, metric: &M
         kind => kind.as_str(),
     };
     let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} {kind}");
-    for ((labels, value), rate) in metric.series.iter().zip(&metric.rates) {
-        match value {
+    for series in &metric.series {
+        let labels: Vec<(String, String)> = series
+            .labels
+            .iter()
+            .map(|(k, v)| (k.clone(), v.to_string()))
+            .collect();
+        let at = Lines {
+            opts,
+            defaults,
+            labels: &labels,
+        };
+        // Moleculer leaves a rate out while it is zero
+        let rate = series.rate.filter(|r| *r != 0.0);
+        match &series.value {
             SeriesValue::Value(v) => {
-                line(out, &name, defaults, labels, &[], v);
+                at.put(out, &name, &[], v);
                 if let Some(rate) = rate {
-                    line(out, &format!("{name}_rate"), defaults, labels, &[], rate);
+                    at.put(out, &format!("{name}_rate"), &[], &rate);
                 }
             }
-            SeriesValue::Info(v) => line(out, &name, defaults, labels, &[("value", v)], &1),
-            SeriesValue::Histogram(h) => histogram(out, &name, defaults, labels, h, *rate),
+            SeriesValue::Info(v) => {
+                let v = v.as_deref().unwrap_or("null");
+                at.put(out, &name, &[("value", v)], &1);
+            }
+            SeriesValue::Histogram(h) => histogram(out, &at, &name, h, rate),
         }
     }
     out.push('\n');
 }
 
-fn histogram(
-    out: &mut String,
-    name: &str,
-    defaults: &Labels,
-    labels: &Labels,
-    h: &HistogramSnapshot,
-    rate: Option<f64>,
-) {
+fn histogram(out: &mut String, at: &Lines, name: &str, h: &HistogramSnapshot, rate: Option<f64>) {
     for (bound, count) in &h.buckets {
-        line(
-            out,
-            &format!("{name}_bucket"),
-            defaults,
-            labels,
-            &[("le", &bound.to_string())],
-            count,
-        );
+        let le = bound.to_string();
+        at.put(out, &format!("{name}_bucket"), &[("le", &le)], count);
     }
     if !h.buckets.is_empty() {
-        line(
-            out,
-            &format!("{name}_bucket"),
-            defaults,
-            labels,
-            &[("le", "+Inf")],
-            &h.count,
-        );
+        at.put(out, &format!("{name}_bucket"), &[("le", "+Inf")], &h.count);
     }
     let q = h.quantiles.as_ref();
     for (quantile, v) in q.iter().flat_map(|q| &q.values) {
-        line(
-            out,
-            name,
-            defaults,
-            labels,
-            &[("quantile", &quantile.to_string())],
-            &num(*v),
-        );
+        let quantile = quantile.to_string();
+        at.put(out, name, &[("quantile", &quantile)], &num(*v));
     }
     if let Some(q) = q {
         // Moleculer adds these only to histograms with quantiles
-        line(out, &format!("{name}_sum"), defaults, labels, &[], &h.sum);
-        line(
-            out,
-            &format!("{name}_count"),
-            defaults,
-            labels,
-            &[],
-            &h.count,
-        );
+        at.put(out, &format!("{name}_sum"), &[], &h.sum);
+        at.put(out, &format!("{name}_count"), &[], &h.count);
         let stats = [
             ("min", q.min),
             ("mean", q.mean),
@@ -127,18 +124,11 @@ fn histogram(
             ("max", q.max),
         ];
         for (suffix, v) in stats {
-            line(
-                out,
-                &format!("{name}_{suffix}"),
-                defaults,
-                labels,
-                &[],
-                &num(v),
-            );
+            at.put(out, &format!("{name}_{suffix}"), &[], &num(v));
         }
     }
     if let Some(rate) = rate {
-        line(out, &format!("{name}_rate"), defaults, labels, &[], &rate);
+        at.put(out, &format!("{name}_rate"), &[], &rate);
     }
 }
 
@@ -146,37 +136,51 @@ fn num(v: Option<f64>) -> String {
     v.map_or_else(|| "NaN".to_owned(), |v| v.to_string())
 }
 
-fn line(
-    out: &mut String,
-    name: &str,
-    defaults: &Labels,
-    labels: &Labels,
-    extra: &[(&str, &str)],
-    value: &dyn std::fmt::Display,
-) {
-    // `Object.assign`: a repeated name keeps its first position and takes the last value
-    let mut all: Vec<(&str, &str)> =
-        Vec::with_capacity(defaults.len() + labels.len() + extra.len());
-    let named = defaults.iter().chain(labels);
-    for (k, v) in named
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .chain(extra.iter().copied())
-    {
-        match all.iter_mut().find(|(name, _)| *name == k) {
-            Some(slot) => slot.1 = v,
-            None => all.push((k, v)),
+/// The labels of the lines of one series.
+struct Lines<'a> {
+    opts: &'a Options,
+    defaults: &'a Labels,
+    labels: &'a Labels,
+}
+
+impl Lines<'_> {
+    fn put(
+        &self,
+        out: &mut String,
+        name: &str,
+        extra: &[(&str, &str)],
+        value: &dyn std::fmt::Display,
+    ) {
+        // `Object.assign`: a repeated name keeps its first position and takes the last value
+        let mut all: Vec<(&str, &str)> =
+            Vec::with_capacity(self.defaults.len() + self.labels.len() + extra.len());
+        let named = self.defaults.iter().chain(self.labels);
+        for (k, v) in named
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .chain(extra.iter().copied())
+        {
+            match all.iter_mut().find(|(name, _)| *name == k) {
+                Some(slot) => slot.1 = v,
+                None => all.push((k, v)),
+            }
         }
+        let pairs: Vec<String> = all
+            .into_iter()
+            .map(|(k, v)| {
+                let k = match &self.opts.label_name_formatter {
+                    Some(format) => format(k),
+                    None => k.to_owned(),
+                };
+                format!("{k}=\"{}\"", escape(v))
+            })
+            .collect();
+        let braces = if pairs.is_empty() {
+            String::new()
+        } else {
+            format!("{{{}}}", pairs.join(","))
+        };
+        let _ = writeln!(out, "{name}{braces} {value}");
     }
-    let pairs: Vec<String> = all
-        .into_iter()
-        .map(|(k, v)| format!("{k}=\"{}\"", escape(v)))
-        .collect();
-    let braces = if pairs.is_empty() {
-        String::new()
-    } else {
-        format!("{{{}}}", pairs.join(","))
-    };
-    let _ = writeln!(out, "{name}{braces} {value}");
 }
 
 fn escape(value: &str) -> String {

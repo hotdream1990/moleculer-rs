@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::common::js_text;
+use crate::common::{Naming, js_text, label_text};
 
 /// `Some((headers, data))`, or `None` when the item has no value to write.
 pub(crate) fn row(name: &str, metric: &Value, item: &Value) -> Option<(Vec<String>, Vec<String>)> {
@@ -29,7 +29,7 @@ pub(crate) fn row(name: &str, metric: &Value, item: &Value) -> Option<(Vec<Strin
     for (b, v) in item["buckets"].as_object().into_iter().flatten() {
         add(format!("Bucket_{b}"), v);
     }
-    if item.get("min").is_some() {
+    if let Some(found) = item["quantiles"].as_object() {
         for (h, k) in [
             ("Min", "min"),
             ("Mean", "mean"),
@@ -39,7 +39,7 @@ pub(crate) fn row(name: &str, metric: &Value, item: &Value) -> Option<(Vec<Strin
         ] {
             add(h.into(), &item[k]);
         }
-        let mut qs: Vec<(f64, &str, &Value)> = quantile_entries(item.as_object());
+        let mut qs: Vec<(f64, &str, &Value)> = quantile_entries(found);
         qs.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, k, v) in qs {
             add(format!("Quantile_{k}"), v);
@@ -49,13 +49,13 @@ pub(crate) fn row(name: &str, metric: &Value, item: &Value) -> Option<(Vec<Strin
 }
 
 /// `k=v--k=v` with spaces as `_` and the characters `|&:;$%@"<>()+,/?` removed.
-pub(crate) fn labels_text(labels: &Value) -> String {
+pub(crate) fn labels_text(labels: &Value, naming: &Naming) -> String {
     let Some(map) = labels.as_object() else {
         return String::new();
     };
     let text = map
         .iter()
-        .map(|(k, v)| format!("{k}={}", js_text(v)))
+        .map(|(k, v)| format!("{}={}", naming.label(k), label_text(v)))
         .collect::<Vec<_>>()
         .join("--");
     text.chars()
@@ -68,10 +68,10 @@ pub(crate) fn labels_text(labels: &Value) -> String {
         .collect()
 }
 
-/// The entries of a histogram item named by a number: the quantiles.
-fn quantile_entries(item: Option<&Map<String, Value>>) -> Vec<(f64, &str, &Value)> {
-    item.into_iter()
-        .flatten()
+/// The quantiles of a histogram item, keyed by their number.
+fn quantile_entries(found: &Map<String, Value>) -> Vec<(f64, &str, &Value)> {
+    found
+        .iter()
         .filter_map(|(k, v)| k.parse::<f64>().ok().map(|q| (q, k.as_str(), v)))
         .collect()
 }

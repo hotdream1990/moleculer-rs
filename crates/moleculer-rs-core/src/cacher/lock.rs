@@ -16,10 +16,11 @@ pub(crate) const DEFAULT_LOCK_TTL: Duration = Duration::from_secs(15);
 pub struct LockOptions {
     /// The lock is skipped when `false`.
     pub enabled: bool,
-    /// How long the lock is held at most. Default: 15 seconds.
+    /// How long the lock is held at most. Default: 15 seconds. In `INFO` it is milliseconds
+    /// (`lock.ttl: 15000`), as Moleculer reads it.
     pub ttl: Option<Duration>,
     /// A cached entry with less time left than this is refreshed in the background.
-    /// Needs a cacher that knows the remaining TTL.
+    /// Needs a cacher that knows the remaining TTL. In `INFO` it is seconds (`staleTime`).
     pub stale_time: Option<Duration>,
 }
 

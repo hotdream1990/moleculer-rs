@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
-use super::{MetricRegistry, MetricSnapshot, SeriesValue};
+use super::{MetricRegistry, MetricSnapshot, SeriesSnapshot, SeriesValue, label::number_json};
 use crate::pattern::matches;
 
 /// Which metrics to list, as the `$node.metrics` params. Empty lists keep everything.
@@ -64,57 +64,7 @@ impl MetricRegistry {
 
 /// A metric as Moleculer's `toObject()`.
 fn to_object(m: &MetricSnapshot, now: u64) -> Value {
-    let values = m
-        .series
-        .iter()
-        .zip(&m.rates)
-        .map(|((labels, value), rate)| {
-            let label = |name: &String| {
-                labels
-                    .iter()
-                    .find(|(n, _)| n == name)
-                    .map(|(_, v)| v.as_str())
-            };
-            let key: Vec<&str> = m
-                .label_names
-                .iter()
-                .map(|n| label(n).unwrap_or(""))
-                .collect();
-            let labels: Map<String, Value> = labels
-                .iter()
-                .map(|(n, v)| (n.clone(), v.as_str().into()))
-                .collect();
-            let mut item = json!({ "key": key.join("|"), "labels": labels, "timestamp": now });
-            match value {
-                SeriesValue::Value(v) => item["value"] = (*v).into(),
-                SeriesValue::Info(text) => item["value"] = text.as_str().into(),
-                SeriesValue::Histogram(h) => {
-                    item["count"] = h.count.into();
-                    item["sum"] = h.sum.into();
-                    if !h.buckets.is_empty() {
-                        let buckets = h
-                            .buckets
-                            .iter()
-                            .map(|(le, n)| (le.to_string(), Value::from(*n)));
-                        item["buckets"] = Value::Object(buckets.collect());
-                    }
-                    if let Some(q) = &h.quantiles {
-                        let stats = [("min", q.min), ("mean", q.mean), ("variance", q.variance)];
-                        let more = [("stdDev", q.std_dev), ("max", q.max)];
-                        for (name, value) in stats.into_iter().chain(more) {
-                            item[name] = value.into();
-                        }
-                        for (quantile, value) in &q.values {
-                            item[quantile.to_string()] = (*value).into();
-                        }
-                    }
-                }
-            }
-            if let Some(rate) = rate {
-                item["rate"] = (*rate).into();
-            }
-            item
-        });
+    let values = m.series.iter().map(|s| series_object(s, now));
     json!({
         "type": m.kind.as_str(),
         "name": m.name,
@@ -123,4 +73,50 @@ fn to_object(m: &MetricSnapshot, now: u64) -> Value {
         "unit": m.unit,
         "values": values.collect::<Vec<_>>(),
     })
+}
+
+fn series_object(series: &SeriesSnapshot, now: u64) -> Value {
+    let labels: Map<String, Value> = series
+        .labels
+        .iter()
+        .map(|(name, value)| (name.clone(), value.to_json()))
+        .collect();
+    let mut item = json!({ "key": series.key, "labels": labels, "timestamp": now });
+    match &series.value {
+        SeriesValue::Value(v) => item["value"] = number_json(*v),
+        SeriesValue::Info(text) => item["value"] = text.as_deref().into(),
+        SeriesValue::Histogram(h) => {
+            item["count"] = h.count.into();
+            item["sum"] = number_json(h.sum);
+            item["lastValue"] = h.last_value.map_or(Value::Null, number_json);
+            if !h.buckets.is_empty() {
+                let buckets = h
+                    .buckets
+                    .iter()
+                    .map(|(le, n)| (le.to_string(), Value::from(*n)));
+                item["buckets"] = Value::Object(buckets.collect());
+            }
+            if let Some(q) = &h.quantiles {
+                let stats = [
+                    ("min", q.min),
+                    ("mean", q.mean),
+                    ("variance", q.variance),
+                    ("stdDev", q.std_dev),
+                    ("max", q.max),
+                ];
+                for (name, value) in stats {
+                    item[name] = value.map_or(Value::Null, number_json);
+                }
+                // `undefined` in JS: `null` here, so every row has the same keys
+                let values = q.values.iter().map(|(quantile, v)| {
+                    (quantile.to_string(), v.map_or(Value::Null, number_json))
+                });
+                item["quantiles"] = Value::Object(values.collect());
+            }
+        }
+    }
+    if let Some(rate) = series.rate {
+        item["rate"] = number_json(rate);
+    }
+    item
 }

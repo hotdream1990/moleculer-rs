@@ -3,9 +3,14 @@
 use std::{
     collections::BTreeMap,
     sync::{Arc, RwLock},
+    time::Duration,
 };
 
-use super::series::{Series, SeriesValue};
+use super::{
+    MetricsOptions,
+    label::LabelValue,
+    series::{Series, SeriesValue},
+};
 
 /// Buckets of histograms that ask for the default ones, in milliseconds.
 pub const DEFAULT_BUCKETS: [f64; 12] = [
@@ -54,8 +59,15 @@ pub struct MetricOptions {
     pub label_names: Vec<String>,
     /// Histogram bucket bounds; none when empty.
     pub buckets: Vec<f64>,
-    /// Histogram quantiles over the last minute; none when empty.
+    /// Histogram quantiles over the max age window; none when empty.
     pub quantiles: Vec<f64>,
+    /// Takes the registry's default buckets (`buckets: true` in Moleculer) when `buckets` is empty.
+    pub default_buckets: bool,
+    /// Takes the registry's default quantiles (`quantiles: true` in Moleculer) when `quantiles`
+    /// is empty.
+    pub default_quantiles: bool,
+    /// How long quantile samples count (`maxAgeSeconds`); the registry's default when `None`.
+    pub max_age: Option<Duration>,
     /// Also report the change per minute (`rate: true` in Moleculer).
     pub rate: bool,
 }
@@ -71,6 +83,9 @@ impl MetricOptions {
             label_names: Vec::new(),
             buckets: Vec::new(),
             quantiles: Vec::new(),
+            default_buckets: false,
+            default_quantiles: false,
+            max_age: None,
             rate: false,
         }
     }
@@ -112,6 +127,44 @@ impl MetricOptions {
         self.quantiles.sort_by(f64::total_cmp);
         self
     }
+
+    /// Uses the buckets set in [`MetricsOptions`](super::MetricsOptions) (`buckets: true`).
+    pub fn default_buckets(mut self) -> Self {
+        self.default_buckets = true;
+        self
+    }
+
+    /// Uses the quantiles set in [`MetricsOptions`](super::MetricsOptions) (`quantiles: true`).
+    pub fn default_quantiles(mut self) -> Self {
+        self.default_quantiles = true;
+        self
+    }
+
+    /// Buckets `start`, `start + width`, ... (`linearBuckets`).
+    pub fn linear_buckets(self, start: f64, width: f64, count: usize) -> Self {
+        self.buckets(&linear_buckets(start, width, count))
+    }
+
+    /// Buckets `start`, `start * factor`, ... (`exponentialBuckets`).
+    pub fn exponential_buckets(self, start: f64, factor: f64, count: usize) -> Self {
+        self.buckets(&exponential_buckets(start, factor, count))
+    }
+
+    /// How long quantile samples count; Moleculer's `maxAgeSeconds`.
+    pub fn max_age(mut self, max_age: Duration) -> Self {
+        self.max_age = Some(max_age);
+        self
+    }
+}
+
+/// `count` bucket bounds `start + i * width`.
+pub fn linear_buckets(start: f64, width: f64, count: usize) -> Vec<f64> {
+    (0..count).map(|i| start + i as f64 * width).collect()
+}
+
+/// `count` bucket bounds `start * factor^i`.
+pub fn exponential_buckets(start: f64, factor: f64, count: usize) -> Vec<f64> {
+    (0..count).map(|i| start * factor.powi(i as i32)).collect()
 }
 
 /// A registered metric with one [`Series`] per label set.
@@ -123,6 +176,7 @@ pub struct Metric {
     label_names: Vec<String>,
     buckets: Arc<[f64]>,
     quantiles: Arc<[f64]>,
+    max_age: Duration,
     rate: bool,
     series: RwLock<BTreeMap<String, Arc<Series>>>,
 }
@@ -141,21 +195,41 @@ pub struct MetricSnapshot {
     /// Label names, in order.
     pub label_names: Vec<String>,
     /// Value per label set.
-    pub series: Vec<(Vec<(String, String)>, SeriesValue)>,
-    /// Change per minute of each entry of `series`; `None` when off or zero.
-    pub rates: Vec<Option<f64>>,
+    pub series: Vec<SeriesSnapshot>,
+}
+
+/// Point-in-time state of one label set of a [`Metric`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeriesSnapshot {
+    /// The label values as Moleculer joins them, e.g. `"s"|"s.a"|"local"|`.
+    pub key: String,
+    /// Label names and values.
+    pub labels: Vec<(String, LabelValue<'static>)>,
+    /// The value.
+    pub value: SeriesValue,
+    /// Change per minute; `None` when the metric has no rate.
+    pub rate: Option<f64>,
 }
 
 impl Metric {
-    pub(super) fn new(opts: MetricOptions) -> Self {
+    pub(super) fn new(opts: MetricOptions, defaults: &MetricsOptions) -> Self {
+        let buckets = match (opts.buckets.is_empty(), opts.default_buckets) {
+            (true, true) => defaults.default_buckets.clone(),
+            _ => opts.buckets,
+        };
+        let quantiles = match (opts.quantiles.is_empty(), opts.default_quantiles) {
+            (true, true) => defaults.default_quantiles.clone(),
+            _ => opts.quantiles,
+        };
         Self {
             name: opts.name,
             kind: opts.kind,
             description: opts.description,
             unit: opts.unit,
             label_names: opts.label_names,
-            buckets: opts.buckets.into(),
-            quantiles: opts.quantiles.into(),
+            buckets: buckets.into(),
+            quantiles: quantiles.into(),
+            max_age: opts.max_age.unwrap_or(defaults.default_max_age),
             rate: opts.rate,
             series: RwLock::default(),
         }
@@ -172,19 +246,33 @@ impl Metric {
     }
 
     /// Values of one label set, created on first use. Labels not declared on the metric are
-    /// ignored. Keep the handle to skip the lookup on hot paths.
+    /// ignored. Keep the handle to skip the lookup on hot paths. The values are strings; use
+    /// [`series_with`](Self::series_with) for numbers, booleans and `null`.
     pub fn series(&self, labels: &[(&str, &str)]) -> Arc<Series> {
-        let key = self.key(labels);
+        self.locate(|name| {
+            let (_, v) = labels.iter().find(|(n, _)| *n == name)?;
+            Some(LabelValue::from(*v))
+        })
+    }
+
+    /// Like [`series`](Self::series) with typed label values, as Moleculer takes them: a request
+    /// counter keeps its `caller` as `null` and its `level` as a number.
+    pub fn series_with(&self, labels: &[(&str, LabelValue<'_>)]) -> Arc<Series> {
+        self.locate(|name| {
+            let (_, v) = labels.iter().find(|(n, _)| *n == name)?;
+            Some(v.clone())
+        })
+    }
+
+    fn locate<'a>(&self, find: impl Fn(&str) -> Option<LabelValue<'a>>) -> Arc<Series> {
+        let key = self.key(&find);
         if let Some(series) = read(&self.series).get(&key) {
             return series.clone();
         }
         let labels = self
             .label_names
             .iter()
-            .filter_map(|name| {
-                let (_, v) = labels.iter().find(|(n, _)| n == name)?;
-                Some((name.clone(), (*v).to_owned()))
-            })
+            .filter_map(|name| Some((name.clone(), find(name)?.into_owned())))
             .collect();
         let created = Arc::new(match self.kind {
             MetricKind::Counter | MetricKind::Gauge => Series::value(labels, self.rate),
@@ -193,6 +281,7 @@ impl Metric {
                 labels,
                 self.buckets.clone(),
                 self.quantiles.clone(),
+                self.max_age,
                 self.rate,
             ),
         });
@@ -227,22 +316,42 @@ impl Metric {
 
     /// Current counter or gauge value of a label set, if it has been used.
     pub fn value(&self, labels: &[(&str, &str)]) -> Option<f64> {
-        let key = self.key(labels);
+        let key = self.key(&|name: &str| {
+            let (_, v) = labels.iter().find(|(n, _)| *n == name)?;
+            Some(LabelValue::from(*v))
+        });
         match read(&self.series).get(&key)?.snapshot() {
             SeriesValue::Value(v) => Some(v),
             _ => None,
         }
     }
 
-    /// Series key: label values in declaration order, missing ones empty.
-    fn key(&self, labels: &[(&str, &str)]) -> String {
+    /// Back to the start: the series of these labels, if it has been used.
+    pub fn reset(&self, labels: &[(&str, &str)]) {
+        let key = self.key(&|name: &str| {
+            let (_, v) = labels.iter().find(|(n, _)| *n == name)?;
+            Some(LabelValue::from(*v))
+        });
+        if let Some(series) = read(&self.series).get(&key) {
+            series.reset();
+        }
+    }
+
+    /// Back to the start: all series.
+    pub fn reset_all(&self) {
+        read(&self.series).values().for_each(|s| s.reset());
+    }
+
+    /// Series key as Moleculer hashes it: label values in declaration order, strings quoted,
+    /// missing ones and `null` empty, joined with `|`.
+    fn key<'a>(&self, find: &impl Fn(&str) -> Option<LabelValue<'a>>) -> String {
         let mut key = String::new();
         for (i, name) in self.label_names.iter().enumerate() {
             if i > 0 {
-                key.push('\u{1f}');
+                key.push('|');
             }
-            if let Some((_, v)) = labels.iter().find(|(n, _)| n == name) {
-                key.push_str(v);
+            if let Some(value) = find(name) {
+                value.hash_into(&mut key);
             }
         }
         key
@@ -258,10 +367,14 @@ impl Metric {
             unit: self.unit.clone(),
             label_names: self.label_names.clone(),
             series: series
-                .values()
-                .map(|s| (s.labels().to_vec(), s.snapshot()))
+                .iter()
+                .map(|(key, s)| SeriesSnapshot {
+                    key: key.clone(),
+                    labels: s.labels().to_vec(),
+                    value: s.snapshot(),
+                    rate: s.rate(),
+                })
                 .collect(),
-            rates: series.values().map(|s| s.rate()).collect(),
         }
     }
 }

@@ -9,7 +9,7 @@ use moleculer_rs_core::{
 use serde_json::{Value, json};
 
 use crate::{
-    common::{Ticker, js_text},
+    common::{Naming, Ticker, label_text, naming_setters},
     http::post_json,
 };
 
@@ -25,6 +25,7 @@ pub struct DatadogReporter {
     default_labels: Option<Vec<(String, String)>>,
     interval: Duration,
     filter: MetricFilter,
+    naming: Naming,
     ticker: Ticker,
 }
 
@@ -39,6 +40,7 @@ impl Default for DatadogReporter {
             default_labels: None,
             interval: Duration::from_secs(10),
             filter: MetricFilter::default(),
+            naming: Naming::default(),
             ticker: Ticker::default(),
         }
     }
@@ -97,6 +99,8 @@ impl DatadogReporter {
         self.filter = filter;
         self
     }
+
+    naming_setters!();
 }
 
 impl MetricsReporter for DatadogReporter {
@@ -120,6 +124,7 @@ impl MetricsReporter for DatadogReporter {
             host: self.host.clone(),
             labels,
             filter: self.filter.clone(),
+            naming: self.naming.clone(),
             registry,
         };
         self.ticker.start(self.interval, move || {
@@ -142,6 +147,7 @@ struct Flush {
     host: String,
     labels: Vec<(String, String)>,
     filter: MetricFilter,
+    naming: Naming,
     registry: MetricRegistry,
 }
 
@@ -168,15 +174,15 @@ impl Flush {
         let mut out = Vec::new();
         let list = self.registry.list(&self.filter);
         for metric in list.as_array().into_iter().flatten() {
-            let name = metric["name"].as_str().unwrap_or_default();
-            if name.starts_with("os.datetime") {
+            let raw = metric["name"].as_str().unwrap_or_default();
+            if raw.starts_with("os.datetime") {
                 continue;
             }
             for item in metric["values"].as_array().into_iter().flatten() {
                 let tags = self.tags(&item["labels"]);
                 let mut add = |suffix: String, kind: &str, value: &Value| {
                     out.push(json!({
-                        "metric": format!("{name}{suffix}"), "type": kind,
+                        "metric": self.naming.metric(&format!("{raw}{suffix}")), "type": kind,
                         "points": [[now, value]], "tags": tags, "host": self.host,
                     }));
                 };
@@ -195,13 +201,13 @@ impl Flush {
         let mut all = self.labels.clone();
         for (key, value) in item.as_object().into_iter().flatten() {
             match all.iter_mut().find(|(k, _)| k == key) {
-                Some(slot) => slot.1 = js_text(value),
-                None => all.push((key.clone(), js_text(value))),
+                Some(slot) => slot.1 = label_text(value),
+                None => all.push((key.clone(), label_text(value))),
             }
         }
         let escape = |v: &str| v.replace('\\', "\\\\").replace('"', "\\\"");
         all.iter()
-            .map(|(k, v)| format!("{k}:{}", escape(v)))
+            .map(|(k, v)| format!("{}:{}", self.naming.label(k), escape(v)))
             .collect()
     }
 }
@@ -214,15 +220,9 @@ fn histogram(item: &Value, add: &mut impl FnMut(String, &str, &Value)) {
         }
         add(".bucket_inf".into(), "rate", &item["count"]);
     }
-    let quantiles: Vec<&String> = item
-        .as_object()
-        .into_iter()
-        .flat_map(|o| o.keys())
-        .filter(|k| k.parse::<f64>().is_ok())
-        .collect();
-    if !quantiles.is_empty() || !item["min"].is_null() {
-        for key in quantiles {
-            add(format!(".q{key}"), "rate", &item[key.as_str()]);
+    if let Some(quantiles) = item["quantiles"].as_object() {
+        for (key, value) in quantiles {
+            add(format!(".q{key}"), "rate", value);
         }
         for key in ["sum", "count", "min", "mean", "variance", "stdDev", "max"] {
             add(format!(".{}", key.to_lowercase()), "rate", &item[key]);

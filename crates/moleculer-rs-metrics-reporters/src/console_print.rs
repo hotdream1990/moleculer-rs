@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
-use crate::common::{Naming, js_text};
+use crate::common::{Naming, js_text, label_text};
 
 pub(crate) type Logger = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -76,7 +76,14 @@ impl Printer {
         };
         let pairs: Vec<String> = map
             .iter()
-            .map(|(k, v)| format!("{}: {}", self.paint("90", k), self.paint("35", &js_text(v))))
+            .map(|(k, v)| {
+                let name = self.naming.label(k);
+                format!(
+                    "{}: {}",
+                    self.paint("90", &name),
+                    self.paint("35", &label_text(v))
+                )
+            })
             .collect();
         format!(
             "{}{}{}",
@@ -110,7 +117,7 @@ impl Printer {
                     .map(|(b, v)| format!("{b}: {}", dash(v, js_text))),
             );
         }
-        if item.get("min").is_some() {
+        if let Some(found) = item["quantiles"].as_object() {
             for (label, key) in [
                 ("Min", "min"),
                 ("Mean", "mean"),
@@ -120,7 +127,7 @@ impl Printer {
             ] {
                 parts.push(format!("{label}: {}", fixed(&item[key])));
             }
-            let mut quantiles: Vec<(f64, &Value)> = quantiles(item.as_object());
+            let mut quantiles: Vec<(f64, &Value)> = quantiles(found);
             quantiles.sort_by(|a, b| a.0.total_cmp(&b.0));
             parts.extend(
                 quantiles
@@ -135,10 +142,10 @@ impl Printer {
     }
 }
 
-/// The entries of a histogram item named by a number: the quantiles.
-fn quantiles(item: Option<&Map<String, Value>>) -> Vec<(f64, &Value)> {
-    item.into_iter()
-        .flatten()
+/// The quantiles of a histogram item, keyed by their number.
+fn quantiles(found: &Map<String, Value>) -> Vec<(f64, &Value)> {
+    found
+        .iter()
         .filter_map(|(k, v)| k.parse::<f64>().ok().map(|q| (q, v)))
         .collect()
 }

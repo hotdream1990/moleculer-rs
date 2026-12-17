@@ -6,6 +6,7 @@ use std::{
 };
 
 use super::{
+    MetricsOptions,
     broker::BrokerMetrics,
     common::Common,
     core::CoreMetrics,
@@ -19,6 +20,7 @@ pub struct MetricRegistry(Arc<Shared>);
 struct Shared {
     namespace: String,
     node_id: String,
+    options: MetricsOptions,
     store: RwLock<Store>,
     core: OnceLock<CoreMetrics>,
     broker: OnceLock<BrokerMetrics>,
@@ -33,9 +35,15 @@ struct Store {
 
 impl MetricRegistry {
     pub(crate) fn new(namespace: &str, node_id: &str) -> Self {
+        Self::with_options(namespace, node_id, MetricsOptions::default())
+    }
+
+    /// A registry with other settings than Moleculer's defaults.
+    pub fn with_options(namespace: &str, node_id: &str, options: MetricsOptions) -> Self {
         let registry = Self(Arc::new(Shared {
             namespace: namespace.to_owned(),
             node_id: node_id.to_owned(),
+            options,
             store: RwLock::default(),
             core: OnceLock::new(),
             broker: OnceLock::new(),
@@ -43,8 +51,15 @@ impl MetricRegistry {
         }));
         registry.core();
         registry.broker();
-        registry.common();
+        if registry.0.options.collect_process_metrics {
+            registry.common();
+        }
         registry
+    }
+
+    /// The settings of the registry.
+    pub fn options(&self) -> &MetricsOptions {
+        &self.0.options
     }
 
     /// Metrics updated on hot paths, registered on first use.
@@ -77,7 +92,7 @@ impl MetricRegistry {
         if let Some(&idx) = store.by_name.get(&opts.name) {
             return store.order[idx].clone();
         }
-        let metric = Arc::new(Metric::new(opts));
+        let metric = Arc::new(Metric::new(opts, &self.0.options));
         let idx = store.order.len();
         store.by_name.insert(metric.name().to_owned(), idx);
         store.order.push(metric.clone());
@@ -116,9 +131,26 @@ impl MetricRegistry {
         }
     }
 
-    /// Current state of all metrics, in registration order. Process and OS values are read first.
+    /// Back to the start: the series of a metric with these labels; unknown metrics are ignored.
+    pub fn reset(&self, name: &str, labels: &[(&str, &str)]) {
+        if let Some(metric) = self.get(name) {
+            metric.reset(labels);
+        }
+    }
+
+    /// Back to the start: all series of a metric; unknown metrics are ignored.
+    pub fn reset_all(&self, name: &str) {
+        if let Some(metric) = self.get(name) {
+            metric.reset_all();
+        }
+    }
+
+    /// Current state of all metrics, in registration order. Process and OS values are read
+    /// first, unless they were read less than `collect_interval` ago.
     pub fn snapshot(&self) -> Vec<MetricSnapshot> {
-        self.common().collect();
+        if let Some(common) = self.0.common.get() {
+            common.collect(self.0.options.collect_interval);
+        }
         let store = self.0.store.read().unwrap_or_else(|e| e.into_inner());
         store.order.iter().map(|m| m.snapshot()).collect()
     }

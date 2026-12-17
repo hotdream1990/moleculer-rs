@@ -5,7 +5,7 @@
 use std::{
     fs,
     sync::{Arc, Mutex},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use super::{Metric, MetricKind::*, MetricRegistry, constants::*, core::define};
@@ -13,6 +13,7 @@ use super::{Metric, MetricKind::*, MetricRegistry, constants::*, core::define};
 pub(super) struct Common {
     start: Instant,
     last_cpu: Mutex<Option<(f64, f64)>>,
+    last_collect: Mutex<Option<Instant>>,
     m: Vec<Arc<Metric>>,
 }
 
@@ -108,12 +109,21 @@ impl Common {
         Self {
             start: Instant::now(),
             last_cpu: Mutex::default(),
+            last_collect: Mutex::default(),
             m,
         }
     }
 
-    /// Refreshes the values; called before every snapshot.
-    pub fn collect(&self) {
+    /// Refreshes the values, unless that happened less than `interval` ago; called before every
+    /// snapshot.
+    pub fn collect(&self, interval: Duration) {
+        {
+            let mut last = self.last_collect.lock().unwrap_or_else(|e| e.into_inner());
+            if last.is_some_and(|at| at.elapsed() < interval) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
         let [
             rss,
             uptime,

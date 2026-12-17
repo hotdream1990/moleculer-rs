@@ -1,6 +1,6 @@
 // Ported from moleculerjs/moleculer src/metrics/types/{counter,gauge,histogram,info}.js
 
-use super::rate::Rate;
+use super::{label::LabelValue, rate::Rate};
 use std::{
     collections::VecDeque,
     sync::{
@@ -10,21 +10,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Quantile samples older than this are dropped.
-const WINDOW: Duration = Duration::from_secs(60);
 /// Upper bound of kept quantile samples.
 const MAX_SAMPLES: usize = 4096;
 
 /// Values of one label set of a metric.
 pub struct Series {
-    labels: Vec<(String, String)>,
+    labels: Labels,
     data: Data,
     rate: Option<Rate>,
 }
 
+type Labels = Vec<(String, LabelValue<'static>)>;
+
 enum Data {
     Value(AtomicU64),
-    Info(Mutex<String>),
+    Info(Mutex<Option<String>>),
     Histogram(Histogram),
 }
 
@@ -33,7 +33,11 @@ struct Histogram {
     buckets: Box<[AtomicU64]>,
     count: AtomicU64,
     sum: AtomicU64,
+    /// Bits of the last observed value; NaN while there is none.
+    last: AtomicU64,
     quantiles: Arc<[f64]>,
+    /// Quantile samples older than this are dropped.
+    max_age: Duration,
     window: Mutex<VecDeque<(Instant, f64)>>,
 }
 
@@ -42,8 +46,8 @@ struct Histogram {
 pub enum SeriesValue {
     /// Counter or gauge value.
     Value(f64),
-    /// Info metric value.
-    Info(String),
+    /// Info metric value; `None` after a reset.
+    Info(Option<String>),
     /// Histogram state.
     Histogram(HistogramSnapshot),
 }
@@ -57,7 +61,9 @@ pub struct HistogramSnapshot {
     pub count: u64,
     /// Sum of observations.
     pub sum: f64,
-    /// Statistics over the last minute; `Some` when the metric has quantiles.
+    /// The last observation; `None` after a reset.
+    pub last_value: Option<f64>,
+    /// Statistics over the max age window; `Some` when the metric has quantiles.
     pub quantiles: Option<Quantiles>,
 }
 
@@ -95,18 +101,19 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Series {
-    pub(super) fn value(labels: Vec<(String, String)>, rate: bool) -> Self {
+    pub(super) fn value(labels: Labels, rate: bool) -> Self {
         Self::new(labels, Data::Value(AtomicU64::new(0f64.to_bits())), rate)
     }
 
-    pub(super) fn info(labels: Vec<(String, String)>) -> Self {
+    pub(super) fn info(labels: Labels) -> Self {
         Self::new(labels, Data::Info(Mutex::default()), false)
     }
 
     pub(super) fn histogram(
-        labels: Vec<(String, String)>,
+        labels: Labels,
         bounds: Arc<[f64]>,
         quantiles: Arc<[f64]>,
+        max_age: Duration,
         rate: bool,
     ) -> Self {
         let buckets = bounds.iter().map(|_| AtomicU64::new(0)).collect();
@@ -115,31 +122,46 @@ impl Series {
             buckets,
             count: AtomicU64::new(0),
             sum: AtomicU64::new(0f64.to_bits()),
+            last: AtomicU64::new(f64::NAN.to_bits()),
             quantiles,
+            max_age,
             window: Mutex::default(),
         };
         Self::new(labels, Data::Histogram(histogram), rate)
     }
 
-    fn new(labels: Vec<(String, String)>, data: Data, rate: bool) -> Self {
+    fn new(labels: Labels, data: Data, rate: bool) -> Self {
         let rate = rate.then(Rate::new);
         Self { labels, data, rate }
     }
 
     /// Smoothed change per minute of a counter, gauge or histogram count, for metrics defined
-    /// with [`rate`](super::MetricOptions::rate). `None` while it is zero.
+    /// with [`rate`](super::MetricOptions::rate); zero while nothing changes. `None` when off.
     pub fn rate(&self) -> Option<f64> {
         let value = match &self.data {
             Data::Value(cell) => f64::from_bits(cell.load(Relaxed)),
             Data::Histogram(h) => h.count.load(Relaxed) as f64,
             Data::Info(_) => return None,
         };
-        self.rate.as_ref()?.get(value)
+        Some(self.rate.as_ref()?.get(value))
     }
 
     /// Label names and values of this series.
-    pub fn labels(&self) -> &[(String, String)] {
+    pub fn labels(&self) -> &[(String, LabelValue<'static>)] {
         &self.labels
+    }
+
+    /// Back to the start: zero for counters and gauges, no observations for histograms, no
+    /// value for info metrics.
+    pub fn reset(&self) {
+        match &self.data {
+            Data::Value(cell) => cell.store(0f64.to_bits(), Relaxed),
+            Data::Info(cell) => *lock(cell) = None,
+            Data::Histogram(h) => h.reset(),
+        }
+        if let Some(rate) = &self.rate {
+            rate.reset();
+        }
     }
 
     /// Adds to a counter or gauge value; use a negative delta to decrease a gauge.
@@ -159,7 +181,7 @@ impl Series {
     /// Sets the value of an info metric.
     pub fn set_info(&self, value: impl Into<String>) {
         if let Data::Info(cell) = &self.data {
-            *lock(cell) = value.into();
+            *lock(cell) = Some(value.into());
         }
     }
 
@@ -175,10 +197,11 @@ impl Series {
         }
         h.count.fetch_add(1, Relaxed);
         add(&h.sum, value);
+        h.last.store(value.to_bits(), Relaxed);
         if !h.quantiles.is_empty() {
             let now = Instant::now();
             let mut window = lock(&h.window);
-            expire(&mut window, now);
+            expire(&mut window, now, h.max_age);
             if window.len() == MAX_SAMPLES {
                 window.pop_front();
             }
@@ -196,16 +219,24 @@ impl Series {
     }
 }
 
-fn expire(window: &mut VecDeque<(Instant, f64)>, now: Instant) {
+fn expire(window: &mut VecDeque<(Instant, f64)>, now: Instant, max_age: Duration) {
     while window
         .front()
-        .is_some_and(|(at, _)| now.duration_since(*at) > WINDOW)
+        .is_some_and(|(at, _)| now.duration_since(*at) > max_age)
     {
         window.pop_front();
     }
 }
 
 impl Histogram {
+    fn reset(&self) {
+        self.buckets.iter().for_each(|b| b.store(0, Relaxed));
+        self.count.store(0, Relaxed);
+        self.sum.store(0f64.to_bits(), Relaxed);
+        self.last.store(f64::NAN.to_bits(), Relaxed);
+        lock(&self.window).clear();
+    }
+
     fn snapshot(&self) -> HistogramSnapshot {
         HistogramSnapshot {
             buckets: self
@@ -216,6 +247,7 @@ impl Histogram {
                 .collect(),
             count: self.count.load(Relaxed),
             sum: f64::from_bits(self.sum.load(Relaxed)),
+            last_value: Some(f64::from_bits(self.last.load(Relaxed))).filter(|v| !v.is_nan()),
             quantiles: (!self.quantiles.is_empty()).then(|| self.quantiles()),
         }
     }
@@ -223,7 +255,7 @@ impl Histogram {
     fn quantiles(&self) -> Quantiles {
         let mut samples = {
             let mut window = lock(&self.window);
-            expire(&mut window, Instant::now());
+            expire(&mut window, Instant::now(), self.max_age);
             window.iter().map(|(_, v)| *v).collect::<Vec<_>>()
         };
         samples.sort_by(f64::total_cmp);

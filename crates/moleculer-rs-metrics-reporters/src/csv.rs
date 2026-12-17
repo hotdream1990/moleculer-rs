@@ -15,7 +15,7 @@ use moleculer_rs_core::{
 use serde_json::Value;
 
 use crate::{
-    common::{Changes, Naming, Ticker, js_text},
+    common::{Changes, Naming, Ticker, js_text, naming_setters},
     csv_row::{labels_text, row},
 };
 
@@ -106,17 +106,7 @@ impl CsvReporter {
         self
     }
 
-    /// Text put before the metric names.
-    pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
-        self.naming.prefix = prefix.into();
-        self
-    }
-
-    /// Text put after the metric names.
-    pub fn suffix(mut self, suffix: impl Into<String>) -> Self {
-        self.naming.suffix = suffix.into();
-        self
-    }
+    naming_setters!();
 
     /// Picks the file from the formatted metric name, the metric and the series item.
     pub fn filename_formatter(
@@ -143,7 +133,7 @@ impl CsvReporter {
         match self.mode {
             CsvMode::Metric => self.folder.join(format!("{name}.csv")),
             CsvMode::Label => {
-                let labels = labels_text(&item["labels"]);
+                let labels = labels_text(&item["labels"], &self.naming);
                 let sep = if labels.is_empty() { "" } else { "--" };
                 self.folder
                     .join(name)
@@ -159,7 +149,7 @@ impl CsvReporter {
                 let key = format!(
                     "{}|{}",
                     js_text(&metric["name"]),
-                    labels_text(&item["labels"])
+                    labels_text(&item["labels"], &self.naming)
                 );
                 if !changes.changed(key, item) {
                     continue;

@@ -8,7 +8,7 @@ use moleculer_rs_core::{
 };
 
 use crate::{
-    common::{Changes, Naming, Ticker, js_text},
+    common::{Changes, Naming, Ticker, js_text, naming_setters},
     console_print::{Logger, Printer},
 };
 
@@ -28,7 +28,7 @@ impl Default for ConsoleReporter {
     fn default() -> Self {
         Self {
             interval: Duration::from_secs(5),
-            colors: false,
+            colors: true,
             only_changes: true,
             filter: MetricFilter::default(),
             naming: Naming::default(),
@@ -50,8 +50,8 @@ impl ConsoleReporter {
         self
     }
 
-    /// ANSI colors, off by default: `tracing-subscriber` escapes them in messages, so turn
-    /// them on only with a `logger` that prints straight to a terminal.
+    /// ANSI colors, on by default as in Moleculer. Turn them off when the lines go to a log
+    /// that does not show escape codes: `tracing-subscriber` escapes them in messages.
     pub fn colors(mut self, colors: bool) -> Self {
         self.colors = colors;
         self
@@ -69,17 +69,7 @@ impl ConsoleReporter {
         self
     }
 
-    /// Text put before the metric names.
-    pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
-        self.naming.prefix = prefix.into();
-        self
-    }
-
-    /// Text put after the metric names.
-    pub fn suffix(mut self, suffix: impl Into<String>) -> Self {
-        self.naming.suffix = suffix.into();
-        self
-    }
+    naming_setters!();
 
     /// Gets each line instead of `tracing::info!`.
     pub fn logger(mut self, logger: impl Fn(&str) + Send + Sync + 'static) -> Self {

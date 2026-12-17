@@ -3,7 +3,7 @@
 use std::{sync::Arc, time::Instant};
 
 use super::{
-    DEFAULT_QUANTILES, MetricKind, MetricOptions, MetricRegistry, Series,
+    MetricKind, MetricOptions, MetricRegistry, Series,
     constants::{
         CACHER_CLEAN_TIME, CACHER_CLEAN_TOTAL, CACHER_DEL_TIME, CACHER_DEL_TOTAL,
         CACHER_EXPIRED_TOTAL, CACHER_FOUND_TOTAL, CACHER_GET_TIME, CACHER_GET_TOTAL,
@@ -55,7 +55,7 @@ impl CacherMetrics {
         let time = |name| {
             let opts = MetricOptions::new(name, Histogram)
                 .unit("millisecond")
-                .quantiles(&DEFAULT_QUANTILES);
+                .default_quantiles();
             registry.register(opts)
         };
         let one = |metric: Arc<super::Metric>| metric.series(&[]);
