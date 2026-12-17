@@ -9,7 +9,7 @@ set -uo pipefail
 cd "$(dirname "$0")"
 
 [ -d node_modules ] || npm install --no-audit --no-fund
-features=(--example interop --features msgpack,tcp,redis-tls,mqtt-tls,amqp-tls,kafka-tls,compression,encryption)
+features=(--example interop --features msgpack,cbor,tcp,redis-tls,mqtt-tls,amqp-tls,kafka-tls,compression,encryption)
 cargo build -q "${features[@]}" || exit 1
 
 servers=()
@@ -43,7 +43,7 @@ run() { # serializer transporter url [namespace] [disable-balancer]
 
 TRANSMIT=1 run JSON NATS "$nats_url" # deflate + aes-256-cbc transmit middlewares
 [ -z "${ONLY_TRANSMIT:-}" ] || exit $failed
-for serializer in ${SERIALIZERS:-JSON MsgPack}; do
+for serializer in ${SERIALIZERS:-JSON MsgPack Notepack CBOR}; do
 	run "$serializer" NATS "$nats_url"
 done
 run JSON NATS "$nats_url" proj-a # a node in namespace proj-a-other on the same server must stay unseen

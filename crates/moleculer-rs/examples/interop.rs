@@ -140,7 +140,8 @@ async fn main() -> Result<()> {
         .nth(1)
         .unwrap_or_else(|| "nats://127.0.0.1:4222".into());
     let serializer = match std::env::var("SERIALIZER").as_deref() {
-        Ok("MsgPack") => Serializer::MsgPack,
+        Ok("MsgPack" | "Notepack") => Serializer::MsgPack,
+        Ok("CBOR") => Serializer::Cbor,
         _ => Serializer::Json,
     };
     let done = Arc::new(Notify::new());

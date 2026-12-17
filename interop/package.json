@@ -5,10 +5,12 @@
   "dependencies": {
     "@platformatic/kafka": "^2.22.0",
     "amqplib": "^0.10.9",
+    "cbor-x": "^1.6.9",
     "ioredis": "^5.11.1",
     "moleculer": "0.15.2",
     "mqtt": "^5.18.0",
     "msgpack5": "^6.1.0",
-    "nats": "^2.29.3"
+    "nats": "^2.29.3",
+    "notepack.io": "^3.0.1"
   }
 }

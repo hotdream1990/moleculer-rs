@@ -1,4 +1,4 @@
-// Ported from moleculerjs/moleculer src/serializers/json.js and msgpack.js
+// Ported from moleculerjs/moleculer src/serializers/json.js, msgpack.js and cbor.js
 
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -12,9 +12,12 @@ pub enum Serializer {
     /// JSON, the Moleculer default.
     #[default]
     Json,
-    /// MessagePack, `serializer: "MsgPack"` in Moleculer.
+    /// MessagePack, `serializer: "MsgPack"` (or `"Notepack"`) in Moleculer.
     #[cfg(feature = "msgpack")]
     MsgPack,
+    /// CBOR, `serializer: "CBOR"` in Moleculer.
+    #[cfg(feature = "cbor")]
+    Cbor,
 }
 
 impl Serializer {
@@ -30,6 +33,16 @@ impl Serializer {
             #[cfg(feature = "msgpack")]
             Self::MsgPack => rmp_serde::to_vec_named(value)
                 .map_err(|err| Error::new(err.to_string(), 500, "INVALID_PACKET_DATA")),
+            #[cfg(feature = "cbor")]
+            Self::Cbor => {
+                let invalid = |err: String| Error::new(err, 500, "INVALID_PACKET_DATA");
+                let value =
+                    ciborium::Value::serialized(value).map_err(|e| invalid(e.to_string()))?;
+                let mut out = Vec::with_capacity(PACKET_CAPACITY);
+                ciborium::into_writer(&crate::wire::cbor_for_js(value), &mut out)
+                    .map_err(|e| invalid(e.to_string()))?;
+                Ok(out)
+            }
         }
     }
 
@@ -47,6 +60,13 @@ impl Serializer {
             Self::Json => serde_json::from_slice(data).map_err(|err| err.to_string()),
             #[cfg(feature = "msgpack")]
             Self::MsgPack => rmp_serde::from_slice(data).map_err(|err| err.to_string()),
+            #[cfg(feature = "cbor")]
+            Self::Cbor => ciborium::from_reader(data)
+                .map_err(|err| err.to_string())
+                .and_then(|value| {
+                    let json = crate::wire::cbor_to_json(value);
+                    serde_json::from_value(json).map_err(|err| err.to_string())
+                }),
         };
         res.map_err(|msg| Error::new(msg, 500, "INVALID_PACKET_DATA"))
     }

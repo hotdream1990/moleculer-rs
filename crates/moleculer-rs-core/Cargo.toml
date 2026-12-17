@@ -17,6 +17,8 @@ default = ["simd-json"]
 # remote request, for about 450 KB of binary. Other targets always use serde_json.
 simd-json = ["dep:sonic-rs"]
 msgpack = ["dep:rmp-serde"]
+# CBOR, `serializer: "CBOR"` in Moleculer (cbor-x).
+cbor = ["dep:ciborium"]
 # Keep JSON object keys in arrival order, as JS does. Slower; needed only for cache keys
 # shared with Moleculer JS nodes when params keys are not sorted.
 preserve-order = ["serde_json/preserve_order"]
@@ -29,6 +31,7 @@ futures-util.workspace = true
 gethostname.workspace = true
 md5.workspace = true
 rmp-serde = { workspace = true, optional = true }
+ciborium = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

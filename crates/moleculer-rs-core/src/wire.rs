@@ -141,3 +141,68 @@ impl<'de> Visitor<'de> for AnyVisitor {
         Ok(Value::Object(out))
     }
 }
+
+/// A CBOR value as the JSON the packets are read from. cbor-x writes integers above 32 bits
+/// as floats, so integral floats become integers; bytes become `Buffer.toJSON()`, as with
+/// MessagePack.
+#[cfg(feature = "cbor")]
+pub(crate) fn cbor_to_json(value: ciborium::Value) -> Value {
+    use ciborium::Value as Cbor;
+    /// Integral floats up to here become integers, so they keep their exact value.
+    const SAFE: f64 = 9_007_199_254_740_991.0;
+    match value {
+        Cbor::Integer(i) => {
+            let n = i128::from(i);
+            i64::try_from(n)
+                .map(Value::from)
+                .or_else(|_| u64::try_from(n).map(Value::from))
+                .unwrap_or(Value::Null)
+        }
+        Cbor::Float(f) if f.fract() == 0.0 && f.abs() <= SAFE => Value::from(f as i64),
+        Cbor::Float(f) => Number::from_f64(f).map_or(Value::Null, Value::Number),
+        Cbor::Bytes(bytes) => json!({ "type": "Buffer", "data": bytes }),
+        Cbor::Text(text) => Value::String(text),
+        Cbor::Bool(b) => Value::Bool(b),
+        Cbor::Tag(_, inner) => cbor_to_json(*inner),
+        Cbor::Array(items) => Value::Array(items.into_iter().map(cbor_to_json).collect()),
+        Cbor::Map(entries) => Value::Object(
+            entries
+                .into_iter()
+                .filter_map(|(key, value)| {
+                    let key = match key {
+                        Cbor::Text(text) => text,
+                        Cbor::Integer(i) => i128::from(i).to_string(),
+                        _ => return None,
+                    };
+                    Some((key, cbor_to_json(value)))
+                })
+                .collect(),
+        ),
+        _ => Value::Null,
+    }
+}
+
+/// Writes integers beyond 32 bits as floats, as cbor-x does: it reads 64-bit integers as
+/// `BigInt`, which Moleculer cannot mix with numbers (PING times, for one).
+#[cfg(feature = "cbor")]
+pub(crate) fn cbor_for_js(value: ciborium::Value) -> ciborium::Value {
+    use ciborium::Value as Cbor;
+    match value {
+        Cbor::Integer(i) => {
+            let n = i128::from(i);
+            match i32::try_from(n).is_ok() || u32::try_from(n).is_ok() {
+                true => Cbor::Integer(i),
+                false => Cbor::Float(n as f64),
+            }
+        }
+        Cbor::Tag(tag, inner) => Cbor::Tag(tag, Box::new(cbor_for_js(*inner))),
+        Cbor::Array(items) => Cbor::Array(items.into_iter().map(cbor_for_js).collect()),
+        Cbor::Map(entries) => Cbor::Map(
+            entries
+                .into_iter()
+                .map(|(key, value)| (key, cbor_for_js(value)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
