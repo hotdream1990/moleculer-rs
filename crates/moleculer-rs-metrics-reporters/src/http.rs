@@ -1,4 +1,4 @@
-// Tiny HTTP/1.1 POST for the Datadog reporter: plain TCP, or rustls with `datadog-tls`.
+//! Tiny HTTP/1.1 JSON POST: plain TCP, or rustls with the `http-tls` feature.
 
 use std::time::Duration;
 
@@ -11,14 +11,32 @@ use tokio::{
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_RESPONSE: u64 = 64 * 1024;
 
-/// Posts a JSON body and returns the status code.
-pub(crate) async fn post_json(url: &str, api_key: &str, body: &str) -> Result<u16, String> {
-    timeout(TIMEOUT, send(url, api_key, body))
+/// Posts a JSON body with the Datadog API key header and returns the status code.
+pub async fn post_json(url: &str, api_key: &str, body: &str) -> Result<u16, String> {
+    post_json_with_headers(url, &[("DD-API-KEY", api_key)], body).await
+}
+
+/// Posts a JSON body with the given headers and returns the status code. `Content-Type` is
+/// `application/json` unless a header sets it. Times out after 30 s.
+pub async fn post_json_with_headers<K, V>(
+    url: &str,
+    headers: &[(K, V)],
+    body: &str,
+) -> Result<u16, String>
+where
+    K: AsRef<str>,
+    V: AsRef<str>,
+{
+    timeout(TIMEOUT, send(url, headers, body))
         .await
         .map_err(|_| "request timed out".to_string())?
 }
 
-async fn send(url: &str, api_key: &str, body: &str) -> Result<u16, String> {
+async fn send<K, V>(url: &str, headers: &[(K, V)], body: &str) -> Result<u16, String>
+where
+    K: AsRef<str>,
+    V: AsRef<str>,
+{
     let (tls, rest) = match url.split_once("://") {
         Some(("http", rest)) => (false, rest),
         Some(("https", rest)) => (true, rest),
@@ -30,9 +48,22 @@ async fn send(url: &str, api_key: &str, body: &str) -> Result<u16, String> {
         Some((h, p)) => (h, p.parse().map_err(|_| format!("bad port in {url}"))?),
         None => (authority, default_port),
     };
+    let mut lines = String::new();
+    let mut has_type = false;
+    for (name, value) in headers {
+        let (name, value) = (name.as_ref(), value.as_ref());
+        if name.contains(['\r', '\n', ':']) || value.contains(['\r', '\n']) {
+            return Err(format!("invalid header {name}"));
+        }
+        has_type |= name.eq_ignore_ascii_case("content-type");
+        lines.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if !has_type {
+        lines.push_str("Content-Type: application/json\r\n");
+    }
     let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {authority}\r\nDD-API-KEY: {api_key}\r\n\
-         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST {path} HTTP/1.1\r\nHost: {authority}\r\n{lines}Content-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
         body.len()
     );
     let tcp = TcpStream::connect((host, port))
@@ -67,7 +98,7 @@ where
         .ok_or_else(|| "no HTTP status in the response".to_string())
 }
 
-#[cfg(feature = "datadog-tls")]
+#[cfg(feature = "http-tls")]
 // The default provider is deprecated only for lacking post-quantum key exchange.
 #[allow(deprecated)]
 async fn connect_tls(
@@ -95,7 +126,7 @@ async fn connect_tls(
         .map_err(|e| e.to_string())
 }
 
-#[cfg(not(feature = "datadog-tls"))]
+#[cfg(not(feature = "http-tls"))]
 async fn connect_tls(_host: &str, _tcp: TcpStream) -> Result<TcpStream, String> {
-    Err("https needs the `datadog-tls` feature".into())
+    Err("https needs the `http-tls` feature".into())
 }

@@ -13,9 +13,13 @@ repository.workspace = true
 
 [features]
 # `DatadogReporter` (plain `http://` only).
-datadog = ["dep:gethostname", "tokio/io-util"]
+datadog = ["http", "dep:gethostname"]
 # `https://` for the Datadog reporter (rustls, native roots).
-datadog-tls = ["datadog", "dep:tokio-rustls", "dep:rustls-native-certs"]
+datadog-tls = ["datadog", "http-tls"]
+# The minimal HTTP/1.1 JSON POST client in `http` (plain `http://` only).
+http = ["tokio/io-util"]
+# `https://` for the `http` client (rustls, native roots).
+http-tls = ["http", "dep:tokio-rustls", "dep:rustls-native-certs"]
 
 [dependencies]
 gethostname = { workspace = true, optional = true }

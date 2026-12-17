@@ -7,8 +7,8 @@ mod csv;
 mod csv_row;
 #[cfg(feature = "datadog")]
 mod datadog;
-#[cfg(feature = "datadog")]
-mod datadog_http;
+#[cfg(feature = "http")]
+pub mod http;
 mod statsd;
 
 pub use console::ConsoleReporter;

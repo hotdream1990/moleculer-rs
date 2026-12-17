@@ -42,6 +42,10 @@ pub use moleculer_rs_transmit as transmit;
 #[cfg(feature = "otel")]
 pub use moleculer_rs_otel as otel;
 
+/// Zipkin, NewRelic and Datadog tracing exporters.
+#[cfg(feature = "tracing-exporters")]
+pub use moleculer_rs_tracing_exporters as tracing_exporters;
+
 /// Redis cacher.
 #[cfg(feature = "redis-cacher")]
 pub use moleculer_rs_cacher_redis as redis_cacher;

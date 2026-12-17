@@ -36,6 +36,8 @@ prometheus = ["dep:moleculer-rs-metrics-prometheus"]
 metrics-reporters = ["dep:moleculer-rs-metrics-reporters"]
 metrics-datadog = ["metrics-reporters", "moleculer-rs-metrics-reporters/datadog"]
 metrics-datadog-tls = ["metrics-datadog", "moleculer-rs-metrics-reporters/datadog-tls"]
+tracing-exporters = ["dep:moleculer-rs-tracing-exporters"]
+tracing-exporters-tls = ["tracing-exporters", "moleculer-rs-tracing-exporters/tls"]
 otel = ["dep:moleculer-rs-otel"]
 compression = ["dep:moleculer-rs-transmit", "moleculer-rs-transmit/compression"]
 encryption = ["dep:moleculer-rs-transmit", "moleculer-rs-transmit/encryption"]
@@ -52,6 +54,7 @@ moleculer-rs-cacher-redis = { workspace = true, optional = true }
 moleculer-rs-metrics-prometheus = { workspace = true, optional = true }
 moleculer-rs-metrics-reporters = { path = "../moleculer-rs-metrics-reporters", version = "0.1.0", optional = true }
 moleculer-rs-discoverer-etcd = { path = "../moleculer-rs-discoverer-etcd", version = "0.1.0", optional = true }
+moleculer-rs-tracing-exporters = { workspace = true, optional = true }
 moleculer-rs-otel = { workspace = true, optional = true }
 moleculer-rs-transmit = { workspace = true, optional = true, default-features = false }
 moleculer-rs-transporter-nats = { workspace = true, optional = true }

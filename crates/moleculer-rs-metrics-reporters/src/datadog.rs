@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::{
     common::{Ticker, js_text},
-    datadog_http::post_json,
+    http::post_json,
 };
 
 /// Sends the metrics to Datadog, as Moleculer's `Datadog` reporter: counters and gauges as
