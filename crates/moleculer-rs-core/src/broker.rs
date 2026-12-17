@@ -2,7 +2,7 @@
 
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -89,8 +89,13 @@ pub(crate) struct Inner {
     pub options: BrokerOptions,
     pub node_id: Arc<str>,
     pub registry: Registry,
-    pub services: Vec<Prepared>,
+    /// Local services; changed at run time by `add_service` and `remove_service`.
+    pub services: Mutex<Vec<Arc<Prepared>>>,
     pub middlewares: Vec<Arc<dyn Middleware>>,
+    /// How many of `middlewares` are the user's: they wrap innermost.
+    pub user_middlewares: usize,
+    pub uid_generator: Option<crate::builder::UidGenerator>,
+    pub error_regenerator: Option<crate::builder::ErrorRegenerator>,
     pub cacher: Option<Arc<dyn Cacher>>,
     pub metrics: Option<MetricRegistry>,
     pub reporters: Vec<Arc<dyn MetricsReporter>>,

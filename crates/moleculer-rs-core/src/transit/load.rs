@@ -12,7 +12,6 @@ use tokio::task::JoinHandle;
 use super::lock;
 use crate::{
     ServiceBroker, Strategy,
-    context::uid,
     packets::{PacketType, PingPacket},
 };
 
@@ -74,7 +73,7 @@ impl ServiceBroker {
             let ping = PingPacket {
                 ver: transit.ver.clone(),
                 sender: self.node_id_arc(),
-                id: uid(),
+                id: self.uid(),
                 time: now_ms(),
                 arrived: None,
             };

@@ -10,7 +10,6 @@ use tokio::sync::oneshot;
 use super::{load::now_ms, lock};
 use crate::{
     ServiceBroker,
-    context::uid,
     packets::{PacketType, PingPacket},
 };
 
@@ -19,7 +18,7 @@ impl ServiceBroker {
     /// `timeout`.
     pub async fn ping(&self, node_id: &str, timeout: Duration) -> Option<Value> {
         let transit = self.transit()?;
-        let id = uid();
+        let id = self.uid();
         let (tx, rx) = oneshot::channel();
         lock(&transit.pings).insert(id.clone(), tx);
         let ping = PingPacket {

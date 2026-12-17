@@ -29,7 +29,8 @@ impl ServiceBroker {
         if let Some(transit) = self.transit() {
             transit.connect(self).await?;
         }
-        try_join_all(self.0.services.iter().map(|svc| self.start_service(svc))).await?;
+        let services = self.local_services();
+        try_join_all(services.iter().map(|svc| self.start_service(svc))).await?;
         // Without the balancer, join the queues before any INFO lists the services.
         if let Some(transit) = self.transit().filter(|_| self.options().disable_balancer) {
             transit
@@ -42,12 +43,12 @@ impl ServiceBroker {
             transit.services_changed();
             self.send_info(None).await?;
         }
-        tracing::info!(services = self.0.services.len(), "broker started");
+        tracing::info!(services = services.len(), "broker started");
         Ok(())
     }
 
     /// Waits for the dependencies, runs the `started` hooks, then registers the service.
-    async fn start_service(&self, svc: &Prepared) -> Result<()> {
+    pub(crate) async fn start_service(&self, svc: &Prepared) -> Result<()> {
         if !svc.dependencies.is_empty() {
             let deps: Vec<&str> = svc.dependencies.iter().map(String::as_str).collect();
             tracing::info!(service = %svc.entry.name, ?deps, "waiting for dependencies");
@@ -84,7 +85,8 @@ impl ServiceBroker {
                 tracing::error!(?timeout, "graceful stop timed out, active requests remain");
             }
         }
-        let hooks = self.0.services.iter().flat_map(|s| &s.stopped);
+        let services = self.local_services();
+        let hooks = services.iter().flat_map(|s| &s.stopped);
         let results = join_all(hooks.map(|hook| hook(self.clone()))).await;
         if let Some(transit) = self.transit() {
             transit.disconnect(self).await?;
@@ -94,7 +96,7 @@ impl ServiceBroker {
             tracer.stop();
         }
         self.emit_internal("$broker.stopped", Value::Null).await;
-        for svc in &self.0.services {
+        for svc in &services {
             self.0
                 .registry
                 .unregister(&svc.entry.node_id, &svc.entry.name);

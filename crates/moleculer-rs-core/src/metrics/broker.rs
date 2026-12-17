@@ -73,7 +73,8 @@ impl BrokerMetrics {
     pub fn update(&self, broker: &ServiceBroker) {
         self.started
             .set(&[], f64::from(u8::from(broker.is_started())));
-        self.local_services.set(&[], broker.0.services.len() as f64);
+        self.local_services
+            .set(&[], broker.local_services().len() as f64);
         self.middlewares.set(&[], broker.middlewares().len() as f64);
         let (nodes, online) = broker.transit().map_or((1, 1), |t| t.node_counts());
         self.nodes.set(&[], nodes as f64);

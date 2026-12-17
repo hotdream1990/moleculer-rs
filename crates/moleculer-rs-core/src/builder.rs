@@ -6,8 +6,8 @@ use std::{
 };
 
 use crate::{
-    BrokerOptions, Bulkhead, Cacher, CircuitBreaker, Middleware, RetryPolicy, Serializer, Service,
-    ServiceBroker, Strategy, Tracer, Tracing, Transporter,
+    BrokerOptions, Bulkhead, Cacher, CircuitBreaker, Error, Middleware, RetryPolicy, Serializer,
+    Service, ServiceBroker, Strategy, Tracer, Tracing, Transporter,
     broker::Inner,
     cacher::CacherMiddleware,
     metrics::{MetricRegistry, MetricsMiddleware, MetricsReporter},
@@ -31,7 +31,14 @@ pub struct BrokerBuilder {
     serializer: Serializer,
     metrics: bool,
     reporters: Vec<Arc<dyn MetricsReporter>>,
+    uid_generator: Option<UidGenerator>,
+    error_regenerator: Option<ErrorRegenerator>,
 }
+
+/// Makes context, event and ping IDs; see [`BrokerBuilder::uid_generator`].
+pub type UidGenerator = Arc<dyn Fn() -> String + Send + Sync>;
+/// Rebuilds an error received from another node; see [`BrokerBuilder::error_regenerator`].
+pub type ErrorRegenerator = Arc<dyn Fn(Error) -> Error + Send + Sync>;
 
 impl BrokerBuilder {
     /// Sets the node ID.
@@ -164,6 +171,23 @@ impl BrokerBuilder {
         self
     }
 
+    /// Makes the context, event and ping IDs instead of random UUIDs, as Moleculer's
+    /// `uidGenerator`. Request IDs follow, since a root call's request ID is its context ID.
+    pub fn uid_generator(mut self, generate: impl Fn() -> String + Send + Sync + 'static) -> Self {
+        self.uid_generator = Some(Arc::new(generate));
+        self
+    }
+
+    /// Rebuilds every error received from another node, as Moleculer's `errorRegenerator`,
+    /// e.g. to map custom error names to codes.
+    pub fn error_regenerator(
+        mut self,
+        rebuild: impl Fn(Error) -> Error + Send + Sync + 'static,
+    ) -> Self {
+        self.error_regenerator = Some(Arc::new(rebuild));
+        self
+    }
+
     /// Adds a service, or a type made into one by `#[service]`.
     pub fn service(mut self, service: impl Into<Service>) -> Self {
         self.services.push(service.into());
@@ -206,7 +230,7 @@ impl BrokerBuilder {
         let node_id: Arc<str> = self.options.node_id.as_str().into();
         let services = std::iter::once(crate::internal::node_service())
             .chain(self.services)
-            .map(|svc| prepare(svc, &node_id, &middlewares, user))
+            .map(|svc| Arc::new(prepare(svc, &node_id, &middlewares, user)))
             .collect();
         let registry = Registry::new(self.options.strategy.clone(), self.options.prefer_local);
         let balances = self.transporter.as_ref().is_some_and(|tx| tx.balances());
@@ -223,8 +247,11 @@ impl BrokerBuilder {
             },
             node_id,
             registry,
-            services,
+            services: std::sync::Mutex::new(services),
             middlewares,
+            user_middlewares: user,
+            uid_generator: self.uid_generator,
+            error_regenerator: self.error_regenerator,
             cacher: self.cacher,
             metrics,
             reporters: self.reporters,

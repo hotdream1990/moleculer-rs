@@ -6,7 +6,7 @@ use futures_util::future::{join_all, try_join_all};
 use serde_json::Value;
 
 use crate::{
-    CallOptions, Context, EventInfo, EventOptions, EventType, Result, ServiceBroker, context::uid,
+    CallOptions, Context, EventInfo, EventOptions, EventType, Result, ServiceBroker,
     registry::EventEndpoint,
 };
 
@@ -180,7 +180,7 @@ pub(crate) async fn deliver_local(base: Context, endpoints: &[Arc<EventEndpoint>
     {
         let mut ctx = base;
         if fresh_id {
-            ctx.id = uid();
+            ctx.id = ctx.broker.uid();
         }
         ctx.service = Some(ep.def.service.clone());
         let event = ctx.event.as_ref().map(|e| e.name.clone());
@@ -192,7 +192,7 @@ pub(crate) async fn deliver_local(base: Context, endpoints: &[Arc<EventEndpoint>
     let deliveries = endpoints.iter().filter_map(|ep| {
         let handler = ep.handler.as_ref()?;
         let mut ctx = base.clone();
-        ctx.id = uid();
+        ctx.id = ctx.broker.uid();
         ctx.service = Some(ep.def.service.clone());
         Some(handler(ctx))
     });

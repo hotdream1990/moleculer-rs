@@ -8,6 +8,7 @@ mod builder;
 mod cacher;
 mod call;
 mod context;
+mod debugging;
 mod dispatch;
 mod error;
 mod fake;
@@ -26,6 +27,7 @@ mod prepare;
 mod registry;
 mod serializer;
 mod service;
+mod services;
 mod strategy;
 mod stream;
 mod tracer;
@@ -37,11 +39,12 @@ mod wire;
 
 pub use action::{Action, ActionHandler, BoxFuture, Event, EventHandler, FallbackHandler};
 pub use broker::{BrokerOptions, ServiceBroker};
-pub use builder::BrokerBuilder;
+pub use builder::{BrokerBuilder, ErrorRegenerator, UidGenerator};
 pub use cacher::{
     CacheOptions, Cacher, Keygen, LockOptions, MemoryCacher, MemoryLruCacher, Unlock,
 };
 pub use context::{CallOptions, Context, EventInfo, EventOptions, EventType};
+pub use debugging::{ActionLogger, TransitLogger};
 pub use error::{Error, ErrorDetails, Result};
 pub use fake::Fake;
 pub use fault::{Bulkhead, CircuitBreaker, RetryPolicy};

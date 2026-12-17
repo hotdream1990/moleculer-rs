@@ -104,7 +104,7 @@ impl Context {
         timeout: Option<Duration>,
         parent: Option<&Context>,
     ) -> Self {
-        let id = uid();
+        let id = broker.uid();
         let mut ctx = Self {
             id: id.clone(),
             broker: broker.clone(),
@@ -231,4 +231,14 @@ pub(crate) fn uid() -> Arc<str> {
     let id = uuid::Builder::from_random_bytes(bytes).into_uuid();
     let mut buf = uuid::Uuid::encode_buffer();
     Arc::from(&*id.hyphenated().encode_lower(&mut buf))
+}
+
+impl ServiceBroker {
+    /// A new context, event or ping ID: from the `uid_generator`, or a random UUID.
+    pub(crate) fn uid(&self) -> Arc<str> {
+        match &self.0.uid_generator {
+            Some(generate) => generate().into(),
+            None => uid(),
+        }
+    }
 }

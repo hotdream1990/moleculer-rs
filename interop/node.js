@@ -94,6 +94,8 @@ broker.createService({
 			);
 		},
 		"rust.ping"(ctx) {
+			// A root emit's request ID is its context ID, made by the Rust uid_generator.
+			check("event ID from rust uid_generator", String(ctx.requestID).startsWith("rs-"), ctx.requestID);
 			check("event rust.ping received", ctx.params.from === "rust" && ctx.nodeID === "rust-node", ctx.params);
 		},
 		"rust.broadcast"(ctx) {
@@ -182,6 +184,12 @@ broker.createService({
 	// Sent every 300 ms once the Rust node knows this service (over TCP, after a gossip round).
 	for (let i = 0; i < 30 && !metricsSeen; i++) await delay(100);
 	check("$metrics.snapshot from rust arrived", metricsSeen);
+
+	await broker.waitForServices(["rust-late"], 5000);
+	check("service added at run time", (await broker.call("rust-late.hi")) === "late");
+	await broker.call("rust-greeter.drop_late");
+	for (let i = 0; i < 30 && broker.registry.hasService("rust-late"); i++) await delay(100);
+	check("service removed at run time", !broker.registry.hasService("rust-late"));
 
 	const internal = broker.registry.getActionEndpoints("rust-greeter.internal");
 	check("protected Rust action not registered", !internal || internal.count() === 0, internal && internal.count());

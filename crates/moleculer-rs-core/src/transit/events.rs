@@ -7,7 +7,6 @@ use serde_json::Map;
 use super::Transit;
 use crate::{
     Context, EventInfo, EventType, Meta, Result, ServiceBroker,
-    context::uid,
     dispatch::deliver_local,
     packets::{EventPacket, PacketType},
     registry::EventEndpoint,
@@ -101,7 +100,7 @@ impl ServiceBroker {
         EventPacket {
             ver: transit.ver.clone(),
             sender: self.node_id_arc(),
-            id: uid(),
+            id: self.uid(),
             event: base
                 .event
                 .as_ref()

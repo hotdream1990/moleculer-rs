@@ -6,13 +6,13 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
 use moleculer_rs::{
-    Chunk, Serializer, Stream,
+    ActionLogger, Chunk, Serializer, Stream, TransitLogger,
     amqp::Amqp,
     kafka::Kafka,
     metrics::EventReporter,
@@ -57,6 +57,13 @@ impl Greeter {
     #[action]
     async fn add(&self, _ctx: Context, p: AddParams) -> Result<i64> {
         Ok(p.a + p.b)
+    }
+
+    /// Removes `rust-late`, the service added at run time.
+    #[action]
+    async fn drop_late(&self, ctx: Context) -> Result<bool> {
+        ctx.broker.remove_service("rust-late").await?;
+        Ok(true)
     }
 
     /// Only this node may call it: the JS node must not register it.
@@ -153,6 +160,19 @@ async fn main() -> Result<()> {
         .serializer(serializer)
         .request_timeout(Duration::from_secs(5))
         .metrics_reporter(EventReporter::new().interval(Duration::from_millis(300)))
+        .middleware(ActionLogger::new().whitelist(vec!["rust-greeter.*".into()]))
+        // Context, event and ping IDs `rs-1`, `rs-2`...: the JS node checks an event ID.
+        .uid_generator({
+            let next = Arc::new(AtomicU64::new(0));
+            move || format!("rs-{}", next.fetch_add(1, Ordering::Relaxed) + 1)
+        })
+        // Marks errors from other nodes, so "error from js" sees it ran.
+        .error_regenerator(|mut err| {
+            if let Some(Value::Object(data)) = &mut err.data {
+                data.insert("regenerated".into(), true.into());
+            }
+            err
+        })
         .service(
             Service::from(Greeter { done: done.clone() })
                 .settings(json!({ "greeting": "hi", "secret": "x", "$secureSettings": ["secret"] }))
@@ -199,6 +219,10 @@ async fn main() -> Result<()> {
                 .expect("valid key and iv"),
             )
         }
+        // The namespace pass also logs every packet through TransitLogger.
+        _ if std::env::var("NAMESPACE").is_ok_and(|ns| !ns.is_empty()) => {
+            builder.transporter(TransitLogger::new(Nats::new(url)))
+        }
         _ => builder.transporter(Nats::new(url)),
     }
     .build();
@@ -206,6 +230,10 @@ async fn main() -> Result<()> {
     broker
         .wait_for_services(&["js-math"], Duration::from_secs(10))
         .await?;
+    // A service added at run time; the JS node removes it through `drop_late`.
+    let late =
+        Service::new("rust-late").action(Action::new("hi", |_ctx: Context| async { Ok("late") }));
+    broker.add_service(late).await?;
     // Without the balancer, Moleculer joins its REQB queues only when it broadcasts INFO,
     // which can come just after an INFO answer to our DISCOVER listed the services.
     if broker.options().disable_balancer {
@@ -247,7 +275,7 @@ async fn main() -> Result<()> {
                 && err.code == 418
                 && err.kind == "JS_NO"
                 && err.node_id.as_deref() == Some("js-node")
-                && err.data == Some(json!({ "why": "test" }));
+                && err.data == Some(json!({ "why": "test", "regenerated": true }));
             check("error from js", ok, &err);
         }
     }

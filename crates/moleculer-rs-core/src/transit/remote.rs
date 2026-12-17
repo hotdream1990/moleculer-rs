@@ -63,6 +63,7 @@ impl ServiceBroker {
         let action = ctx.action.clone().unwrap_or_else(|| "".into());
         let node_id = ctx.node_id.clone();
         let meta = ctx.meta.clone();
+        let regenerate = self.0.error_regenerator.clone();
         let mut headers = Map::new();
         let (stream, seq) = match &ctx.stream {
             Some(s) => streams::open(&mut headers, s),
@@ -135,7 +136,10 @@ impl ServiceBroker {
                 .error
                 .unwrap_or_else(|| Error::server("Missing error in response"));
             err.node_id.get_or_insert_with(|| res.sender.to_string());
-            Err(err)
+            match &regenerate {
+                Some(rebuild) => Err(rebuild(err)),
+                None => Err(err),
+            }
         })
     }
 
