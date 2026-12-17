@@ -115,8 +115,9 @@ async fn remote_calls_events_and_streams() {
     assert_eq!(events[0][0], json!("connected"));
     assert_eq!(events[0][1]["node"]["id"], json!("server"));
     assert_eq!(events[1][1]["unexpected"], json!(false));
+    // As in Moleculer: the action stays known, with no endpoint left.
     let gone = client.call("echo.who", json!({})).await.unwrap_err();
-    assert_eq!(gone.name, "ServiceNotFoundError");
+    assert_eq!(gone.name, "ServiceNotAvailableError");
 }
 
 #[tokio::test]

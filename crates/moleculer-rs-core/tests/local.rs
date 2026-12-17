@@ -150,7 +150,8 @@ async fn params_are_validated() {
     let ok = broker
         .call("users.create", json!({ "name": "Ann", "age": "7" }))
         .await;
-    assert_eq!(ok.unwrap(), json!({ "name": "Ann", "age": 7.0 }));
+    // `7`, as JS sends it: a whole number from a converted string stays an integer.
+    assert_eq!(ok.unwrap(), json!({ "name": "Ann", "age": 7 }));
     let err = broker
         .call("users.create", json!({ "age": "x" }))
         .await
