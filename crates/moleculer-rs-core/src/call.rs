@@ -8,8 +8,8 @@ use futures_util::{FutureExt, future::Either};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    CallOptions, Context, Error, Meta, Result, ServiceBroker, Stream, fault::Change,
-    registry::ActionEndpoint, strategy::Hint,
+    CallOptions, CallRequest, CircuitBreaker, Context, Error, Meta, Result, ServiceBroker, Stream,
+    fault::Change, registry::ActionEndpoint, strategy::Hint,
 };
 
 impl ServiceBroker {
@@ -24,7 +24,26 @@ impl ServiceBroker {
         stream.ok_or_else(|| Error::server(format!("'{action}' did not answer with a stream")))
     }
 
+    /// A call through the middlewares' `call` hooks, if any.
     pub(crate) fn call_inner<'a>(
+        &'a self,
+        action: &'a str,
+        params: Value,
+        opts: CallOptions,
+        parent: Option<&'a Context>,
+    ) -> impl Future<Output = Result<Value>> + Send + 'a {
+        match &self.0.outgoing.call {
+            Some(call) => Either::Left(call(CallRequest {
+                action: action.to_owned(),
+                params,
+                opts,
+                parent: parent.cloned(),
+            })),
+            None => Either::Right(self.call_direct(action, params, opts, parent)),
+        }
+    }
+
+    pub(crate) fn call_direct<'a>(
         &'a self,
         action: &'a str,
         params: Value,
@@ -50,18 +69,30 @@ impl ServiceBroker {
         } else {
             params
         };
-        if self.0.options.retry_policy.is_some() || opts.fallback.is_some() {
+        if self.0.options.retry_policy.is_some_and(|p| p.enabled) || opts.fallback.is_some() {
             return Either::Left(boxed(self.call_resilient(action, params, opts, parent)));
         }
         let mut ctx = Context::create(self, params, opts.meta, opts.timeout, parent);
         ctx.stream = opts.stream;
+        ctx.headers = opts.headers.unwrap_or_default();
         let ep = match self.endpoint(action, opts.node_id.as_deref(), &ctx) {
             Ok(ep) => ep,
             Err(err) => return Either::Left(boxed(async { Err(err) })),
         };
         self.bind(&mut ctx, &ep, opts.node_id.is_none());
+        // The action has a retry policy of its own: go the resilient way from the start.
+        if ep.def.retry_policy.is_some_and(|p| p.enabled) {
+            let params = std::mem::take(&mut ctx.params);
+            let opts = CallOptions {
+                meta: Some(ctx.meta.to_map()),
+                headers: Some(std::mem::take(&mut ctx.headers)),
+                stream: ctx.stream.take(),
+                ..opts
+            };
+            return Either::Left(boxed(self.call_resilient(action, params, opts, parent)));
+        }
         let Some(fallback) = ep.fallback.clone() else {
-            if self.0.options.circuit_breaker.is_some() {
+            if self.breaker(&ep).is_some() {
                 return Either::Left(boxed(self.invoke(ep, ctx, parent)));
             }
             return Either::Right(start(&ep, ctx, parent));
@@ -82,28 +113,27 @@ impl ServiceBroker {
     async fn call_resilient(
         &self,
         action: &str,
-        mut params: Value,
-        mut opts: CallOptions,
+        params: Value,
+        opts: CallOptions,
         parent: Option<&Context>,
     ) -> Result<(Value, Option<Stream>)> {
-        let policy = self.0.options.retry_policy;
-        let retries = policy.map_or(0, |p| opts.retries.unwrap_or(p.retries));
+        let mut policy = self.0.options.retry_policy.filter(|p| p.enabled);
         let mut attempt = 0;
         // Last endpoint that failed, with a copy of the context for its fallback.
         let mut failed = None;
         let err = loop {
-            let last = attempt >= retries;
-            let (p, meta) = if last {
-                (std::mem::take(&mut params), opts.meta.take())
-            } else {
-                (params.clone(), opts.meta.clone())
-            };
-            let mut ctx = Context::create(self, p, meta, opts.timeout, parent);
+            let meta = opts.meta.clone();
+            let mut ctx = Context::create(self, params.clone(), meta, opts.timeout, parent);
             ctx.stream = opts.stream.clone();
+            ctx.headers = opts.headers.clone().unwrap_or_default();
             let ep = match self.endpoint(action, opts.node_id.as_deref(), &ctx) {
                 Ok(ep) => ep,
                 Err(err) => break err,
             };
+            // The action's own policy replaces the broker's, as in Moleculer.
+            if let Some(own) = ep.def.retry_policy {
+                policy = own.enabled.then_some(own);
+            }
             self.bind(&mut ctx, &ep, opts.node_id.is_none());
             let copy = ep.fallback.as_ref().map(|_| ctx.clone());
             let err = match self.invoke(ep.clone(), ctx, parent).await {
@@ -111,8 +141,9 @@ impl ServiceBroker {
                 Err(err) => err,
             };
             failed = Some((ep, copy));
+            let retries = policy.map_or(0, |p| opts.retries.unwrap_or(p.retries));
             match policy {
-                Some(policy) if !last && (policy.check)(&err) => {
+                Some(policy) if attempt < retries && (policy.check)(&err) => {
                     attempt += 1;
                     let delay = policy.backoff(attempt);
                     tracing::warn!(action, attempt, ?delay, "retrying call");
@@ -144,11 +175,18 @@ impl ServiceBroker {
         node_id: Option<&str>,
         ctx: &Context,
     ) -> Result<Arc<ActionEndpoint>> {
-        let cb = self.0.options.circuit_breaker.as_ref();
-        let usable = |ep: &ActionEndpoint| cb.is_none_or(|cb| ep.circuit.available(cb));
+        let usable =
+            |ep: &ActionEndpoint| self.breaker(ep).is_none_or(|cb| ep.circuit.available(cb));
         self.registry()
             .action(action, node_id, &self.hint(ctx), usable)
             .inspect_err(|err| tracing::warn!("{}", err.message))
+    }
+
+    /// The circuit breaker of an endpoint: its action's own, else the broker's.
+    fn breaker<'e>(&'e self, ep: &'e ActionEndpoint) -> Option<&'e CircuitBreaker> {
+        let own = ep.def.circuit_breaker.as_ref();
+        own.or(self.0.options.circuit_breaker.as_ref())
+            .filter(|cb| cb.enabled)
     }
 
     /// Points a context at the endpoint that will serve it. Without the balancer, a remote
@@ -178,20 +216,20 @@ impl ServiceBroker {
         parent: Option<&Context>,
     ) -> Result<(Value, Option<Stream>)> {
         let meta = ctx.meta.clone();
-        let res = match &self.0.options.circuit_breaker {
+        let res = match self.breaker(&ep).copied() {
             None => (ep.handler)(ctx).await,
             Some(cb) => {
                 self.circuit_changed(&ep, ep.circuit.enter());
                 let node = ctx.node_id.clone();
                 let res = (ep.handler)(ctx).await;
                 let change = match &res {
-                    Ok(_) => ep.circuit.record(cb, false),
+                    Ok(_) => ep.circuit.record(&cb, false),
                     // Errors relayed from a third node do not count against this endpoint.
                     Err(err)
                         if (cb.check)(err)
                             && err.node_id.as_deref().is_none_or(|n| *n == *node) =>
                     {
-                        ep.circuit.record(cb, true)
+                        ep.circuit.record(&cb, true)
                     }
                     Err(_) => None,
                 };

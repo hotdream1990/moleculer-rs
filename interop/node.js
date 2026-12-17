@@ -50,6 +50,7 @@ if (decoy) decoy.createService({ name: "js-math", actions: { add: () => "wrong n
 
 let failures = 0;
 let metricsSeen = false;
+let flakyCalls = 0;
 function check(name, ok, detail) {
 	console.log(`${ok ? "PASS" : "FAIL"} [js] ${name}${ok ? "" : ": " + JSON.stringify(detail)}`);
 	if (!ok) failures++;
@@ -69,6 +70,15 @@ broker.createService({
 	name: "js-math",
 	actions: {
 		add: ctx => ctx.params.a + ctx.params.b,
+		headers: ctx => ({ headers: ctx.headers, viaHook: ctx.meta.viaHook }),
+		// Fails once; its own retry policy makes callers try again.
+		flaky: {
+			retryPolicy: { enabled: true, retries: 3, delay: 10 },
+			handler() {
+				if (flakyCalls++ === 0) throw new Errors.MoleculerRetryableError("flaky");
+				return flakyCalls;
+			}
+		},
 		meta(ctx) {
 			ctx.meta.fromJs = true;
 			return ctx.meta.user;
@@ -101,6 +111,9 @@ broker.createService({
 			check("event ID from rust uid_generator", String(ctx.requestID).startsWith("rs-"), ctx.requestID);
 			check("event rust.ping received", ctx.params.from === "rust" && ctx.nodeID === "rust-node", ctx.params);
 		},
+		"rust.headers"(ctx) {
+			check("event headers from rust", ctx.headers.h === "rs", ctx.headers);
+		},
 		"rust.broadcast"(ctx) {
 			check("broadcast rust.broadcast received", ctx.eventType === "broadcast", ctx.eventType);
 		}
@@ -115,6 +128,11 @@ broker.createService({
 	const hello = await broker.call("rust-greeter.hello");
 	check("call rust-greeter.hello", hello === "Hello from Rust, called by js-node", hello);
 	check("call rust-greeter.add", (await broker.call("rust-greeter.add", { a: 2, b: 3 })) === 5);
+
+	const echoed = await broker.call("rust-greeter.headers", {}, { headers: { h: "js" } });
+	check("headers to rust, locals from a hook", echoed.headers.h === "js" && echoed.local === true, echoed);
+	await broker.waitForServices(["rust-flaky"], 5000);
+	check("retry by the Rust action's policy", (await broker.call("rust-flaky.once")) === 2);
 
 	const p = broker.call("rust-greeter.status", {}, { meta: { user: "js" } });
 	const status = await p;
@@ -202,6 +220,9 @@ broker.createService({
 	check("rust node info", rustNode && rustNode.client.type === "rust", rustNode && rustNode.client);
 
 	await broker.emit("js.hello", { from: "js" });
+	await broker.emit("js.headers", {}, { headers: { h: "js" } });
+	await broker.emit("js.checked", { n: "not a number" });
+	await broker.emit("js.checked", { n: 1 });
 	await delay(1000);
 	await broker.emit("js.done", {});
 	await delay(500);

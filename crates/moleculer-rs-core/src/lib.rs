@@ -21,6 +21,7 @@ mod lifecycle;
 mod meta;
 pub mod metrics;
 mod middleware;
+mod outgoing;
 mod packets;
 mod pattern;
 mod prepare;
@@ -50,7 +51,10 @@ pub use fake::Fake;
 pub use fault::{Bulkhead, CircuitBreaker, RetryPolicy};
 pub use hooks::{AfterHook, BeforeHook, ErrorHook};
 pub use meta::Meta;
-pub use middleware::{ActionDef, EventDef, Middleware, Visibility};
+pub use middleware::{
+    ActionDef, CallHandler, CallRequest, EmitHandler, EventDef, EventRequest, Middleware,
+    Visibility,
+};
 pub use packets::PacketType;
 pub use serde_json::{self, Map, Value, json};
 pub use serializer::Serializer;

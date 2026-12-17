@@ -5,7 +5,42 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{ActionHandler, CacheOptions, Context, Error, EventHandler};
+use serde_json::Value;
+
+use crate::{
+    ActionHandler, BoxFuture, Bulkhead, CacheOptions, CallOptions, CircuitBreaker, Context, Error,
+    EventHandler, EventOptions, Result, RetryPolicy, ServiceBroker,
+};
+
+/// An outgoing call, as [`Middleware::call`] sees it.
+pub struct CallRequest {
+    /// Action name.
+    pub action: String,
+    /// Params.
+    pub params: Value,
+    /// Call options; add meta or headers here.
+    pub opts: CallOptions,
+    /// Context the call is made from, if any.
+    pub parent: Option<Context>,
+}
+
+/// Makes an outgoing call; what [`Middleware::call`] wraps.
+pub type CallHandler = Arc<dyn Fn(CallRequest) -> BoxFuture<Result<Value>> + Send + Sync>;
+
+/// An outgoing event, as [`Middleware::emit`] and [`Middleware::broadcast`] see it.
+pub struct EventRequest {
+    /// Event name.
+    pub event: String,
+    /// Payload.
+    pub data: Value,
+    /// Event options; add meta or headers here.
+    pub opts: EventOptions,
+    /// Context the event is sent from, if any.
+    pub parent: Option<Context>,
+}
+
+/// Sends an outgoing event; what [`Middleware::emit`] and [`Middleware::broadcast`] wrap.
+pub type EmitHandler = Arc<dyn Fn(EventRequest) -> BoxFuture<Result<()>> + Send + Sync>;
 
 /// Action as seen by middlewares.
 #[derive(Debug, Clone)]
@@ -22,6 +57,12 @@ pub struct ActionDef {
     pub params: Option<serde_json::Value>,
     /// Who may call it.
     pub visibility: Visibility,
+    /// Bulkhead of this action, replacing the broker's.
+    pub bulkhead: Option<Bulkhead>,
+    /// Retry policy of this action, replacing the broker's.
+    pub retry_policy: Option<RetryPolicy>,
+    /// Circuit breaker of this action, replacing the broker's.
+    pub circuit_breaker: Option<CircuitBreaker>,
 }
 
 /// Who may call an action, as Moleculer's `visibility`.
@@ -69,6 +110,8 @@ pub struct EventDef {
     pub group: Arc<str>,
     /// Full service name.
     pub service: Arc<str>,
+    /// Payload schema in Moleculer's validator format, checked before the handler runs.
+    pub params: Option<Value>,
 }
 
 /// Wraps handlers once, when services are created. Later middlewares wrap earlier ones.
@@ -86,6 +129,32 @@ pub trait Middleware: Send + Sync + 'static {
     /// Wraps a local event handler.
     fn local_event(&self, next: EventHandler, _event: &EventDef) -> EventHandler {
         next
+    }
+
+    /// Wraps outgoing calls: `call`, `call_with` and [`Context::call`], as Moleculer's `call`
+    /// hook. `call_stream` is not wrapped.
+    fn call(&self, next: CallHandler) -> CallHandler {
+        next
+    }
+
+    /// Wraps outgoing balanced events: `emit`, `emit_with` and [`Context::emit`].
+    fn emit(&self, next: EmitHandler) -> EmitHandler {
+        next
+    }
+
+    /// Wraps outgoing broadcasts: `broadcast`, `broadcast_with` and [`Context::broadcast`].
+    fn broadcast(&self, next: EmitHandler) -> EmitHandler {
+        next
+    }
+
+    /// Runs once the broker has started, after its services.
+    fn started(&self, _broker: &ServiceBroker) -> BoxFuture<Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Runs once the broker has stopped, in reverse order of the middlewares.
+    fn stopped(&self, _broker: &ServiceBroker) -> BoxFuture<Result<()>> {
+        Box::pin(async { Ok(()) })
     }
 }
 

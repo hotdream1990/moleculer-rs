@@ -8,11 +8,14 @@ use std::{
 use crate::Error;
 
 /// Takes failing endpoints out of balancing for a while, then lets one probe call through.
-/// Enable it with [`BrokerBuilder::circuit_breaker`](crate::BrokerBuilder::circuit_breaker).
+/// Enable it with [`BrokerBuilder::circuit_breaker`](crate::BrokerBuilder::circuit_breaker), or
+/// per action with [`Action::circuit_breaker`](crate::Action::circuit_breaker).
 ///
 /// State changes are broadcast as `$circuit-breaker.opened`, `.half-opened` and `.closed`.
 #[derive(Debug, Clone, Copy)]
 pub struct CircuitBreaker {
+    /// `false` turns it off, e.g. for one action when the broker has it on.
+    pub enabled: bool,
     /// Failure rate that trips the circuit, from 0 to 1.
     pub threshold: f64,
     /// Failures are counted over windows of this length.
@@ -28,6 +31,7 @@ pub struct CircuitBreaker {
 impl Default for CircuitBreaker {
     fn default() -> Self {
         Self {
+            enabled: true,
             threshold: 0.5,
             window_time: Duration::from_secs(60),
             min_request_count: 20,

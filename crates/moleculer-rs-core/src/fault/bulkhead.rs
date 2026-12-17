@@ -10,9 +10,12 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::{ActionDef, ActionHandler, Error, EventDef, EventHandler, Middleware};
 
 /// Limits concurrent runs of each local action and event handler; extra calls wait in a queue.
-/// Enable it with [`BrokerBuilder::bulkhead`](crate::BrokerBuilder::bulkhead).
+/// Enable it with [`BrokerBuilder::bulkhead`](crate::BrokerBuilder::bulkhead), or per action
+/// with [`Action::bulkhead`](crate::Action::bulkhead).
 #[derive(Debug, Clone, Copy)]
 pub struct Bulkhead {
+    /// `false` turns it off, e.g. for one action when the broker has it on.
+    pub enabled: bool,
     /// Runs at once, per handler.
     pub concurrency: usize,
     /// Waiting calls per handler; more fail with `QueueIsFullError`. `0` means no limit.
@@ -22,6 +25,7 @@ pub struct Bulkhead {
 impl Default for Bulkhead {
     fn default() -> Self {
         Self {
+            enabled: true,
             concurrency: 10,
             max_queue_size: 100,
         }
@@ -29,8 +33,13 @@ impl Default for Bulkhead {
 }
 
 impl Middleware for Bulkhead {
+    // The action's own bulkhead replaces the broker's, as in Moleculer.
     fn local_action(&self, next: ActionHandler, action: &ActionDef) -> ActionHandler {
-        let gate = Gate::new(self);
+        let opts = action.bulkhead.unwrap_or(*self);
+        if !opts.enabled {
+            return next;
+        }
+        let gate = Gate::new(&opts);
         let name = action.name.clone();
         Arc::new(move |ctx| {
             let (gate, next, name) = (gate.clone(), next.clone(), name.clone());
@@ -44,6 +53,9 @@ impl Middleware for Bulkhead {
     }
 
     fn local_event(&self, next: EventHandler, event: &EventDef) -> EventHandler {
+        if !self.enabled {
+            return next;
+        }
         let gate = Gate::new(self);
         let name = event.name.clone();
         Arc::new(move |ctx| {

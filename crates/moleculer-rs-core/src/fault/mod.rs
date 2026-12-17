@@ -2,6 +2,7 @@
 
 mod breaker;
 mod bulkhead;
+mod info;
 mod retry;
 
 pub use breaker::CircuitBreaker;

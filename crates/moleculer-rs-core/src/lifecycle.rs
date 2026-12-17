@@ -43,6 +43,9 @@ impl ServiceBroker {
             transit.services_changed();
             self.send_info(None).await?;
         }
+        for mw in self.middlewares() {
+            mw.started(self).await?;
+        }
         tracing::info!(services = services.len(), "broker started");
         Ok(())
     }
@@ -102,8 +105,16 @@ impl ServiceBroker {
                 .registry
                 .unregister(&svc.entry.node_id, &svc.entry.name);
         }
+        let mut stopped = Vec::new();
+        for mw in self.middlewares().iter().rev() {
+            stopped.push(mw.stopped(self).await);
+        }
         tracing::info!("broker stopped");
-        results.into_iter().chain(reporters).collect()
+        results
+            .into_iter()
+            .chain(reporters)
+            .chain(stopped)
+            .collect()
     }
 
     /// Waits until every service (full name) is published by some node. A zero timeout waits

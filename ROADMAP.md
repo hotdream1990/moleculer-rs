@@ -35,6 +35,7 @@ Every release stays wire-compatible with Moleculer protocol v5.
 - [x] Event debounce and throttle, cache lock
 - [x] Compression and encryption, TLS for transporters
 - [x] Metrics as in Moleculer, release tooling
+- [x] Request headers, `ctx.locals`, middleware hooks for calls and events, per-action fault options
 
 ## Later
 

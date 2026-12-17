@@ -92,6 +92,8 @@ pub(crate) struct Inner {
     /// Local services; changed at run time by `add_service` and `remove_service`.
     pub services: Mutex<Vec<Arc<Prepared>>>,
     pub middlewares: Vec<Arc<dyn Middleware>>,
+    /// Outgoing call, emit and broadcast, when a middleware wraps them.
+    pub outgoing: crate::outgoing::Outgoing,
     /// How many of `middlewares` are the user's: they wrap innermost.
     pub user_middlewares: usize,
     pub uid_generator: Option<crate::builder::UidGenerator>,

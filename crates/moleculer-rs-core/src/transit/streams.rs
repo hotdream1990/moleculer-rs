@@ -265,3 +265,11 @@ pub(super) fn open(
     }
     (Some(true), Some(0))
 }
+
+/// Request headers as the handler sees them: without the stream markers, as in Moleculer.
+pub(super) fn without_markers(mut headers: Map<String, Value>) -> Map<String, Value> {
+    if !headers.is_empty() {
+        headers.remove(OBJECT_MODE);
+    }
+    headers
+}

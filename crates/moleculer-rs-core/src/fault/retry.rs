@@ -5,9 +5,12 @@ use std::time::Duration;
 use crate::Error;
 
 /// Retries failed calls with exponential backoff, picking the endpoint again each time.
-/// Enable it with [`BrokerBuilder::retry_policy`](crate::BrokerBuilder::retry_policy).
+/// Enable it with [`BrokerBuilder::retry_policy`](crate::BrokerBuilder::retry_policy), or per
+/// action with [`Action::retry_policy`](crate::Action::retry_policy).
 #[derive(Debug, Clone, Copy)]
 pub struct RetryPolicy {
+    /// `false` turns it off, e.g. for one action when the broker has it on.
+    pub enabled: bool,
     /// Retries after the first attempt. [`CallOptions::retries`](crate::CallOptions::retries)
     /// overrides it per call.
     pub retries: u32,
@@ -24,6 +27,7 @@ pub struct RetryPolicy {
 impl Default for RetryPolicy {
     fn default() -> Self {
         Self {
+            enabled: true,
             retries: 5,
             delay: Duration::from_millis(100),
             max_delay: Duration::from_secs(1),

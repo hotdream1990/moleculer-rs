@@ -6,13 +6,14 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
 use moleculer_rs::{
-    ActionLogger, Chunk, Serializer, Stream, TransitLogger,
+    ActionLogger, BoxFuture, CallHandler, CallRequest, Chunk, Middleware, RetryPolicy, Serializer,
+    Stream, TransitLogger,
     amqp::Amqp,
     etcd::EtcdDiscoverer,
     kafka::Kafka,
@@ -28,6 +29,9 @@ use serde::Deserialize;
 use tokio::sync::Notify;
 
 static FAILURES: AtomicUsize = AtomicUsize::new(0);
+static FLAKY_CALLS: AtomicUsize = AtomicUsize::new(0);
+static CHECKED_EVENTS: AtomicUsize = AtomicUsize::new(0);
+static STARTED_HOOK: AtomicBool = AtomicBool::new(false);
 
 fn check(name: &str, ok: bool, detail: impl std::fmt::Debug) {
     if ok {
@@ -129,10 +133,64 @@ impl Greeter {
         Ok(())
     }
 
+    /// Request headers and a local from the `before` hook; answers with a response header.
+    #[action]
+    async fn headers(&self, ctx: Context) -> Result<Value> {
+        ctx.set_response_header("x-rust", 1);
+        Ok(json!({ "headers": ctx.headers, "local": ctx.local("seen") }))
+    }
+
+    #[event("js.headers")]
+    async fn js_headers(&self, ctx: Context) -> Result<()> {
+        let ok = ctx.headers.get("h") == Some(&json!("js"));
+        check("event headers from js", ok, &ctx.headers);
+        Ok(())
+    }
+
     #[event("js.done")]
     async fn js_done(&self, _ctx: Context) -> Result<()> {
         self.done.notify_one();
         Ok(())
+    }
+}
+
+/// Fails once with a retryable error; its own retry policy makes callers try again.
+fn flaky_service() -> Service {
+    let once = Action::new("once", |_ctx: Context| async {
+        match FLAKY_CALLS.fetch_add(1, Ordering::Relaxed) {
+            0 => Err(Error::server("flaky")),
+            n => Ok(json!(n + 1)),
+        }
+    })
+    .retry_policy(RetryPolicy {
+        retries: 3,
+        delay: Duration::from_millis(10),
+        ..Default::default()
+    });
+    // Payloads that fail the schema never reach the handler.
+    let checked = Event::new("js.checked", |_ctx: Context| async {
+        CHECKED_EVENTS.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    })
+    .params(json!({ "n": "number" }));
+    Service::new("rust-flaky").action(once).event(checked)
+}
+
+/// Tags every outgoing call through the middleware `call` hook.
+struct TagCalls;
+
+impl Middleware for TagCalls {
+    fn call(&self, next: CallHandler) -> CallHandler {
+        Arc::new(move |mut req: CallRequest| {
+            let meta = req.opts.meta.get_or_insert_with(Map::new);
+            meta.insert("viaHook".into(), true.into());
+            next(req)
+        })
+    }
+
+    fn started(&self, _broker: &ServiceBroker) -> BoxFuture<Result<()>> {
+        STARTED_HOOK.store(true, Ordering::Relaxed);
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -162,6 +220,7 @@ async fn main() -> Result<()> {
         .request_timeout(Duration::from_secs(5))
         .metrics_reporter(EventReporter::new().interval(Duration::from_millis(300)))
         .middleware(ActionLogger::new().whitelist(vec!["rust-greeter.*".into()]))
+        .middleware(TagCalls)
         // Context, event and ping IDs `rs-1`, `rs-2`...: the JS node checks an event ID.
         .uid_generator({
             let next = Arc::new(AtomicU64::new(0));
@@ -177,8 +236,13 @@ async fn main() -> Result<()> {
         .service(
             Service::from(Greeter { done: done.clone() })
                 .settings(json!({ "greeting": "hi", "secret": "x", "$secureSettings": ["secret"] }))
-                .metadata(json!({ "lang": "rust" })),
-        );
+                .metadata(json!({ "lang": "rust" }))
+                .before("headers", |ctx: Context| async move {
+                    ctx.set_local("seen", true);
+                    Ok(ctx)
+                }),
+        )
+        .service(flaky_service());
     let broker = match std::env::var("TRANSPORTER").as_deref() {
         Ok("TCP") => builder.transporter(Tcp::new(TcpOptions {
             port: 6100,
@@ -271,6 +335,33 @@ async fn main() -> Result<()> {
         &echo,
     );
 
+    check(
+        "middleware started hook",
+        STARTED_HOOK.load(Ordering::Relaxed),
+        "",
+    );
+    let headers = Map::from_iter([("h".to_owned(), json!("rs"))]);
+    let opts = CallOptions {
+        headers: Some(headers.clone()),
+        ..Default::default()
+    };
+    let echoed = broker.call_with("js-math.headers", json!({}), opts).await;
+    let ok = echoed
+        .as_ref()
+        .is_ok_and(|v| v["headers"]["h"] == "rs" && v["viaHook"] == true);
+    check("headers to js, meta from call hook", ok, &echoed);
+    let flaky = broker.call("js-math.flaky", ()).await;
+    check(
+        "retry by the JS action's policy",
+        flaky.as_ref().ok() == Some(&json!(2)),
+        &flaky,
+    );
+    let opts = EventOptions {
+        headers: Some(headers),
+        ..Default::default()
+    };
+    broker.emit_with("rust.headers", json!({}), opts).await?;
+
     let sum = broker.call("js-math.add", json!({ "a": 1, "b": 2 })).await;
     check(
         "call js-math.add",
@@ -332,6 +423,8 @@ async fn main() -> Result<()> {
 
     let finished = tokio::time::timeout(Duration::from_secs(20), done.notified()).await;
     check("node.js finished its checks", finished.is_ok(), "timed out");
+    let checked = CHECKED_EVENTS.load(Ordering::Relaxed);
+    check("event params checked", checked == 1, checked);
     broker.stop().await?;
     std::process::exit(i32::from(FAILURES.load(Ordering::Relaxed) > 0));
 }

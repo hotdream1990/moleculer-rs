@@ -47,6 +47,9 @@ pub struct CallOptions {
     pub retries: Option<u32>,
     /// Response returned when the request fails.
     pub fallback: Option<Value>,
+    /// Request headers, read by the handler from [`Context::headers`]. Not passed on to
+    /// nested calls.
+    pub headers: Option<Map<String, Value>>,
 }
 
 /// Options of [`ServiceBroker::emit_with`] and [`ServiceBroker::broadcast_with`].
@@ -56,6 +59,8 @@ pub struct EventOptions {
     pub groups: Vec<String>,
     /// Meta merged over the parent meta.
     pub meta: Option<Map<String, Value>>,
+    /// Event headers, read by the handlers from [`Context::headers`].
+    pub headers: Option<Map<String, Value>>,
 }
 
 /// State of one action call or event delivery.
@@ -77,6 +82,9 @@ pub struct Context {
     pub params: Value,
     /// Meta, copied into nested calls and merged back when they finish.
     pub meta: Meta,
+    /// Headers of this request or event (`ctx.headers`). Unlike meta, nested calls do not
+    /// inherit them.
+    pub headers: Map<String, Value>,
     /// Depth in the call chain, starting at 1.
     pub level: u32,
     /// ID shared by the whole call chain.
@@ -114,6 +122,7 @@ impl Context {
             service: None,
             params,
             meta: Meta::default(),
+            headers: Map::new(),
             level: 1,
             request_id: id,
             parent_id: None,
@@ -143,6 +152,27 @@ impl Context {
     /// Answers the request with a stream instead of the handler's return value.
     pub fn reply_stream(&self, stream: Stream) {
         self.meta.set_reply(stream);
+    }
+
+    /// A value an earlier hook stored for this context (`ctx.locals`).
+    pub fn local(&self, key: &str) -> Option<Value> {
+        self.meta.local(key)
+    }
+
+    /// Stores a value for the later hooks and the handler of this context (`ctx.locals`).
+    /// Locals are never sent to other nodes.
+    pub fn set_local(&self, key: impl Into<String>, value: impl Into<Value>) {
+        self.meta.set_local(key.into(), value.into());
+    }
+
+    /// Sets a header of the response (`ctx.responseHeaders`), sent back with a remote answer.
+    pub fn set_response_header(&self, key: impl Into<String>, value: impl Into<Value>) {
+        self.meta.set_response_header(key.into(), value.into());
+    }
+
+    /// Response headers set so far.
+    pub fn response_headers(&self) -> Map<String, Value> {
+        self.meta.response_headers()
     }
 
     /// Deserializes the params into `T`. Fails with a `ValidationError`.

@@ -68,6 +68,7 @@ async fn main() -> Result<()> {
         .bulkhead(Bulkhead {
             concurrency: 1,
             max_queue_size: 1,
+            ..Default::default()
         })
         .service(Flaky {
             calls: AtomicU32::new(0),

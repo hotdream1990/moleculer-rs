@@ -20,6 +20,11 @@ struct Shared {
     /// Stream the handler answers with; the flag spares a lock on every call.
     reply: Mutex<Option<Stream>>,
     has_reply: AtomicBool,
+    /// `ctx.locals`: values hooks hand to the handler; never sent.
+    locals: Mutex<Map<String, Value>>,
+    /// `ctx.responseHeaders`, sent with a remote answer; the flag spares a lock per answer.
+    response_headers: Mutex<Map<String, Value>>,
+    has_response_headers: AtomicBool,
 }
 
 impl Meta {
@@ -50,6 +55,30 @@ impl Meta {
             .take()
     }
 
+    pub(crate) fn local(&self, key: &str) -> Option<Value> {
+        lock(&self.0.locals).get(key).cloned()
+    }
+
+    pub(crate) fn set_local(&self, key: String, value: Value) {
+        lock(&self.0.locals).insert(key, value);
+    }
+
+    pub(crate) fn set_response_header(&self, key: String, value: Value) {
+        lock(&self.0.response_headers).insert(key, value);
+        self.0.has_response_headers.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn response_headers(&self) -> Map<String, Value> {
+        lock(&self.0.response_headers).clone()
+    }
+
+    pub(crate) fn take_response_headers(&self) -> Map<String, Value> {
+        if !self.0.has_response_headers.swap(false, Ordering::Acquire) {
+            return Map::new();
+        }
+        std::mem::take(&mut *lock(&self.0.response_headers))
+    }
+
     /// Returns a copy of the value.
     pub fn get(&self, key: &str) -> Option<Value> {
         self.lock().get(key).cloned()
@@ -74,6 +103,10 @@ impl Meta {
     pub fn to_map(&self) -> Map<String, Value> {
         self.lock().clone()
     }
+}
+
+fn lock<T>(cell: &Mutex<T>) -> MutexGuard<'_, T> {
+    cell.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl fmt::Debug for Meta {

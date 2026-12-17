@@ -47,6 +47,9 @@ pub(crate) fn prepare(
                 cache: action.cache,
                 params: action.params,
                 visibility: action.visibility,
+                bulkhead: action.bulkhead,
+                retry_policy: action.retry_policy,
+                circuit_breaker: action.circuit_breaker,
             };
             let handler = inner
                 .iter()
@@ -64,10 +67,12 @@ pub(crate) fn prepare(
             name: event.name.into(),
             group: event.group.map_or_else(|| group.clone(), Into::into),
             service: name.clone(),
+            params: event.params,
         };
+        let handler = validator::wrap_event(event.handler, &def);
         let mut handler = middlewares
             .iter()
-            .fold(event.handler, |h, mw| mw.local_event(h, &def));
+            .fold(handler, |h, mw| mw.local_event(h, &def));
         if let Some(wait) = event.debounce {
             handler = debounce(handler, wait, def.name.clone());
         }

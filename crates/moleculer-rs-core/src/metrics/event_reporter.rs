@@ -86,7 +86,7 @@ impl MetricsReporter for EventReporter {
                 }
                 let opts = EventOptions {
                     groups: groups.clone(),
-                    meta: None,
+                    ..EventOptions::default()
                 };
                 let sent = match broadcast {
                     true => broker.broadcast_with(&event, list, opts).await,

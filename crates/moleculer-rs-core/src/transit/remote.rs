@@ -2,7 +2,7 @@
 
 use std::{future::Future, sync::Arc, time::Duration};
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tokio::sync::oneshot;
 
 use super::{Pending, Transit, lock, streams};
@@ -64,7 +64,7 @@ impl ServiceBroker {
         let node_id = ctx.node_id.clone();
         let meta = ctx.meta.clone();
         let regenerate = self.0.error_regenerator.clone();
-        let mut headers = Map::new();
+        let mut headers = ctx.headers;
         let (stream, seq) = match &ctx.stream {
             Some(s) => streams::open(&mut headers, s),
             None => (None, None),
@@ -159,6 +159,7 @@ impl ServiceBroker {
                     service: Some(ep.def.service.clone()),
                     params: p.params,
                     meta: meta.clone(),
+                    headers: streams::without_markers(p.headers),
                     level: p.level.max(1),
                     request_id: p.request_id.unwrap_or(p.id),
                     parent_id: p.parent_id,
@@ -209,7 +210,7 @@ impl ServiceBroker {
             data,
             error,
             meta: meta.to_map(),
-            headers: Map::new(),
+            headers: meta.take_response_headers(),
             stream: None,
             seq: None,
         };

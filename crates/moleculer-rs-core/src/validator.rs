@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
-use crate::{ActionDef, ActionHandler, Error};
+use crate::{ActionDef, ActionHandler, Context, Error, EventDef, EventHandler, Result};
 
 /// One compiled rule.
 #[derive(Default)]
@@ -24,32 +24,64 @@ struct Rule {
 
 /// Checks `ctx.params` against the action's `params` schema before the handler runs.
 pub(crate) fn wrap(handler: ActionHandler, def: &ActionDef) -> ActionHandler {
-    let Some(Value::Object(schema)) = &def.params else {
+    let Some(check) = Check::new(def.params.as_ref(), "action", &def.name) else {
         return handler;
     };
-    let rule = Arc::new(Rule {
-        kind: "object".into(),
-        strict: schema.get("$$strict").cloned(),
-        props: Some(props(schema)),
-        ..Rule::default()
-    });
-    let action = def.name.clone();
-    Arc::new(move |mut ctx| {
+    Arc::new(move |mut ctx| match check.run(&mut ctx) {
+        Ok(()) => handler(ctx),
+        Err(err) => Box::pin(async move { Err(err) }),
+    })
+}
+
+/// Checks an event's payload against its `params` schema, as Moleculer does for events.
+pub(crate) fn wrap_event(handler: EventHandler, def: &EventDef) -> EventHandler {
+    let Some(check) = Check::new(def.params.as_ref(), "event", &def.name) else {
+        return handler;
+    };
+    Arc::new(move |mut ctx| match check.run(&mut ctx) {
+        Ok(()) => handler(ctx),
+        Err(err) => Box::pin(async move { Err(err) }),
+    })
+}
+
+/// A compiled `params` schema, with the action or event name for its errors.
+struct Check {
+    rule: Rule,
+    field: &'static str,
+    name: Arc<str>,
+}
+
+impl Check {
+    fn new(schema: Option<&Value>, field: &'static str, name: &Arc<str>) -> Option<Arc<Self>> {
+        let Some(Value::Object(schema)) = schema else {
+            return None;
+        };
+        let rule = Rule {
+            kind: "object".into(),
+            strict: schema.get("$$strict").cloned(),
+            props: Some(props(schema)),
+            ..Rule::default()
+        };
+        let name = name.clone();
+        Some(Arc::new(Self { rule, field, name }))
+    }
+
+    fn run(&self, ctx: &mut Context) -> Result<()> {
         if ctx.params.is_null() {
             ctx.params = Value::Object(Map::new());
         }
         let mut errors = Vec::new();
-        check(&rule, &mut ctx.params, "", &mut errors);
+        check(&self.rule, &mut ctx.params, "", &mut errors);
         if errors.is_empty() {
-            return handler(ctx);
+            return Ok(());
         }
         for e in &mut errors {
             e["nodeID"] = json!(ctx.node_id);
-            e["action"] = json!(action);
+            e[self.field] = json!(self.name);
         }
-        let err = Error::validation("Parameters validation error!", Some(Value::Array(errors)));
-        Box::pin(async move { Err(err) })
-    })
+        let errors = Some(Value::Array(errors));
+        Err(Error::validation("Parameters validation error!", errors))
+    }
 }
 
 fn props(schema: &Map<String, Value>) -> Vec<(String, Rule)> {

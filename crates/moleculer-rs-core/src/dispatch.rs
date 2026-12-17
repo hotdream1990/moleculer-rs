@@ -6,7 +6,7 @@ use futures_util::future::{join_all, try_join_all};
 use serde_json::Value;
 
 use crate::{
-    CallOptions, Context, EventInfo, EventOptions, EventType, Result, ServiceBroker,
+    CallOptions, Context, EventInfo, EventOptions, EventRequest, EventType, Result, ServiceBroker,
     registry::EventEndpoint,
 };
 
@@ -118,7 +118,35 @@ impl ServiceBroker {
         tokio::spawn(async move { broker.emit_internal(event, payload).await });
     }
 
+    /// An event through the middlewares' `emit` or `broadcast` hooks, if any.
     pub(crate) async fn event_inner(
+        &self,
+        event: &str,
+        data: Value,
+        opts: EventOptions,
+        kind: EventType,
+        parent: Option<&Context>,
+    ) -> Result<()> {
+        let hooked = match kind {
+            EventType::Emit => self.0.outgoing.emit.as_ref(),
+            EventType::Broadcast => self.0.outgoing.broadcast.as_ref(),
+            EventType::BroadcastLocal => None,
+        };
+        if let Some(send) = hooked {
+            let event = event.to_owned();
+            let parent = parent.cloned();
+            return send(EventRequest {
+                event,
+                data,
+                opts,
+                parent,
+            })
+            .await;
+        }
+        self.event_direct(event, data, opts, kind, parent).await
+    }
+
+    pub(crate) async fn event_direct(
         &self,
         event: &str,
         data: Value,
@@ -137,6 +165,7 @@ impl ServiceBroker {
         let broadcast = kind != EventType::Emit;
         let local_only = kind == EventType::BroadcastLocal;
         let mut base = Context::create(self, data, opts.meta, None, parent);
+        base.headers = opts.headers.unwrap_or_default();
         let hint = self.hint(&base);
         let endpoints = self
             .registry()

@@ -114,7 +114,7 @@ impl Shared {
         let (name, broadcast) = (self.opts.event_name.clone(), self.opts.broadcast);
         let opts = EventOptions {
             groups: self.opts.groups.clone(),
-            meta: None,
+            ..EventOptions::default()
         };
         rt.spawn(async move {
             let data = Value::Array(data);

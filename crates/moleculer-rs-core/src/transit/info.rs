@@ -10,7 +10,8 @@ use serde_json::{Map, Value, json};
 
 use super::{Transit, lock, nodes::Node, remote_handler};
 use crate::{
-    ActionDef, CacheOptions, EventDef, Result, ServiceBroker, Visibility,
+    ActionDef, CacheOptions, CircuitBreaker, EventDef, Result, RetryPolicy, ServiceBroker,
+    Visibility,
     packets::{ClientInfo, InfoPacket, PacketType, ServiceInfo},
     registry::{ActionEndpoint, EventEndpoint, ServiceEntry},
 };
@@ -100,6 +101,16 @@ impl ServiceBroker {
 
     fn remote_entries(&self, node_id: &Arc<str>, services: &[ServiceInfo]) -> Vec<ServiceEntry> {
         let handler = remote_handler();
+        // Options of remote actions are merged over this broker's, as in Moleculer.
+        let opts = self.options();
+        let retry = opts.retry_policy.unwrap_or(RetryPolicy {
+            enabled: false,
+            ..RetryPolicy::default()
+        });
+        let breaker = opts.circuit_breaker.unwrap_or(CircuitBreaker {
+            enabled: false,
+            ..CircuitBreaker::default()
+        });
         let entry = |svc: &ServiceInfo| {
             let name = svc
                 .full_name
@@ -119,6 +130,9 @@ impl ServiceBroker {
                     cache: CacheOptions::from_info(info.get("cache")),
                     params: info.get("params").filter(|p| p.is_object()).cloned(),
                     visibility,
+                    bulkhead: None,
+                    retry_policy: RetryPolicy::from_info(info.get("retryPolicy"), retry),
+                    circuit_breaker: CircuitBreaker::from_info(info.get("circuitBreaker"), breaker),
                 };
                 let handler = self
                     .middlewares()
@@ -132,6 +146,7 @@ impl ServiceBroker {
                     name: event.as_str().into(),
                     group: group.map_or_else(|| svc.name.clone(), Into::into),
                     service: name.clone(),
+                    params: None,
                 };
                 Arc::new(EventEndpoint {
                     node_id: node_id.clone(),
@@ -180,13 +195,23 @@ pub(crate) fn describe(s: ServiceEntry) -> ServiceInfo {
         if a.def.visibility != Visibility::Published {
             info["visibility"] = a.def.visibility.as_str().into();
         }
+        if let Some(bulkhead) = a.def.bulkhead {
+            info["bulkhead"] = bulkhead.to_info();
+        }
+        if let Some(retry) = a.def.retry_policy {
+            info["retryPolicy"] = retry.to_info();
+        }
+        if let Some(breaker) = a.def.circuit_breaker {
+            info["circuitBreaker"] = breaker.to_info();
+        }
         (a.def.name.to_string(), info)
     });
     let events = s.events.iter().map(|e| {
-        (
-            e.def.name.to_string(),
-            json!({ "name": e.def.name, "group": e.def.group }),
-        )
+        let mut info = json!({ "name": e.def.name, "group": e.def.group });
+        if let Some(params) = &e.def.params {
+            info["params"] = params.clone();
+        }
+        (e.def.name.to_string(), info)
     });
     ServiceInfo {
         name: s.raw_name,

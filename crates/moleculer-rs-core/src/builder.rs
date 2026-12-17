@@ -205,9 +205,12 @@ impl BrokerBuilder {
         crate::health::mark_start();
         let mut middlewares = self.middlewares;
         let user = middlewares.len();
-        if let Some(bulkhead) = self.options.bulkhead {
-            middlewares.push(Arc::new(bulkhead));
-        }
+        // Always in place, off unless set: an action may have a bulkhead of its own.
+        let bulkhead = self.options.bulkhead.unwrap_or(Bulkhead {
+            enabled: false,
+            ..Bulkhead::default()
+        });
+        middlewares.push(Arc::new(bulkhead));
         if let Some(cacher) = &self.cacher {
             cacher.init(&self.options.namespace);
             middlewares.push(Arc::new(CacherMiddleware(cacher.clone())));
@@ -240,7 +243,8 @@ impl BrokerBuilder {
         let transit = self
             .transporter
             .map(|tx| Transit::new(tx, self.serializer, &self.options.namespace));
-        ServiceBroker(Arc::new(Inner {
+        ServiceBroker(Arc::new_cyclic(|broker| Inner {
+            outgoing: crate::outgoing::Outgoing::new(broker, &middlewares),
             options: BrokerOptions {
                 disable_balancer: self.options.disable_balancer && balances,
                 ..self.options

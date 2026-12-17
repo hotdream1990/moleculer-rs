@@ -4,7 +4,10 @@ use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use serde_json::Value;
 
-use crate::{CacheOptions, Context, Error, Result, Visibility, hooks::Hooks};
+use crate::{
+    Bulkhead, CacheOptions, CircuitBreaker, Context, Error, Result, RetryPolicy, Visibility,
+    hooks::Hooks,
+};
 
 /// Boxed `Send` future.
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -25,6 +28,9 @@ pub struct Action {
     pub(crate) params: Option<Value>,
     pub(crate) visibility: Visibility,
     pub(crate) hooks: Hooks,
+    pub(crate) bulkhead: Option<Bulkhead>,
+    pub(crate) retry_policy: Option<RetryPolicy>,
+    pub(crate) circuit_breaker: Option<CircuitBreaker>,
 }
 
 impl Action {
@@ -48,6 +54,9 @@ impl Action {
             params: None,
             visibility: Visibility::default(),
             hooks: Hooks::default(),
+            bulkhead: None,
+            retry_policy: None,
+            circuit_breaker: None,
         }
     }
 
@@ -73,6 +82,27 @@ impl Action {
     /// other nodes and checked before the handler runs.
     pub fn params(mut self, schema: Value) -> Self {
         self.params = Some(schema);
+        self
+    }
+
+    /// Limits concurrent runs of this action, in place of the broker's bulkhead. Set
+    /// `enabled: false` to turn the broker's off here.
+    pub fn bulkhead(mut self, bulkhead: Bulkhead) -> Self {
+        self.bulkhead = Some(bulkhead);
+        self
+    }
+
+    /// Retries failed calls of this action, in place of the broker's policy. Published, so
+    /// callers on other nodes, Moleculer ones included, retry with it.
+    pub fn retry_policy(mut self, policy: RetryPolicy) -> Self {
+        self.retry_policy = Some(policy);
+        self
+    }
+
+    /// Circuit breaker of this action, in place of the broker's. Published, so callers on
+    /// other nodes, Moleculer ones included, use it.
+    pub fn circuit_breaker(mut self, breaker: CircuitBreaker) -> Self {
+        self.circuit_breaker = Some(breaker);
         self
     }
 
@@ -130,6 +160,7 @@ pub struct Event {
     pub(crate) handler: EventHandler,
     pub(crate) debounce: Option<Duration>,
     pub(crate) throttle: Option<Duration>,
+    pub(crate) params: Option<Value>,
 }
 
 impl Event {
@@ -146,7 +177,15 @@ impl Event {
             handler,
             debounce: None,
             throttle: None,
+            params: None,
         }
+    }
+
+    /// Payload schema in Moleculer's validator format, e.g. `{"id": "number"}`. Published to
+    /// other nodes and checked before the handler runs.
+    pub fn params(mut self, schema: Value) -> Self {
+        self.params = Some(schema);
+        self
     }
 
     /// Sets the balancing group. Defaults to the service name.
