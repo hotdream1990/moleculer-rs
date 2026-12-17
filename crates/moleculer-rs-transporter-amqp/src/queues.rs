@@ -75,7 +75,8 @@ async fn declare(channel: &Channel, queue: &str, kind: PacketType, balanced: boo
     }
     let options = QueueDeclareOptions {
         durable: true,
-        auto_delete: !expires,
+        // Balanced queues are shared by every node of a queue group and never auto-deleted.
+        auto_delete: !expires && !balanced,
         ..Default::default()
     };
     channel
