@@ -10,7 +10,8 @@ use serde_json::{Map, Value};
 use tokio::task::AbortHandle;
 
 use crate::{
-    ActionDef, EventDef, EventHandler, Hook, Middleware, Service, Version, Visibility, hooks,
+    ActionDef, CacheOptions, EventDef, EventHandler, Hook, Middleware, Service, Version,
+    Visibility, hooks,
     registry::{ActionEndpoint, EventEndpoint, ServiceEntry},
     validator,
 };
@@ -21,6 +22,8 @@ pub(crate) struct Prepared {
     pub dependencies: Vec<String>,
     pub started: Vec<Hook>,
     pub stopped: Vec<Hook>,
+    /// `$dependencyTimeout` setting; `None` (or zero) uses the broker's.
+    pub dependency_timeout: Option<Duration>,
 }
 
 /// Wraps the handlers of a service: user middlewares, then hooks and the validator, then the
@@ -40,18 +43,26 @@ pub(crate) fn prepare(
     let group: Arc<str> = svc.name.as_str().into();
     let (inner, outer) = middlewares.split_at(user.min(middlewares.len()));
     let service_hooks = svc.hooks;
+    // `$cache`: default cache of the actions that set none.
+    let default_cache = CacheOptions::from_info(svc.settings.get("$cache"));
+    let dependency_timeout = svc
+        .settings
+        .get("$dependencyTimeout")
+        .and_then(Value::as_f64)
+        .filter(|ms| *ms > 0.0)
+        .map(|ms| Duration::from_secs_f64(ms / 1000.0));
     // As in Moleculer, private actions are not registered.
     let public = svc.actions.into_iter();
     let actions = public
-        .filter(|a| a.visibility != Visibility::Private)
+        .filter(|a| a.visibility != Some(Visibility::Private))
         .map(|action| {
             let def = ActionDef {
                 name: format!("{prefix}{}", action.name).into(),
                 service: name.clone(),
                 timeout: action.timeout,
-                cache: action.cache,
+                cache: action.cache.or_else(|| default_cache.clone()),
                 params: action.params,
-                visibility: action.visibility,
+                visibility: action.visibility.unwrap_or_default(),
                 bulkhead: action.bulkhead,
                 retry_policy: action.retry_policy,
                 circuit_breaker: action.circuit_breaker,
@@ -120,17 +131,32 @@ pub(crate) fn prepare(
         dependencies: svc.dependencies,
         started: svc.started,
         stopped: svc.stopped,
+        dependency_timeout,
     }
 }
 
-/// Settings without `$secureSettings` and the keys it lists.
+/// Settings without `$secureSettings` and the paths it lists (`db.password` too), as
+/// Moleculer's `_.omit`.
 fn public_settings(mut settings: Map<String, Value>) -> Map<String, Value> {
     if let Some(Value::Array(secure)) = settings.remove("$secureSettings") {
-        for key in secure.iter().filter_map(Value::as_str) {
-            settings.remove(key);
+        for path in secure.iter().filter_map(Value::as_str) {
+            omit_path(&mut settings, path);
         }
     }
     settings
+}
+
+/// Removes a key, or a dotted path of nested objects; a literal key wins as in lodash.
+fn omit_path(map: &mut Map<String, Value>, path: &str) {
+    if map.remove(path).is_some() {
+        return;
+    }
+    let Some((head, rest)) = path.split_once('.') else {
+        return;
+    };
+    if let Some(Value::Object(inner)) = map.get_mut(head) {
+        omit_path(inner, rest);
+    }
 }
 
 /// Runs the handler once `wait` passes with no newer event; earlier ones are dropped.

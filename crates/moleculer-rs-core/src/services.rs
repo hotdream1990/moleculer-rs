@@ -41,8 +41,15 @@ impl ServiceBroker {
         if self.is_started() {
             self.republish().await?;
         }
-        let results = futures_util::future::join_all(svc.stopped.iter().map(|h| h(self.clone())));
-        results.await.into_iter().collect::<Result<Vec<()>>>()?;
+        if let Err(err) = self.run_stopped(&svc).await {
+            tracing::error!(service = %svc.entry.name, %err, "unable to stop the service");
+            let payload = json!({
+                "error": err.to_string(),
+                "module": "broker",
+                "type": "failedServiceDestruction",
+            });
+            self.emit_internal("$broker.error", payload).await;
+        }
         let changed = json!({ "localService": true });
         self.emit_internal("$services.changed", changed).await;
         Ok(())

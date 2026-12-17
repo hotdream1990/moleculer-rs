@@ -6,7 +6,9 @@ use serde_json::{Map, Value};
 
 use crate::{
     Bulkhead, CacheOptions, CircuitBreaker, Context, Error, HandlerTracing, Result, RetryPolicy,
-    Visibility, hooks::Hooks,
+    Visibility,
+    hooks::Hooks,
+    service::{defaults_deep, defaults_deep_value},
 };
 
 /// Boxed `Send` future.
@@ -26,7 +28,7 @@ pub struct Action {
     pub(crate) fallback: Option<FallbackHandler>,
     pub(crate) cache: Option<CacheOptions>,
     pub(crate) params: Option<Value>,
-    pub(crate) visibility: Visibility,
+    pub(crate) visibility: Option<Visibility>,
     pub(crate) hooks: Hooks,
     pub(crate) bulkhead: Option<Bulkhead>,
     pub(crate) retry_policy: Option<RetryPolicy>,
@@ -55,7 +57,7 @@ impl Action {
             fallback: None,
             cache: None,
             params: None,
-            visibility: Visibility::default(),
+            visibility: None,
             hooks: Hooks::default(),
             bulkhead: None,
             retry_policy: None,
@@ -64,6 +66,33 @@ impl Action {
             rest: None,
             props: Map::new(),
         }
+    }
+
+    /// Fills what this action leaves unset from the same action of a mixin, as `defaultsDeep`
+    /// does in Moleculer. Hooks of both run, the mixin's `before` first. The handler stays.
+    pub(crate) fn inherit(&mut self, mixin: Action) {
+        self.timeout = self.timeout.or(mixin.timeout);
+        self.fallback = self.fallback.take().or(mixin.fallback);
+        self.cache = match (self.cache.take(), mixin.cache) {
+            (Some(own), Some(base)) => Some(CacheOptions {
+                enabled: own.enabled,
+                keys: own.keys.or(base.keys),
+                ttl: own.ttl.or(base.ttl),
+                lock: own.lock.or(base.lock),
+                keygen: own.keygen.or(base.keygen),
+            }),
+            (own, base) => own.or(base),
+        };
+        self.params = merge_json(self.params.take(), mixin.params);
+        self.rest = merge_json(self.rest.take(), mixin.rest);
+        self.visibility = self.visibility.or(mixin.visibility);
+        self.hooks.merge(mixin.hooks);
+        self.bulkhead = self.bulkhead.take().or(mixin.bulkhead);
+        self.retry_policy = self.retry_policy.take().or(mixin.retry_policy);
+        self.circuit_breaker = self.circuit_breaker.take().or(mixin.circuit_breaker);
+        self.tracing = self.tracing.take().or(mixin.tracing);
+        let mut base = mixin.props;
+        defaults_deep(&mut self.props, &mut base);
     }
 
     /// Sets a custom property of the action schema (e.g. `openapi`, `auth`, or moleculer-web's
@@ -75,7 +104,7 @@ impl Action {
 
     /// Sets who may call the action; see [`Visibility`].
     pub fn visibility(mut self, visibility: Visibility) -> Self {
-        self.visibility = visibility;
+        self.visibility = Some(visibility);
         self
     }
 
@@ -180,6 +209,16 @@ impl Action {
     }
 }
 
+fn merge_json(own: Option<Value>, base: Option<Value>) -> Option<Value> {
+    match (own, base) {
+        (Some(mut own), Some(base)) => {
+            defaults_deep_value(&mut own, base);
+            Some(own)
+        }
+        (own, base) => own.or(base),
+    }
+}
+
 /// An event subscription.
 pub struct Event {
     pub(crate) name: String,
@@ -193,6 +232,17 @@ pub struct Event {
 }
 
 impl Event {
+    /// Fills what this event leaves unset from the same event of a mixin; both handlers run.
+    pub(crate) fn inherit(&mut self, mixin: Event) {
+        self.handler = crate::service::both(mixin.handler, self.handler.clone());
+        self.group = self.group.take().or(mixin.group);
+        self.debounce = self.debounce.or(mixin.debounce);
+        self.throttle = self.throttle.or(mixin.throttle);
+        self.params = merge_json(self.params.take(), mixin.params);
+        self.bulkhead = self.bulkhead.take().or(mixin.bulkhead);
+        self.tracing = self.tracing.take().or(mixin.tracing);
+    }
+
     /// Subscribes to an event name. Supports `*` (one segment), `**` (any) and `?` wildcards.
     pub fn new<F, Fut>(name: impl Into<String>, handler: F) -> Self
     where

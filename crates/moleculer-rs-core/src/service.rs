@@ -46,6 +46,8 @@ pub struct Service {
     pub(crate) metadata: Map<String, Value>,
     pub(crate) dependencies: Vec<String>,
     pub(crate) actions: Vec<Action>,
+    /// Mixin actions this service removes (`actions: { name: false }` in Moleculer).
+    pub(crate) dropped: Vec<String>,
     pub(crate) events: Vec<Event>,
     pub(crate) hooks: Hooks,
     pub(crate) started: Vec<Hook>,
@@ -62,6 +64,7 @@ impl Service {
             metadata: Map::new(),
             dependencies: Vec::new(),
             actions: Vec::new(),
+            dropped: Vec::new(),
             events: Vec::new(),
             hooks: Hooks::default(),
             started: Vec::new(),
@@ -105,6 +108,15 @@ impl Service {
     /// Adds an action.
     pub fn action(mut self, action: Action) -> Self {
         self.actions.push(action);
+        self
+    }
+
+    /// Removes an action inherited from a mixin, as `actions: { name: false }` does in
+    /// Moleculer. Works before or after [`mixin`](Self::mixin).
+    pub fn remove_action(mut self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        self.actions.retain(|a| a.name != name);
+        self.dropped.push(name);
         self
     }
 
@@ -184,12 +196,20 @@ impl Service {
                 self.dependencies.push(dep);
             }
         }
-        let own: Vec<_> = self.actions.iter().map(|a| a.name.clone()).collect();
-        let inherited = mixin.actions.into_iter().filter(|a| !own.contains(&a.name));
+        let mut inherited = Vec::new();
+        for action in mixin.actions {
+            if self.dropped.contains(&action.name) {
+                continue;
+            }
+            match self.actions.iter_mut().find(|a| a.name == action.name) {
+                Some(own) => own.inherit(action),
+                None => inherited.push(action),
+            }
+        }
         self.actions.splice(0..0, inherited);
         for event in mixin.events {
             match self.events.iter_mut().find(|e| e.name == event.name) {
-                Some(own) => own.handler = both(event.handler, own.handler.clone()),
+                Some(own) => own.inherit(event),
                 None => self.events.push(event),
             }
         }
@@ -223,7 +243,7 @@ impl Service {
 }
 
 /// One event handler running both, as Moleculer runs an array of handlers.
-fn both(first: EventHandler, second: EventHandler) -> EventHandler {
+pub(crate) fn both(first: EventHandler, second: EventHandler) -> EventHandler {
     Arc::new(move |ctx: Context| {
         let (a, b) = (first(ctx.clone()), second(ctx));
         Box::pin(async move {
@@ -233,16 +253,32 @@ fn both(first: EventHandler, second: EventHandler) -> EventHandler {
     })
 }
 
-/// `_.defaultsDeep`: fills keys missing in `target` from `src`, recursing into objects.
-fn defaults_deep(target: &mut Map<String, Value>, src: &mut Map<String, Value>) {
+/// `_.defaultsDeep`: fills keys missing in `target` from `src`, recursing into objects and
+/// merging arrays by index.
+pub(crate) fn defaults_deep(target: &mut Map<String, Value>, src: &mut Map<String, Value>) {
     for (key, value) in std::mem::take(src) {
-        match (target.get_mut(&key), value) {
-            (Some(Value::Object(t)), Value::Object(mut s)) => defaults_deep(t, &mut s),
-            (Some(_), _) => {}
-            (None, value) => {
+        match target.get_mut(&key) {
+            Some(slot) => defaults_deep_value(slot, value),
+            None => {
                 target.insert(key, value);
             }
         }
+    }
+}
+
+/// [`defaults_deep`] on any value: objects merge by key, arrays by index, the rest stays.
+pub(crate) fn defaults_deep_value(target: &mut Value, src: Value) {
+    match (target, src) {
+        (Value::Object(t), Value::Object(mut s)) => defaults_deep(t, &mut s),
+        (Value::Array(t), Value::Array(s)) => {
+            for (i, v) in s.into_iter().enumerate() {
+                match t.get_mut(i) {
+                    Some(slot) => defaults_deep_value(slot, v),
+                    None => t.push(v),
+                }
+            }
+        }
+        _ => {}
     }
 }
 

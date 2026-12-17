@@ -55,16 +55,15 @@ impl ServiceBroker {
         if !svc.dependencies.is_empty() {
             let deps: Vec<&str> = svc.dependencies.iter().map(String::as_str).collect();
             tracing::info!(service = %svc.entry.name, ?deps, "waiting for dependencies");
-            self.wait_for_services(&deps, self.options().dependency_timeout)
-                .await?;
+            let timeout = svc
+                .dependency_timeout
+                .unwrap_or(self.options().dependency_timeout);
+            self.wait_for_services(&deps, timeout).await?;
         }
         for hook in &svc.started {
             hook(self.clone()).await?;
         }
         self.0.registry.register(svc.entry.clone());
-        if svc.entry.raw_name.starts_with('$') {
-            return Ok(());
-        }
         let changed = json!({ "localService": true });
         self.emit_internal("$services.changed", changed).await;
         Ok(())
@@ -89,8 +88,7 @@ impl ServiceBroker {
             }
         }
         let services = self.local_services();
-        let hooks = services.iter().flat_map(|s| &s.stopped);
-        let results = join_all(hooks.map(|hook| hook(self.clone()))).await;
+        let results = join_all(services.iter().map(|svc| self.run_stopped(svc))).await;
         // Reporters stop first: a last report must not hit a closed transporter.
         let reporters = join_all(self.0.reporters.iter().map(|r| r.stop())).await;
         if let Some(transit) = self.transit() {
@@ -117,18 +115,27 @@ impl ServiceBroker {
             .collect()
     }
 
+    /// Runs the `stopped` hooks of a service one after another, the last added (the service's
+    /// own) first, then the mixins'; stops at the first failure, as Moleculer.
+    pub(crate) async fn run_stopped(&self, svc: &Prepared) -> Result<()> {
+        for hook in svc.stopped.iter().rev() {
+            hook(self.clone()).await?;
+        }
+        Ok(())
+    }
+
     /// Waits until every service (full name) is published by some node. A zero timeout waits
     /// forever.
     pub async fn wait_for_services(&self, services: &[&str], timeout: Duration) -> Result<()> {
         let deadline = (!timeout.is_zero()).then(|| tokio::time::Instant::now() + timeout);
         while !services.iter().all(|s| self.0.registry.has_service(s)) {
             if deadline.is_some_and(|d| tokio::time::Instant::now() >= d) {
-                let missing: Vec<_> = services
+                let statuses: Vec<_> = services
                     .iter()
-                    .filter(|s| !self.0.registry.has_service(s))
+                    .map(|s| json!({ "name": s, "available": self.0.registry.has_service(s) }))
                     .collect();
                 let message = "Services waiting is timed out.";
-                let data = json!({ "services": services, "missing": missing });
+                let data = json!({ "services": services, "statuses": statuses });
                 return Err(Error::server(message)
                     .with_kind("WAITFOR_SERVICES")
                     .with_data(data));
