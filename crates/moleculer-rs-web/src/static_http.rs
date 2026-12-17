@@ -179,12 +179,15 @@ pub(crate) fn parse_http_date(text: &str) -> Option<u64> {
         .map(|d| d * 86400 + h * 3600 + m * 60 + s)
 }
 
-/// `encodeurl`: percent-encodes what a URL may not hold, keeping existing escapes.
+/// `encodeurl` 2: percent-encodes what a URL may not hold, keeping the escapes it has.
 pub(crate) fn encode_url(url: &str) -> String {
+    let bytes = url.as_bytes();
     let mut out = String::new();
-    for b in url.bytes() {
+    for (i, &b) in bytes.iter().enumerate() {
+        let escaped = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_hexdigit);
         match b {
-            b'!' | b'%' | 0x26..=0x3B | b'=' | 0x3F..=0x5B | b']' | b'_' | 0x61..=0x7A | b'~' => {
+            b'%' if !(escaped(i + 1) && escaped(i + 2)) => out.push_str("%25"),
+            0x21 | 0x23..=0x3B | 0x3D | 0x3F..=0x5F | 0x61..=0x7A | 0x7C | 0x7E => {
                 out.push(b as char)
             }
             _ => out.push_str(&format!("%{b:02X}")),
