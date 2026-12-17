@@ -274,7 +274,9 @@ impl Timeout {
                 return next(ctx);
             };
             ctx.timeout = Some(timeout);
-            ctx.deadline.get_or_insert_with(|| Instant::now() + timeout);
+            if ctx.deadline.is_none() {
+                ctx.deadline = Instant::now().checked_add(timeout);
+            }
             let (name, node_id) = (name.clone(), ctx.node_id.clone());
             // Only with metrics on does the timeout path need the broker.
             let counted = ctx

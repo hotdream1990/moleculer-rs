@@ -148,7 +148,7 @@ impl ServiceBroker {
                         .get("timeout")
                         .and_then(Value::as_f64)
                         .filter(|ms| *ms >= 0.0)
-                        .map(|ms| Duration::from_secs_f64(ms / 1000.0)),
+                        .and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok()),
                     cache: CacheOptions::from_info(info.get("cache")),
                     params: info.get("params").filter(|p| p.is_object()).cloned(),
                     visibility,

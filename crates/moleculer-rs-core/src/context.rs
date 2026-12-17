@@ -229,7 +229,7 @@ impl Context {
             deadline: None,
         };
         if let Some(parent) = parent {
-            ctx.level = parent.level + 1;
+            ctx.level = parent.level.saturating_add(1);
             ctx.request_id = parent.request_id.clone();
             ctx.parent_id = Some(parent.active_span_id());
             ctx.tracing = parent.tracing;

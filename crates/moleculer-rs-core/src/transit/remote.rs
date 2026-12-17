@@ -205,8 +205,7 @@ impl ServiceBroker {
                     // request without one gets this node's action or broker timeout.
                     timeout: p
                         .timeout
-                        .filter(|ms| ms.is_finite())
-                        .map(|ms| Duration::from_secs_f64(ms.max(0.0) / 1000.0)),
+                        .and_then(|ms| Duration::try_from_secs_f64(ms.max(0.0) / 1000.0).ok()),
                     stream,
                     deadline: None,
                 };

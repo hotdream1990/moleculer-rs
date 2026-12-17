@@ -8,6 +8,8 @@ use std::{
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::wire::any_value;
+
 /// Result with the Moleculer [`Error`] by default.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -17,14 +19,15 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub struct Error(Box<ErrorDetails>);
 
 /// Fields of an [`Error`], reachable through `Deref`.
-/// Deserialization is lenient: JS errors may carry `null` or string codes.
+/// Deserialization is lenient: JS errors may carry `null` or string codes, and any value
+/// where a string belongs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ErrorDetails {
     /// Error class name, e.g. `ServiceNotFoundError`.
-    #[serde(default, deserialize_with = "or_default")]
+    #[serde(default, deserialize_with = "text")]
     pub name: String,
     /// Human readable message.
-    #[serde(default, deserialize_with = "or_default")]
+    #[serde(default, deserialize_with = "text")]
     pub message: String,
     /// HTTP-like status code.
     #[serde(default = "server_code", deserialize_with = "code")]
@@ -33,21 +36,34 @@ pub struct ErrorDetails {
     #[serde(
         rename = "type",
         default,
-        deserialize_with = "or_default",
+        deserialize_with = "text",
         skip_serializing_if = "String::is_empty"
     )]
     pub kind: String,
     /// Extra data.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "data",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub data: Option<Value>,
     /// Whether the call can be retried.
-    #[serde(default, deserialize_with = "or_default")]
+    #[serde(default, deserialize_with = "truthy")]
     pub retryable: bool,
     /// Node where the error happened.
-    #[serde(rename = "nodeID", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "nodeID",
+        default,
+        deserialize_with = "opt_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub node_id: Option<String>,
     /// Stack trace as text, kept when a node sends one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "opt_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub stack: Option<String>,
     /// Fields beyond the ones above, e.g. the `timestamp` a JS node adds with a custom
     /// `Regenerator`. They are kept so the error can travel on with them.
@@ -191,7 +207,7 @@ impl Error {
             Some(node) => format!("Service '{action}' is not found on '{node}' node."),
             None => format!("Service '{action}' is not found."),
         };
-        let data = json!({ "action": action, "nodeID": node_id });
+        let data = action_data(action, node_id);
         Self::of(
             "ServiceNotFoundError",
             message,
@@ -208,7 +224,7 @@ impl Error {
             Some(node) => format!("Service '{action}' is not available on '{node}' node."),
             None => format!("Service '{action}' is not available."),
         };
-        let data = json!({ "action": action, "nodeID": node_id });
+        let data = action_data(action, node_id);
         Self::of(
             "ServiceNotAvailableError",
             message,
@@ -357,6 +373,14 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// `{ action, nodeID }`, without `nodeID` when there is none, as JSON drops an undefined one.
+fn action_data(action: &str, node_id: Option<&str>) -> Value {
+    match node_id {
+        Some(node) => json!({ "action": action, "nodeID": node }),
+        None => json!({ "action": action }),
+    }
+}
+
 /// Like a plain JS `Error`: code 500 and not retryable.
 impl From<serde_json::Error> for Error {
     fn from(err: serde_json::Error) -> Self {
@@ -374,7 +398,47 @@ fn server_code() -> u16 {
     500
 }
 
+/// A whole number that fits `u16`, else 500: Node.js system errors carry string codes.
 fn code<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
-    let code = Option::<Value>::deserialize(d)?.and_then(|v| v.as_u64());
+    let number = |v: Value| {
+        let float = |f: f64| (f.fract() == 0.0 && f >= 0.0).then_some(f as u64);
+        v.as_u64().or_else(|| v.as_f64().and_then(float))
+    };
+    let code = any_value(d).map(number)?;
     Ok(code.and_then(|c| u16::try_from(c).ok()).unwrap_or(500))
+}
+
+/// A string where JS may have put anything: `throw { a: 1 }` becomes the `message` of a
+/// MoleculerError as it is. Other values are read as their JSON text, `null` as empty.
+fn text<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(match any_value(d)? {
+        Value::String(s) => s,
+        Value::Null => String::new(),
+        other => other.to_string(),
+    })
+}
+
+/// A string, or none for `null`, an empty string (Moleculer reads `nodeID || sender`) and
+/// anything else.
+fn opt_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match any_value(d)? {
+        Value::String(s) if !s.is_empty() => Some(s),
+        _ => None,
+    })
+}
+
+/// JS truthiness of `retryable`.
+fn truthy<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(match any_value(d)? {
+        Value::Null => false,
+        Value::Bool(b) => b,
+        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0),
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    })
+}
+
+/// `data` as sent, with binary values kept; `null` is none.
+fn data<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Ok(Some(any_value(d)?).filter(|v| !v.is_null()))
 }
