@@ -298,6 +298,14 @@ async fn main() -> Result<()> {
         .into_iter()
         .chain(interop_parity::services())
         .fold(builder, |b, svc| b.service(svc));
+    // The discoverers read their keys once per heartbeat, and the first round can come before
+    // the other node has written its keys: keep it short, as node.js does.
+    let builder = match std::env::var("DISCOVERER").is_ok_and(|d| !d.is_empty()) {
+        true => builder
+            .heartbeat_interval(Duration::from_secs(2))
+            .heartbeat_timeout(Duration::from_secs(6)),
+        false => builder,
+    };
     let broker = match std::env::var("TRANSPORTER").as_deref() {
         Ok("TCP") => builder.transporter(Tcp::new(TcpOptions {
             port: 6100,
