@@ -22,6 +22,10 @@ pub enum CompressionMethod {
     Gzip,
 }
 
+/// The most a received packet may inflate to: a few bytes of deflate expand to gigabytes.
+/// (Packets are far smaller: NATS caps them at 64 MB, JS strings at 512 MB.)
+const MAX_INFLATED: u64 = 256 * 1024 * 1024;
+
 /// Wire format: 1 flag byte (`0` stored, `1` compressed) followed by the payload.
 #[derive(Debug, Clone)]
 pub struct CompressionCodec {
@@ -76,11 +80,21 @@ impl Codec for CompressionCodec {
         }
         let mut out = Vec::new();
         match self.method {
-            CompressionMethod::Deflate => ZlibDecoder::new(body).read_to_end(&mut out),
-            CompressionMethod::DeflateRaw => DeflateDecoder::new(body).read_to_end(&mut out),
-            CompressionMethod::Gzip => GzDecoder::new(body).read_to_end(&mut out),
-        }
-        .map_err(|e| e.to_string())?;
+            CompressionMethod::Deflate => inflate(ZlibDecoder::new(body), &mut out),
+            CompressionMethod::DeflateRaw => inflate(DeflateDecoder::new(body), &mut out),
+            CompressionMethod::Gzip => inflate(GzDecoder::new(body), &mut out),
+        }?;
         Ok(out)
+    }
+}
+
+fn inflate(decoder: impl Read, out: &mut Vec<u8>) -> Result<(), String> {
+    decoder
+        .take(MAX_INFLATED + 1)
+        .read_to_end(out)
+        .map_err(|e| e.to_string())?;
+    match out.len() as u64 > MAX_INFLATED {
+        true => Err(format!("packet inflates to more than {MAX_INFLATED} bytes")),
+        false => Ok(()),
     }
 }
