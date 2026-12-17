@@ -1,7 +1,7 @@
 // Ported from moleculerjs/moleculer src/validators/base.js and fastest-validator 1.19.1: the
 // rules any, string, number, boolean, date, object, array, email, enum, equal, forbidden, uuid,
 // url, multi, record, tuple, mac, luhn, currency and objectID, with `$$type`, `$$root`,
-// `$$strict`, `nullable`, `default`, custom `messages` and the shorthand strings.
+// `$$strict`, `nullable`, `default`, `label`, custom `messages` and the shorthand strings.
 // `custom` is `any`; `function` fails every value (JSON has no functions) and `class` needs a
 // JS class, so it does not compile. A schema fastest-validator would refuse to compile makes
 // every call of the action fail with a `ServiceSchemaError`, and is logged when it is wrapped.
@@ -242,10 +242,8 @@ impl Check {
         Ok(Some(Arc::new(Self { rule, field, name })))
     }
 
-    fn run(&self, ctx: &mut Context) -> Result<()> {
-        if ctx.params.is_null() {
-            ctx.params = Value::Object(Map::new());
-        }
+    /// The errors of `params`, which are changed in place as fastest-validator changes them.
+    fn verify(&self, params: &mut Value) -> Vec<Value> {
         let root = Path {
             up: None,
             seg: Seg::Root,
@@ -256,22 +254,30 @@ impl Check {
         // the object or array it was given stays. Other roots are checked on a copy.
         let in_place = match &self.rule.kind {
             Kind::Obj(_) | Kind::Tuple(_) => true,
-            Kind::Arr(_) => ctx.params.is_array(),
+            Kind::Arr(_) => params.is_array(),
             _ => false,
         };
         if in_place {
-            let mut slot = Some(std::mem::take(&mut ctx.params));
+            let mut slot = Some(std::mem::take(params));
             check(&self.rule, &mut slot, &root, None, &mut errors);
-            ctx.params = slot.unwrap_or(Value::Null);
+            *params = slot.unwrap_or(Value::Null);
         } else {
             check(
                 &self.rule,
-                &mut Some(ctx.params.clone()),
+                &mut Some(params.clone()),
                 &root,
                 None,
                 &mut errors,
             );
         }
+        errors
+    }
+
+    fn run(&self, ctx: &mut Context) -> Result<()> {
+        if ctx.params.is_null() {
+            ctx.params = Value::Object(Map::new());
+        }
+        let mut errors = self.verify(&mut ctx.params);
         if errors.is_empty() {
             return Ok(());
         }
@@ -358,3 +364,6 @@ fn inner(
         Kind::Multi(_) => {}
     }
 }
+
+#[cfg(test)]
+mod tests;

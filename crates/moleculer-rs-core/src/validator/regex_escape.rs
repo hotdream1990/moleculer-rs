@@ -251,9 +251,15 @@ impl Parser {
         let double = self.at(1) == self.peek();
         match c {
             Some('[') => Err("Set notation of the 'v' flag is not supported".into()),
-            Some('&' | '-') if double => Err("Set notation of the 'v' flag is not supported".into()),
-            Some('(' | ')' | '{' | '}' | '/' | '-' | '|') => Err("Invalid character in character class".into()),
-            Some(c) if double && "!#$%*+,.:;<=>?@^`~".contains(c) => Err("Invalid set operation in character class".into()),
+            Some('&' | '-') if double => {
+                Err("Set notation of the 'v' flag is not supported".into())
+            }
+            Some('(' | ')' | '{' | '}' | '/' | '-' | '|') => {
+                Err("Invalid character in character class".into())
+            }
+            Some(c) if double && "!#$%*+,.:;<=>?@^`~".contains(c) => {
+                Err("Invalid set operation in character class".into())
+            }
             _ => Ok(()),
         }
     }

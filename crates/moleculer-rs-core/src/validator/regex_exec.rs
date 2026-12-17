@@ -6,7 +6,7 @@ use super::regex::{Inst, One, Regex};
 use super::regex_class::{canon, is_line_end, is_word};
 
 const BASE_STEPS: usize = 1_000_000;
-const STEPS_PER_UNIT: usize = 64;
+const STEPS_PER_UNIT: usize = 32;
 const MAX_FRAMES: usize = 4_000_000;
 const UNSET: u32 = u32::MAX;
 

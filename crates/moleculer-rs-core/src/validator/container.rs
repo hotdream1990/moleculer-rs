@@ -101,8 +101,13 @@ impl Obj {
         let props = ["properties", "props"]
             .iter()
             .filter_map(|k| spec.get(*k))
-            .find(|v| js::truthy(v))
-            .and_then(Value::as_object);
+            .find(|v| js::truthy(v));
+        // `Object.keys("abc")` has a key per character, each a rule that is not a type.
+        if let Some(Value::String(text)) = props {
+            let first: String = text.chars().take(1).collect();
+            return Err(format!("Invalid '{first}' type in validator schema."));
+        }
+        let props = props.and_then(Value::as_object);
         let strict = strict_of(spec.get("strict"));
         let (allowed, allowed_text) = match props {
             Some(p) => allowed_of(p, false, strict)?,
