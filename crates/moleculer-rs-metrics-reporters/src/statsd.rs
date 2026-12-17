@@ -7,7 +7,7 @@ use moleculer_rs_core::{
     metrics::{MetricFilter, MetricRegistry, MetricsReporter},
 };
 use serde_json::Value;
-use tokio::net::UdpSocket;
+use tokio::net::{UdpSocket, lookup_host};
 
 use crate::common::{Naming, Ticker, js_text, label_text, naming_setters, ordered};
 
@@ -136,8 +136,16 @@ impl Flush {
 
     async fn send(&self, payload: &[u8]) {
         let sent = async {
-            let socket = UdpSocket::bind("0.0.0.0:0").await?;
-            socket.send_to(payload, &self.addr).await
+            // Moleculer sends from a `udp4` socket: `localhost` must not end up as `::1`.
+            let targets: Vec<_> = lookup_host(&self.addr).await?.collect();
+            let target = targets.iter().find(|a| a.is_ipv4()).or(targets.first());
+            let target = *target.ok_or_else(|| std::io::Error::other("no address for the host"))?;
+            let local = if target.is_ipv4() {
+                "0.0.0.0:0"
+            } else {
+                "[::]:0"
+            };
+            UdpSocket::bind(local).await?.send_to(payload, target).await
         };
         match sent.await {
             Ok(bytes) => tracing::debug!(bytes, "metrics are uploaded to StatsD"),
