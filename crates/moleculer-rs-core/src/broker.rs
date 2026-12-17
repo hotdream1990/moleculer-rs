@@ -9,7 +9,8 @@ use std::{
 };
 
 use crate::{
-    BrokerBuilder, Bulkhead, Cacher, CircuitBreaker, Middleware, RetryPolicy, Strategy, Tracer,
+    ActionDef, BrokerBuilder, Bulkhead, Cacher, CircuitBreaker, Middleware, RetryPolicy, Strategy,
+    Tracer,
     metrics::{MetricRegistry, MetricsReporter},
     prepare::Prepared,
     registry::Registry,
@@ -140,6 +141,12 @@ impl ServiceBroker {
     /// register custom metrics.
     pub fn metrics(&self) -> Option<&MetricRegistry> {
         self.0.metrics.as_ref()
+    }
+
+    /// Runs `f` on the definition of a known action (this node's first), e.g. to read its
+    /// visibility or custom properties as an API gateway does; `None` for an unknown action.
+    pub fn with_action<R>(&self, name: &str, f: impl FnOnce(&ActionDef) -> R) -> Option<R> {
+        self.0.registry.with_action(name, f)
     }
 
     pub(crate) fn tracer(&self) -> Option<&Tracer> {

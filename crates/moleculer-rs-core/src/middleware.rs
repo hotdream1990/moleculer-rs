@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{
     ActionHandler, BoxFuture, Bulkhead, CacheOptions, CallOptions, CircuitBreaker, Context, Error,
@@ -68,6 +68,8 @@ pub struct ActionDef {
     pub tracing: Option<HandlerTracing>,
     /// The action's `rest` property, for API gateways' `autoAliases`.
     pub rest: Option<Value>,
+    /// Custom properties of the action schema, published as is.
+    pub props: Map<String, Value>,
 }
 
 /// Who may call an action, as Moleculer's `visibility`.

@@ -81,6 +81,7 @@ impl ServiceBroker {
         if let Some(headers) = opts.headers {
             ctx.meta.set_headers(headers);
         }
+        ctx.apply_ids(&opts.request_id, &opts.caller);
         let ep = match self.endpoint(action, opts.node_id.as_deref(), &ctx) {
             Ok(ep) => ep,
             Err(err) => return Either::Left(boxed(async { Err(err) })),
@@ -134,6 +135,7 @@ impl ServiceBroker {
             if let Some(headers) = &opts.headers {
                 ctx.meta.set_headers(headers.clone());
             }
+            ctx.apply_ids(&opts.request_id, &opts.caller);
             let ep = match self.endpoint(action, opts.node_id.as_deref(), &ctx) {
                 Ok(ep) => ep,
                 Err(err) => break err,

@@ -50,6 +50,10 @@ pub struct CallOptions {
     /// Request headers, read by the handler with [`Context::headers`]. Not passed on to
     /// nested calls.
     pub headers: Option<Map<String, Value>>,
+    /// Request ID of the call and its nested calls, e.g. a gateway's `X-Request-ID`.
+    pub request_id: Option<Arc<str>>,
+    /// Caller name shown to the handler as `ctx.caller`.
+    pub caller: Option<Arc<str>>,
 }
 
 /// Options of [`ServiceBroker::emit_with`] and [`ServiceBroker::broadcast_with`].
@@ -148,6 +152,16 @@ impl Context {
         ctx
     }
 
+    /// The `requestID` and `caller` call options.
+    pub(crate) fn apply_ids(&mut self, request_id: &Option<Arc<str>>, caller: &Option<Arc<str>>) {
+        if let Some(id) = request_id {
+            self.request_id = id.clone();
+        }
+        if let Some(caller) = caller {
+            self.caller = Some(caller.clone());
+        }
+    }
+
     /// Answers the request with a stream instead of the handler's return value.
     pub fn reply_stream(&self, stream: Stream) {
         self.meta.set_reply(stream);
@@ -231,8 +245,30 @@ impl Context {
         &self,
         action: &str,
         params: impl Into<Value>,
-        mut opts: CallOptions,
+        opts: CallOptions,
     ) -> Result<Value> {
+        let opts = self.child_options(action, opts)?;
+        self.broker
+            .call_inner(action, params.into(), opts, Some(self), true)
+            .await
+    }
+
+    /// Calls an action as a child of this context; also returns the stream it answered with
+    /// ([`Context::reply_stream`]), if any.
+    pub async fn call_with_stream(
+        &self,
+        action: &str,
+        params: impl Into<Value>,
+        opts: CallOptions,
+    ) -> Result<(Value, Option<Stream>)> {
+        let opts = self.child_options(action, opts)?;
+        self.broker
+            .call_full(action, params.into(), opts, Some(self), true)
+            .await
+    }
+
+    /// The distributed timeout and the `maxCallLevel` check of a nested call.
+    fn child_options(&self, action: &str, mut opts: CallOptions) -> Result<CallOptions> {
         if let Some(deadline) = self.deadline {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -244,9 +280,7 @@ impl Context {
         if max > 0 && self.level >= max {
             return Err(Error::max_call_level(self.broker.node_id(), self.level));
         }
-        self.broker
-            .call_inner(action, params.into(), opts, Some(self), true)
-            .await
+        Ok(opts)
     }
 
     /// Emits a balanced event as a child of this context.

@@ -3,7 +3,7 @@
 use std::{
     collections::hash_map::Entry,
     sync::{Arc, atomic::Ordering},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Map, Value, json};
@@ -126,7 +126,12 @@ impl ServiceBroker {
                 let def = ActionDef {
                     name: action.as_str().into(),
                     service: name.clone(),
-                    timeout: None,
+                    // Milliseconds; 0 turns the caller's timeout off, as Moleculer does.
+                    timeout: info
+                        .get("timeout")
+                        .and_then(Value::as_f64)
+                        .filter(|ms| *ms >= 0.0)
+                        .map(|ms| Duration::from_secs_f64(ms / 1000.0)),
                     cache: CacheOptions::from_info(info.get("cache")),
                     params: info.get("params").filter(|p| p.is_object()).cloned(),
                     visibility,
@@ -135,6 +140,7 @@ impl ServiceBroker {
                     circuit_breaker: CircuitBreaker::from_info(info.get("circuitBreaker"), breaker),
                     tracing: None,
                     rest: info.get("rest").filter(|r| !r.is_null()).cloned(),
+                    props: custom_props(info),
                 };
                 let handler = self
                     .middlewares()
@@ -225,6 +231,14 @@ pub(crate) fn describe(s: ServiceEntry) -> ServiceInfo {
         if let Some(rest) = &a.def.rest {
             info["rest"] = rest.clone();
         }
+        if let Some(timeout) = a.def.timeout {
+            info["timeout"] = (timeout.as_millis() as u64).into();
+        }
+        if let Some(obj) = info.as_object_mut() {
+            for (key, value) in &a.def.props {
+                obj.entry(key.as_str()).or_insert_with(|| value.clone());
+            }
+        }
         (a.def.name.to_string(), info)
     });
     let events = s.events.iter().map(|e| {
@@ -259,4 +273,28 @@ fn versioned(name: &Arc<str>, version: &Value) -> Arc<str> {
         Value::String(v) => format!("{v}.{name}").into(),
         _ => name.clone(),
     }
+}
+
+/// Keys of a published action other than the ones read into [`ActionDef`].
+fn custom_props(info: &Value) -> Map<String, Value> {
+    const KNOWN: [&str; 11] = [
+        "name",
+        "rawName",
+        "cache",
+        "params",
+        "visibility",
+        "bulkhead",
+        "retryPolicy",
+        "circuitBreaker",
+        "rest",
+        "timeout",
+        "tracing",
+    ];
+    let Some(obj) = info.as_object() else {
+        return Map::new();
+    };
+    obj.iter()
+        .filter(|(key, _)| !KNOWN.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
 }

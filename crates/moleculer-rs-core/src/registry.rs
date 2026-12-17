@@ -221,6 +221,14 @@ impl Registry {
         })
     }
 
+    /// Runs `f` on the definition of an action, the local one first.
+    pub fn with_action<R>(&self, name: &str, f: impl FnOnce(&ActionDef) -> R) -> Option<R> {
+        let catalog = self.catalog.load();
+        let list = catalog.actions.get(name)?;
+        let ep = list.local.first().or_else(|| list.all.first())?;
+        Some(f(&ep.def))
+    }
+
     /// Next local endpoint of an action, for requests from other nodes.
     pub fn local_action(&self, name: &str, node_id: &str) -> Result<Arc<ActionEndpoint>> {
         let catalog = self.catalog.load();

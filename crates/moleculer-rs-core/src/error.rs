@@ -157,10 +157,18 @@ impl Error {
         .retryable()
     }
 
-    /// A bulkhead queue is full.
-    pub fn queue_is_full(action: &str, node_id: &str) -> Self {
-        let message = format!("Queue is full. Request '{action}' is rejected.");
-        let data = json!({ "action": action, "nodeID": node_id });
+    /// A bulkhead or request queue is full; `data` holds `action` (or `event`) and `nodeID`.
+    pub fn queue_is_full(data: Value) -> Self {
+        // As Moleculer, the message reads `action` even for an event's queue.
+        let field = |key| match data.get(key) {
+            Some(Value::String(s)) => s.clone(),
+            _ => "undefined".to_owned(),
+        };
+        let message = format!(
+            "Queue is full. Request '{}' action on '{}' node is rejected.",
+            field("action"),
+            field("nodeID")
+        );
         Self::of("QueueIsFullError", message, 429, "QUEUE_FULL", Some(data)).retryable()
     }
 

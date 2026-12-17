@@ -5,6 +5,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+use serde_json::json;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::{ActionDef, ActionHandler, Error, EventDef, EventHandler, Middleware};
@@ -45,7 +46,8 @@ impl Middleware for Bulkhead {
             let (gate, next, name) = (gate.clone(), next.clone(), name.clone());
             Box::pin(async move {
                 let Some(_permit) = gate.enter().await else {
-                    return Err(Error::queue_is_full(&name, &ctx.node_id));
+                    let data = json!({ "action": &*name, "nodeID": &*ctx.node_id });
+                    return Err(Error::queue_is_full(data));
                 };
                 next(ctx).await
             })
@@ -58,12 +60,15 @@ impl Middleware for Bulkhead {
             return next;
         }
         let gate = Gate::new(&opts);
-        let name = event.name.clone();
+        let service = event.service.clone();
         Arc::new(move |ctx| {
-            let (gate, next, name) = (gate.clone(), next.clone(), name.clone());
+            let (gate, next, service) = (gate.clone(), next.clone(), service.clone());
             Box::pin(async move {
                 let Some(_permit) = gate.enter().await else {
-                    return Err(Error::queue_is_full(&name, &ctx.node_id));
+                    let event = ctx.event.as_ref().map(|e| &*e.name);
+                    let data =
+                        json!({ "event": event, "service": &*service, "nodeID": &*ctx.node_id });
+                    return Err(Error::queue_is_full(data));
                 };
                 next(ctx).await
             })

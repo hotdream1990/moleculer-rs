@@ -2,7 +2,7 @@
 
 use std::{future::Future, sync::Arc, time::Duration};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::{Pending, Transit, lock, streams};
@@ -117,12 +117,13 @@ impl ServiceBroker {
             let mut waiting = lock(&transit.pending);
             let limit = self.0.options.max_queue_size;
             if limit > 0 && waiting.len() >= limit {
-                let mut err = Error::queue_is_full(&action, self.node_id());
-                if let Some(data) = err.data.as_mut() {
-                    data["size"] = waiting.len().into();
-                    data["limit"] = limit.into();
-                }
-                return Err(err);
+                let data = json!({
+                    "action": action,
+                    "nodeID": self.node_id(),
+                    "size": waiting.len(),
+                    "limit": limit,
+                });
+                return Err(Error::queue_is_full(data));
             }
             waiting.insert(ctx.id.clone(), pending);
         }

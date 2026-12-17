@@ -57,6 +57,7 @@ pub(crate) fn prepare(
                 circuit_breaker: action.circuit_breaker,
                 tracing: action.tracing,
                 rest: action.rest,
+                props: action.props,
             };
             let handler = inner
                 .iter()

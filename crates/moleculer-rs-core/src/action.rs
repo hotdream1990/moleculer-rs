@@ -2,7 +2,7 @@
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{
     Bulkhead, CacheOptions, CircuitBreaker, Context, Error, HandlerTracing, Result, RetryPolicy,
@@ -33,6 +33,7 @@ pub struct Action {
     pub(crate) circuit_breaker: Option<CircuitBreaker>,
     pub(crate) tracing: Option<HandlerTracing>,
     pub(crate) rest: Option<Value>,
+    pub(crate) props: Map<String, Value>,
 }
 
 impl Action {
@@ -61,7 +62,15 @@ impl Action {
             circuit_breaker: None,
             tracing: None,
             rest: None,
+            props: Map::new(),
         }
+    }
+
+    /// Sets a custom property of the action schema (e.g. `openapi`, `auth`, or moleculer-web's
+    /// `responseType`), published to other nodes as Moleculer publishes extra action keys.
+    pub fn prop(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
+        self.props.insert(key.into(), value.into());
+        self
     }
 
     /// Sets who may call the action; see [`Visibility`].
