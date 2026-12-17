@@ -1,0 +1,194 @@
+//! Consumers of the queues, and the rebuild of a lost connection.
+
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use futures_util::StreamExt;
+use lapin::{
+    Channel, Connection,
+    options::{BasicAckOptions, BasicConsumeOptions, BasicQosOptions},
+    types::FieldTable,
+};
+use moleculer_rs_core::{
+    BalancedSubscription, Cluster, Incoming, PacketType, Result, Subscription,
+};
+
+use crate::{
+    State, Target, amqp_error,
+    open::open,
+    queues::{bind_exchange, declare_balanced_queue, declare_queue, targeted},
+};
+
+/// How often the connection is checked, and the wait between reconnect attempts.
+const WATCH_INTERVAL: Duration = Duration::from_secs(1);
+const RECONNECT_DELAY: Duration = Duration::from_secs(5);
+const DISCONNECT_WAIT: Duration = Duration::from_secs(2);
+
+/// Consumes `queue`, handing every message to `incoming`; returns the consumer tag.
+pub(crate) async fn consume(
+    channel: &Channel,
+    queue: &str,
+    kind: PacketType,
+    ack: bool,
+    incoming: Incoming,
+) -> Result<String> {
+    let options = BasicConsumeOptions {
+        no_ack: !ack,
+        ..Default::default()
+    };
+    let mut consumer = channel
+        .basic_consume(queue.into(), "".into(), options, FieldTable::default())
+        .await
+        .map_err(amqp_error)?;
+    let tag = consumer.tag().to_string();
+    tokio::spawn(async move {
+        while let Some(Ok(delivery)) = consumer.next().await {
+            incoming(kind, &delivery.data);
+            if ack {
+                let _ = delivery.ack(BasicAckOptions::default()).await;
+            }
+        }
+    });
+    Ok(tag)
+}
+
+/// Opens the connection and consumes every queue.
+pub(crate) async fn establish(
+    target: &Target,
+    subscriptions: Vec<Subscription>,
+    balanced_subs: Vec<BalancedSubscription>,
+    incoming: Incoming,
+) -> Result<State> {
+    let connection = open(target).await?;
+    match consume_all(
+        &connection,
+        target,
+        &subscriptions,
+        &balanced_subs,
+        &incoming,
+    )
+    .await
+    {
+        Ok((channel, bindings, balanced)) => Ok(State {
+            connection,
+            channel,
+            prefix_len: target.prefix_len,
+            incoming,
+            bindings,
+            balanced,
+            subscriptions,
+            balanced_subs,
+        }),
+        Err(err) => {
+            // The consumers started so far must not keep a half built connection alive.
+            let _ = connection.close(200, "bye".into()).await;
+            Err(err)
+        }
+    }
+}
+
+type Consumed = (Channel, Vec<(String, String)>, Vec<String>);
+
+async fn consume_all(
+    connection: &Connection,
+    target: &Target,
+    subscriptions: &[Subscription],
+    balanced_subs: &[BalancedSubscription],
+    incoming: &Incoming,
+) -> Result<Consumed> {
+    let channel = connection.create_channel().await.map_err(amqp_error)?;
+    channel
+        .basic_qos(target.prefetch, BasicQosOptions::default())
+        .await
+        .map_err(amqp_error)?;
+    let mut bindings = Vec::new();
+    for Subscription { topic, kind } in subscriptions {
+        let queue = if targeted(topic, target.prefix_len) {
+            topic.clone()
+        } else {
+            // Own queue of a broadcast: the node id is the tail of the name.
+            let queue = format!("{topic}.{}", target.node);
+            bind_exchange(&channel, topic, &queue, *kind, &target.queues).await?;
+            bindings.push((queue.clone(), topic.clone()));
+            queue
+        };
+        declare_queue(&channel, &queue, *kind, &target.queues).await?;
+        let ack = *kind == PacketType::Request;
+        consume(&channel, &queue, *kind, ack, incoming.clone()).await?;
+    }
+    let mut balanced = Vec::with_capacity(balanced_subs.len());
+    for BalancedSubscription { topic, kind, .. } in balanced_subs {
+        declare_balanced_queue(&channel, topic, *kind, &target.queues).await?;
+        balanced.push(consume(&channel, topic, *kind, true, incoming.clone()).await?);
+    }
+    Ok((channel, bindings, balanced))
+}
+
+/// Reports a closed connection or channel and rebuilds the connection, consumers included,
+/// until it works. A broker closes the channel alone for a refused message, e.g. a too large one.
+pub(crate) async fn watch(
+    target: Target,
+    slot: Arc<Mutex<Option<State>>>,
+    cluster: Arc<Mutex<Option<Cluster>>>,
+) {
+    let lock = || slot.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        tokio::time::sleep(WATCH_INTERVAL).await;
+        let broken = lock().as_ref().and_then(|s| {
+            let connection = s.connection.status();
+            match (connection.connected(), s.channel.status().connected()) {
+                (true, true) => None,
+                (true, false) => Some(("failedChannel", "AMQP channel closed")),
+                _ if connection.errored() => Some(("failedConnection", "AMQP connection error")),
+                _ => Some(("", "")),
+            }
+        });
+        let Some((kind, reason)) = broken else {
+            continue;
+        };
+        let cluster = cluster.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(cluster) = &cluster {
+            cluster.connection_lost();
+            if !kind.is_empty() {
+                cluster.transporter_error_of(kind, &reason);
+            }
+        }
+        loop {
+            tokio::time::sleep(RECONNECT_DELAY).await;
+            let Some((subs, balanced, incoming)) = lock().as_ref().map(|s| {
+                (
+                    s.subscriptions.clone(),
+                    s.balanced_subs.clone(),
+                    s.incoming.clone(),
+                )
+            }) else {
+                return;
+            };
+            match establish(&target, subs, balanced, incoming).await {
+                Ok(state) => {
+                    let old = lock().replace(state);
+                    if let Some(old) = old {
+                        // A connection that is still up (channel lost) is closed with its consumers.
+                        let _ = tokio::time::timeout(
+                            DISCONNECT_WAIT,
+                            old.connection.close(200, "bye".into()),
+                        )
+                        .await;
+                    }
+                    if let Some(cluster) = &cluster {
+                        cluster.reconnected();
+                    }
+                    break;
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "AMQP reconnect failed");
+                    if let Some(cluster) = &cluster {
+                        cluster.transporter_error_of("failedConnection", &err);
+                    }
+                }
+            }
+        }
+    }
+}
