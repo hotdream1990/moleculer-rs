@@ -233,6 +233,23 @@ impl Cluster {
         });
     }
 
+    /// A heartbeat a discoverer found for node `id`, as Moleculer's `heartbeatReceived`.
+    /// Returns `true` when the node's INFO must be read again: the node is unknown or
+    /// offline, its services changed (`seq`) or it restarted (`instance`, a prefix of its
+    /// instance ID). Otherwise records the heartbeat, with `cpu` when known.
+    pub fn beat(&self, id: &str, instance: &str, seq: u64, cpu: Option<f64>) -> bool {
+        let fresh = self.with_node(id, |node| {
+            let same = node.available && node.seq == seq && node.instance_id.starts_with(instance);
+            if same {
+                node.cpu = cpu.or(node.cpu);
+                node.cpu_seq += 1;
+                node.last_heartbeat = Instant::now();
+            }
+            same
+        });
+        fresh != Some(true)
+    }
+
     /// Sets the TCP port of the local node.
     pub fn set_local_port(&self, port: u16) {
         if let Some(transit) = self.broker().as_ref().and_then(ServiceBroker::transit) {

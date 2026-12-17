@@ -3,13 +3,14 @@
 # namespace next to a node of another namespace), TCP and Redis;
 # fails if they disagree. Needs Node.js 22+, npm, and nats-server / redis-server unless
 # NATS_URL / REDIS_URL point to running servers. MQTT, AMQP and Kafka passes run only when
-# MQTT_URL (mqtt://host:1883), AMQP_URL (amqp://host:5672) and KAFKA_URL (kafka://host:9092) are set,
+# MQTT_URL (mqtt://host:1883), AMQP_URL (amqp://host:5672), KAFKA_URL (kafka://host:9092) and
+# ETCD_URL (etcd3://host:2379, for the etcd discoverer) are set,
 # and TLS passes when TLS_CA and REDIS_TLS_URL / MQTT_TLS_URL / AMQP_TLS_URL / KAFKA_TLS_URL are set.
 set -uo pipefail
 cd "$(dirname "$0")"
 
 [ -d node_modules ] || npm install --no-audit --no-fund
-features=(--example interop --features msgpack,cbor,tcp,redis-tls,mqtt-tls,amqp-tls,kafka-tls,compression,encryption)
+features=(--example interop --features msgpack,cbor,etcd,tcp,redis-tls,mqtt-tls,amqp-tls,kafka-tls,compression,encryption)
 cargo build -q "${features[@]}" || exit 1
 
 servers=()
@@ -29,7 +30,7 @@ sleep 0.5
 
 failed=0
 run() { # serializer transporter url [namespace] [disable-balancer] [redis-discoverer-url]
-	echo "== serializer: $1, transporter: $2${4:+, namespace: $4}${5:+, balancing: transporter}${6:+, discoverer: Redis}"
+	echo "== serializer: $1, transporter: $2${4:+, namespace: $4}${5:+, balancing: transporter}${6:+, discoverer: ${6%%:*}}"
 	export SERIALIZER="$1" TRANSPORTER="$2" NAMESPACE="${4:-}" DISABLE_BALANCER="${5:-}" DISCOVERER="${6:-}"
 	cargo run -q "${features[@]}" -- "$3" &
 	rust=$!
@@ -52,6 +53,7 @@ run JSON TCP "$nats_url"
 run JSON TCP-UDP "$nats_url" # discovery over UDP multicast
 run JSON Redis "$redis_url"
 run JSON NATS "$nats_url" "" "" "$redis_url" # discovery through Redis keys
+[ -z "${ETCD_URL:-}" ] || run JSON NATS "$nats_url" "" "" "$ETCD_URL" # discovery through etcd keys (etcd3://host:2379)
 optional() { # transporter url-variable-name url
 	if [ -n "$3" ]; then
 		run JSON "$1" "$3"

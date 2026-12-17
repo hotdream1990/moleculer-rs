@@ -1,7 +1,7 @@
 // Ported from moleculerjs/moleculer src/registry/discoverers/redis.js
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -201,8 +201,6 @@ struct State {
     beat_seq: u64,
     info_seq: u64,
     info_written: Option<Instant>,
-    /// Instance hash of each known node, to notice restarts.
-    instances: HashMap<String, String>,
 }
 
 /// One heartbeat round, as JS `sendHeartbeat` and `collectOnlineNodes`.
@@ -326,29 +324,18 @@ impl Round {
 
     /// As JS `heartbeatReceived`: unknown, offline, changed or restarted nodes are read again.
     async fn heartbeat(&mut self, node: &str, hash: &str, seq: u64, cpu: Option<f64>) {
-        let known = self.cluster.node(node);
-        let restarted = self.state.instances.get(node).is_some_and(|h| h != hash);
-        match known {
-            Some(n) if n.available && n.seq == seq && !restarted => {
-                self.cluster
-                    .heartbeat(node, cpu.unwrap_or(n.cpu), n.cpu_seq + 1);
-            }
-            _ => {
-                let info: Option<String> = redis::cmd("GET")
-                    .arg(format!("{}-INFO:{node}", self.keys.prefix))
-                    .query_async(&mut self.conn)
-                    .await
-                    .unwrap_or_default();
-                match info.and_then(|i| serde_json::from_str::<Value>(&i).ok()) {
-                    Some(info) => {
-                        self.cluster.process_info(node, info);
-                        self.state
-                            .instances
-                            .insert(node.to_owned(), hash.to_owned());
-                    }
-                    None => tracing::warn!(node, "no INFO for node in Redis"),
-                }
-            }
+        if !self.cluster.beat(node, hash, seq, cpu) {
+            return;
+        }
+        let key = format!("{}-INFO:{node}", self.keys.prefix);
+        let info: Option<String> = redis::cmd("GET")
+            .arg(key)
+            .query_async(&mut self.conn)
+            .await
+            .unwrap_or_default();
+        match info.and_then(|i| serde_json::from_str::<Value>(&i).ok()) {
+            Some(info) => self.cluster.process_info(node, info),
+            None => tracing::warn!(node, "no INFO for node in Redis"),
         }
     }
 }

@@ -14,6 +14,7 @@ use std::{
 use moleculer_rs::{
     ActionLogger, Chunk, Serializer, Stream, TransitLogger,
     amqp::Amqp,
+    etcd::EtcdDiscoverer,
     kafka::Kafka,
     metrics::EventReporter,
     mqtt::Mqtt,
@@ -219,7 +220,11 @@ async fn main() -> Result<()> {
                 .expect("valid key and iv"),
             )
         }
-        // Nodes find each other through Redis keys; packets still go over NATS.
+        // Nodes find each other through Redis or etcd keys; packets still go over NATS.
+        _ if std::env::var("DISCOVERER").is_ok_and(|d| d.starts_with("etcd3://")) => {
+            let etcd = std::env::var("DISCOVERER").unwrap_or_default();
+            builder.transporter(EtcdDiscoverer::new(Nats::new(url), etcd))
+        }
         _ if std::env::var("DISCOVERER").is_ok_and(|d| !d.is_empty()) => {
             let redis = std::env::var("DISCOVERER").unwrap_or_default();
             builder.transporter(RedisDiscoverer::new(Nats::new(url), redis))

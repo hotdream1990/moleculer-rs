@@ -1,0 +1,329 @@
+//! etcd3 discoverer for [moleculer-rs](https://github.com/hotdream1990/moleculer-rs): nodes find
+//! each other through keys in etcd, as Moleculer's `registry.discoverer: "etcd3://..."`.
+
+// Ported from moleculerjs/moleculer src/registry/discoverers/etcd3.js
+
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
+
+use etcd_client::{Client, GetOptions, LeaseKeeper, PutOptions};
+use moleculer_rs_core::{
+    BalancedSubscription, BoxFuture, Cluster, Error, Incoming, Result, Subscription, Transporter,
+};
+use serde_json::{Value, json};
+use tokio::{sync::Notify, task::JoinHandle};
+
+/// Lease of the INFO key, kept alive every round (JS: 60 s).
+const INFO_LEASE_SECS: i64 = 60;
+
+/// Wraps a transporter so nodes find each other through keys in etcd instead of DISCOVER,
+/// INFO and HEARTBEAT packets. Requests and events still go through the wrapped transporter.
+/// Every node of the cluster must use it, with the same etcd.
+pub struct EtcdDiscoverer<T> {
+    inner: T,
+    endpoints: Vec<String>,
+    full_check: u32,
+    cluster: Arc<OnceLock<Cluster>>,
+    wake: Arc<Notify>,
+    task: Arc<Mutex<Option<Running>>>,
+}
+
+/// The discovery task and its etcd client, for `disconnect`.
+type Running = (JoinHandle<()>, Client);
+
+impl<T> EtcdDiscoverer<T> {
+    /// Discovers through etcd at `endpoints`: `etcd3://host:2379` (as in Moleculer) or
+    /// `http://host:2379`, several separated by commas.
+    pub fn new(inner: T, endpoints: impl Into<String>) -> Self {
+        let endpoints = endpoints.into();
+        let endpoints = endpoints
+            .split(',')
+            .map(|e| e.trim().replace("etcd3://", ""))
+            .collect();
+        Self {
+            inner,
+            endpoints,
+            full_check: 10,
+            cluster: Arc::default(),
+            wake: Arc::default(),
+            task: Arc::default(),
+        }
+    }
+
+    /// Reads every heartbeat body (CPU usage) once in this many rounds; `0` never (JS `fullCheck`).
+    pub fn full_check(mut self, rounds: u32) -> Self {
+        self.full_check = rounds;
+        self
+    }
+}
+
+impl<T: Transporter> Transporter for EtcdDiscoverer<T> {
+    fn discovery(&self) -> bool {
+        true
+    }
+
+    fn attach(&self, cluster: Cluster) {
+        let _ = self.cluster.set(cluster.clone());
+        self.inner.attach(cluster);
+    }
+
+    fn balances(&self) -> bool {
+        self.inner.balances()
+    }
+
+    fn subscribe_balanced(
+        &self,
+        subscriptions: Vec<BalancedSubscription>,
+    ) -> BoxFuture<Result<()>> {
+        self.inner.subscribe_balanced(subscriptions)
+    }
+
+    fn connect(
+        &self,
+        subscriptions: Vec<Subscription>,
+        incoming: Incoming,
+    ) -> BoxFuture<Result<()>> {
+        let inner = self.inner.connect(subscriptions, incoming);
+        let (endpoints, cluster) = (self.endpoints.clone(), self.cluster.get().cloned());
+        let (wake, full_check, slot) = (self.wake.clone(), self.full_check, self.task.clone());
+        Box::pin(async move {
+            inner.await?;
+            let cluster =
+                cluster.ok_or_else(|| etcd_error("discoverer not attached to a broker"))?;
+            let client = Client::connect(endpoints, None).await.map_err(etcd_error)?;
+            let (every, timeout) = cluster.heartbeat_times();
+            let round = Round::new(client.clone(), cluster, full_check, timeout);
+            let task = tokio::spawn(round.run(wake, every));
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((task, client));
+            Ok(())
+        })
+    }
+
+    fn publish(&self, topic: String, data: Vec<u8>) -> BoxFuture<Result<()>> {
+        // As the JS discoverer, a broadcast INFO is not sent: it goes to the INFO key now.
+        if topic.ends_with(".INFO") && topic.matches('.').count() == 1 {
+            self.wake.notify_one();
+            return Box::pin(async { Ok(()) });
+        }
+        self.inner.publish(topic, data)
+    }
+
+    fn disconnect(&self) -> BoxFuture<Result<()>> {
+        let running = self.task.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let (inner, cluster) = (self.inner.disconnect(), self.cluster.get().cloned());
+        Box::pin(async move {
+            if let (Some((task, mut client)), Some(cluster)) = (running, cluster) {
+                task.abort();
+                // As JS `localNodeDisconnected`: drop this node's INFO and heartbeat keys.
+                let keys = Keys::new(&cluster);
+                let _ = client.delete(keys.info.as_str(), None).await;
+                let prefix = Some(etcd_client::DeleteOptions::new().with_prefix());
+                let _ = client.delete(format!("{}/", keys.beat), prefix).await;
+            }
+            inner.await
+        })
+    }
+}
+
+/// etcd key names of this node.
+struct Keys {
+    prefix: String,
+    beat: String,
+    info: String,
+    node_id: String,
+}
+
+impl Keys {
+    fn new(cluster: &Cluster) -> Self {
+        let prefix = match cluster.namespace().as_str() {
+            "" => "moleculer/discovery".to_owned(),
+            ns => format!("moleculer-{ns}/discovery"),
+        };
+        let node_id = cluster.node_id();
+        let instance = cluster.local_info()["instanceID"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let hash: String = instance.chars().take(8).collect();
+        Self {
+            beat: format!("{prefix}/beats/{node_id}/{hash}"),
+            info: format!("{prefix}/info/{node_id}"),
+            prefix,
+            node_id,
+        }
+    }
+}
+
+/// A key held by a lease that is kept alive every round, and the sequence it was written for.
+struct Leased {
+    id: i64,
+    keeper: LeaseKeeper,
+    seq: u64,
+}
+
+/// One heartbeat round, as JS `sendLocalNodeInfo`, `sendHeartbeat` and `collectOnlineNodes`.
+struct Round {
+    client: Client,
+    cluster: Cluster,
+    keys: Keys,
+    full_check: u32,
+    beat_ttl: i64,
+    rounds: u32,
+    info: Option<Leased>,
+    beat: Option<Leased>,
+}
+
+impl Round {
+    fn new(client: Client, cluster: Cluster, full_check: u32, timeout: Duration) -> Self {
+        let keys = Keys::new(&cluster);
+        let beat_ttl = timeout.as_secs().max(1) as i64;
+        Self {
+            client,
+            cluster,
+            keys,
+            full_check,
+            beat_ttl,
+            rounds: 0,
+            info: None,
+            beat: None,
+        }
+    }
+
+    async fn run(mut self, wake: Arc<Notify>, every: Duration) {
+        let mut tick = tokio::time::interval(every);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = wake.notified() => {}
+            }
+            if let Err(err) = self.once().await {
+                tracing::warn!(%err, "etcd discoverer round failed");
+            }
+        }
+    }
+
+    async fn once(&mut self) -> Result<()> {
+        let mut info = self.cluster.local_info();
+        let seq = info["seq"].as_u64().unwrap_or(0);
+        info["ver"] = "5".into();
+        info["sender"] = self.keys.node_id.as_str().into();
+        let key = self.keys.info.clone();
+        let current = self.info.take();
+        self.info = self
+            .write(current, key, info.to_string(), seq, INFO_LEASE_SECS)
+            .await?;
+        let cpu = self
+            .cluster
+            .nodes()
+            .iter()
+            .find(|n| n.local)
+            .map_or(0.0, |n| n.cpu);
+        let body = json!({ "sender": self.keys.node_id, "ver": "5", "cpu": cpu, "seq": seq, "instanceID": info["instanceID"] });
+        let key = format!("{}/{seq}", self.keys.beat);
+        let current = self.beat.take();
+        self.beat = self
+            .write(current, key, body.to_string(), seq, self.beat_ttl)
+            .await?;
+        self.collect().await
+    }
+
+    /// Keeps a leased key alive, or writes it under a new lease when `seq` changed: revoking
+    /// the old lease drops the old key, as in JS.
+    async fn write(
+        &mut self,
+        current: Option<Leased>,
+        key: String,
+        value: String,
+        seq: u64,
+        ttl: i64,
+    ) -> Result<Option<Leased>> {
+        if let Some(mut leased) = current {
+            if leased.seq == seq {
+                leased.keeper.keep_alive().await.map_err(etcd_error)?;
+                return Ok(Some(leased));
+            }
+            let _ = self.client.lease_revoke(leased.id).await;
+        }
+        let id = self
+            .client
+            .lease_grant(ttl, None)
+            .await
+            .map_err(etcd_error)?
+            .id();
+        let options = Some(PutOptions::new().with_lease(id));
+        self.client
+            .put(key, value, options)
+            .await
+            .map_err(etcd_error)?;
+        let (keeper, _stream) = self.client.lease_keep_alive(id).await.map_err(etcd_error)?;
+        Ok(Some(Leased { id, keeper, seq }))
+    }
+
+    async fn collect(&mut self) -> Result<()> {
+        let beats = format!("{}/beats/", self.keys.prefix);
+        self.rounds += 1;
+        let full = self.full_check > 0 && self.rounds.is_multiple_of(self.full_check);
+        let options = GetOptions::new().with_prefix();
+        let options = if full {
+            options
+        } else {
+            options.with_keys_only()
+        };
+        let found = self
+            .client
+            .get(beats.as_str(), Some(options))
+            .await
+            .map_err(etcd_error)?;
+        let mut gone: HashSet<String> = self
+            .cluster
+            .nodes()
+            .into_iter()
+            .filter(|n| n.available && !n.local)
+            .map(|n| n.id.to_string())
+            .collect();
+        for kv in found.kvs() {
+            let key = kv.key_str().unwrap_or_default();
+            let mut parts = key.strip_prefix(&beats).unwrap_or_default().split('/');
+            let (Some(node), Some(hash), Some(seq)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            if node == self.keys.node_id {
+                continue;
+            }
+            gone.remove(node);
+            let cpu = serde_json::from_slice::<Value>(kv.value())
+                .ok()
+                .and_then(|b| b["cpu"].as_f64());
+            if self.cluster.beat(node, hash, seq.parse().unwrap_or(0), cpu) {
+                self.discover(node).await;
+            }
+        }
+        for node in gone {
+            tracing::info!(node, "node has no heartbeat in etcd any more");
+            self.cluster.disconnected(&node);
+        }
+        Ok(())
+    }
+
+    /// Reads the INFO of a node, as JS `discoverNode`.
+    async fn discover(&mut self, node: &str) {
+        let key = format!("{}/info/{node}", self.keys.prefix);
+        let found = self.client.get(key, None).await.ok();
+        let info = found
+            .as_ref()
+            .and_then(|r| r.kvs().first())
+            .and_then(|kv| serde_json::from_slice::<Value>(kv.value()).ok());
+        match info {
+            Some(info) => self.cluster.process_info(node, info),
+            None => tracing::warn!(node, "no INFO for node in etcd"),
+        }
+    }
+}
+
+fn etcd_error(err: impl std::fmt::Display) -> Error {
+    Error::server(format!("etcd: {err}"))
+}

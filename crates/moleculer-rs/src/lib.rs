@@ -45,6 +45,10 @@ pub use moleculer_rs_cacher_redis as redis_cacher;
 #[cfg(feature = "prometheus")]
 pub use moleculer_rs_metrics_prometheus as prometheus;
 
+/// etcd3 discoverer.
+#[cfg(feature = "etcd")]
+pub use moleculer_rs_discoverer_etcd as etcd;
+
 /// Console, CSV and StatsD metrics reporters.
 #[cfg(feature = "metrics-reporters")]
 pub use moleculer_rs_metrics_reporters as reporters;

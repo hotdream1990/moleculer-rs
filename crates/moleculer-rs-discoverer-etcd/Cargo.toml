@@ -1,0 +1,22 @@
+[package]
+name = "moleculer-rs-discoverer-etcd"
+description = "etcd3 discoverer for moleculer-rs: nodes find each other through etcd keys."
+readme = "README.md"
+keywords = ["microservices", "moleculer", "etcd", "discovery"]
+categories = ["network-programming", "asynchronous"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+etcd-client = "0.21"
+moleculer-rs-core.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

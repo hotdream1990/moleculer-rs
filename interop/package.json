@@ -6,6 +6,7 @@
     "@platformatic/kafka": "^2.22.0",
     "amqplib": "^0.10.9",
     "cbor-x": "^1.6.9",
+    "etcd3": "^1.1.2",
     "ioredis": "^5.11.1",
     "moleculer": "0.15.2",
     "mqtt": "^5.18.0",
