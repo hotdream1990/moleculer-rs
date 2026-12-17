@@ -20,6 +20,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 futures-util.workspace = true
 moleculer-rs-core.workspace = true
 redis = { workspace = true, features = ["aio", "tokio-comp"] }
+serde_json.workspace = true
+tracing.workspace = true
 tokio.workspace = true
 
 [lints]

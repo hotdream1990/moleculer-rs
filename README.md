@@ -24,6 +24,7 @@ Rust and Node.js services can share one cluster: they discover each other, call 
 - **Serializers**: JSON, MessagePack (also Moleculer's Notepack) and CBOR.
 - **Balancing**: round-robin, random, CPU usage, latency and shard strategies, or the transporter's own queues (`disable_balancer`, NATS and AMQP).
 - **Namespaces**: several projects can share one transporter without seeing each other.
+- **Discovery**: through the transporter, or through Redis keys like Moleculer's Redis discoverer (`RedisDiscoverer`).
 - **Fault tolerance**: timeouts, retries, circuit breaker, bulkhead, fallbacks, graceful stop.
 - **Caching**: memory, LRU and Redis cachers with Moleculer's cache keys and locks.
 - **Streams**, `mcall`, `ping`, internal events and the `$node` service (`list`, `services`, `actions`, `events`, `health`, `options`, `metrics`).

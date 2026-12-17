@@ -1683,7 +1683,9 @@ dependencies = [
  "moleculer-rs-core",
  "redis",
  "rustls",
+ "serde_json",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

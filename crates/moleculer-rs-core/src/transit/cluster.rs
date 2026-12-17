@@ -2,7 +2,7 @@
 
 use std::{
     sync::{Arc, Weak, atomic::Ordering},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Map, Value};
@@ -147,6 +147,17 @@ impl Cluster {
     /// Remembers the address a node was last seen from.
     pub fn set_udp_address(&self, id: &str, address: &str) {
         self.with_node(id, |node| node.udp_address = Some(address.to_owned()));
+    }
+
+    /// The broker's heartbeat interval and timeout.
+    pub fn heartbeat_times(&self) -> (Duration, Duration) {
+        match self.broker() {
+            Some(b) => (
+                b.options().heartbeat_interval,
+                b.options().heartbeat_timeout,
+            ),
+            None => (Duration::from_secs(5), Duration::from_secs(15)),
+        }
     }
 
     /// INFO of a node, the local one included.

@@ -28,9 +28,9 @@ fi
 sleep 0.5
 
 failed=0
-run() { # serializer transporter url [namespace] [disable-balancer]
-	echo "== serializer: $1, transporter: $2${4:+, namespace: $4}${5:+, balancing: transporter}"
-	export SERIALIZER="$1" TRANSPORTER="$2" NAMESPACE="${4:-}" DISABLE_BALANCER="${5:-}"
+run() { # serializer transporter url [namespace] [disable-balancer] [redis-discoverer-url]
+	echo "== serializer: $1, transporter: $2${4:+, namespace: $4}${5:+, balancing: transporter}${6:+, discoverer: Redis}"
+	export SERIALIZER="$1" TRANSPORTER="$2" NAMESPACE="${4:-}" DISABLE_BALANCER="${5:-}" DISCOVERER="${6:-}"
 	cargo run -q "${features[@]}" -- "$3" &
 	rust=$!
 	node node.js "$3"
@@ -51,6 +51,7 @@ run JSON NATS "$nats_url" "" 1 # disableBalancer: NATS queue groups balance REQB
 run JSON TCP "$nats_url"
 run JSON TCP-UDP "$nats_url" # discovery over UDP multicast
 run JSON Redis "$redis_url"
+run JSON NATS "$nats_url" "" "" "$redis_url" # discovery through Redis keys
 optional() { # transporter url-variable-name url
 	if [ -n "$3" ]; then
 		run JSON "$1" "$3"

@@ -4,6 +4,10 @@
 
 // Ported from moleculerjs/moleculer src/transporters/redis.js
 
+mod discoverer;
+
+pub use discoverer::RedisDiscoverer;
+
 use std::{
     collections::HashMap,
     fmt,
@@ -49,17 +53,11 @@ impl Redis {
     }
 
     fn client(&self) -> Result<redis::Client> {
-        #[cfg(feature = "tls")]
-        if let Some(path) = &self.ca_file {
-            let root_cert = std::fs::read(path)
-                .map_err(|e| Error::server(format!("Redis: read {}: {e}", path.display())))?;
-            let certs = redis::TlsCertificates {
-                client_tls: None,
-                root_cert: Some(root_cert),
-            };
-            return redis::Client::build_with_tls(self.url.as_str(), certs).map_err(redis_error);
-        }
-        redis::Client::open(self.url.as_str()).map_err(redis_error)
+        open_client(
+            &self.url,
+            #[cfg(feature = "tls")]
+            self.ca_file.as_deref(),
+        )
     }
 
     fn state(&self) -> MutexGuard<'_, Option<State>> {
@@ -126,6 +124,24 @@ impl Transporter for Redis {
     }
 }
 
-fn redis_error(err: impl fmt::Display) -> Error {
+/// A Redis client for `url`, trusting the PEM certificates in `ca_file` when given.
+pub(crate) fn open_client(
+    url: &str,
+    #[cfg(feature = "tls")] ca_file: Option<&std::path::Path>,
+) -> Result<redis::Client> {
+    #[cfg(feature = "tls")]
+    if let Some(path) = ca_file {
+        let root_cert = std::fs::read(path)
+            .map_err(|e| Error::server(format!("Redis: read {}: {e}", path.display())))?;
+        let certs = redis::TlsCertificates {
+            client_tls: None,
+            root_cert: Some(root_cert),
+        };
+        return redis::Client::build_with_tls(url, certs).map_err(redis_error);
+    }
+    redis::Client::open(url).map_err(redis_error)
+}
+
+pub(crate) fn redis_error(err: impl fmt::Display) -> Error {
     Error::server(format!("Redis: {err}"))
 }

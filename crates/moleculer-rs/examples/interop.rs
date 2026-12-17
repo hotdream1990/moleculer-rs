@@ -19,7 +19,7 @@ use moleculer_rs::{
     mqtt::Mqtt,
     nats::Nats,
     prelude::*,
-    redis::Redis,
+    redis::{Redis, RedisDiscoverer},
     tcp::{Tcp, TcpOptions},
     transmit::{Compression, CompressionMethod, Encryption},
 };
@@ -218,6 +218,11 @@ async fn main() -> Result<()> {
                 )
                 .expect("valid key and iv"),
             )
+        }
+        // Nodes find each other through Redis keys; packets still go over NATS.
+        _ if std::env::var("DISCOVERER").is_ok_and(|d| !d.is_empty()) => {
+            let redis = std::env::var("DISCOVERER").unwrap_or_default();
+            builder.transporter(RedisDiscoverer::new(Nats::new(url), redis))
         }
         // The namespace pass also logs every packet through TransitLogger.
         _ if std::env::var("NAMESPACE").is_ok_and(|ns| !ns.is_empty()) => {

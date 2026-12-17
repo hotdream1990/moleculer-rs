@@ -13,6 +13,9 @@ const broker = new ServiceBroker({
 	namespace,
 	nodeID: "js-node",
 	disableBalancer: !!process.env.DISABLE_BALANCER,
+	registry: process.env.DISCOVERER ? { discoverer: process.env.DISCOVERER } : undefined,
+	// The Redis discoverer reads the keys once per heartbeat: keep it short in tests.
+	...(process.env.DISCOVERER ? { heartbeatInterval: 2, heartbeatTimeout: 6 } : {}),
 	transporter: tcp
 		? { type: "TCP", options: { udpDiscovery: false, port: 6101, urls: ["127.0.0.1:6100/rust-node"] } }
 		: udp
