@@ -9,8 +9,29 @@ use moleculer_rs_core::{PacketType, Result};
 
 use super::amqp_error;
 
-/// Idle queues expire after this long (JS `autoDeleteQueues`), in milliseconds.
+/// Idle queues expire after this long by default (JS `autoDeleteQueues`), in milliseconds.
 const QUEUE_EXPIRES_MS: u32 = 2 * 60 * 1000;
+
+/// The queue arguments the options change.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct QueueConfig {
+    /// `x-expires` of idle queues (JS `autoDeleteQueues`); `None`: they never expire.
+    pub(crate) expires_ms: Option<u32>,
+    /// `x-message-ttl` of event queues (JS `eventTimeToLive`).
+    pub(crate) event_ttl_ms: Option<u32>,
+    /// `x-message-ttl` of heartbeat queues (JS `heartbeatTimeToLive`).
+    pub(crate) heartbeat_ttl_ms: Option<u32>,
+}
+
+impl Default for QueueConfig {
+    fn default() -> Self {
+        Self {
+            expires_ms: Some(QUEUE_EXPIRES_MS),
+            event_ttl_ms: None,
+            heartbeat_ttl_ms: None,
+        }
+    }
+}
 
 /// Topics are `PREFIX.CMD` (broadcast) or `PREFIX.CMD.nodeID` (targeted).
 pub(crate) fn targeted(topic: &str) -> bool {
@@ -22,6 +43,7 @@ pub(crate) async fn bind_exchange(
     exchange: &str,
     queue: &str,
     kind: PacketType,
+    config: &QueueConfig,
 ) -> Result<()> {
     let options = ExchangeDeclareOptions {
         durable: true,
@@ -36,7 +58,7 @@ pub(crate) async fn bind_exchange(
         )
         .await
         .map_err(amqp_error)?;
-    declare_queue(channel, queue, kind).await?;
+    declare_queue(channel, queue, kind, config).await?;
     channel
         .queue_bind(
             queue.into(),
@@ -50,8 +72,13 @@ pub(crate) async fn bind_exchange(
 }
 
 /// Queue options by packet type, as in the JS `_getQueueOptions`.
-pub(crate) async fn declare_queue(channel: &Channel, queue: &str, kind: PacketType) -> Result<()> {
-    declare(channel, queue, kind, false).await
+pub(crate) async fn declare_queue(
+    channel: &Channel,
+    queue: &str,
+    kind: PacketType,
+    config: &QueueConfig,
+) -> Result<()> {
+    declare(channel, queue, kind, false, config).await
 }
 
 /// A `REQB` or `EVENTB` queue of `disable_balancer`: balanced request queues never expire.
@@ -59,19 +86,35 @@ pub(crate) async fn declare_balanced_queue(
     channel: &Channel,
     queue: &str,
     kind: PacketType,
+    config: &QueueConfig,
 ) -> Result<()> {
-    declare(channel, queue, kind, true).await
+    declare(channel, queue, kind, true, config).await
 }
 
-async fn declare(channel: &Channel, queue: &str, kind: PacketType, balanced: bool) -> Result<()> {
+async fn declare(
+    channel: &Channel,
+    queue: &str,
+    kind: PacketType,
+    balanced: bool,
+    config: &QueueConfig,
+) -> Result<()> {
+    // Requests and responses of a node, and events, expire when idle; the rest is auto-deleted.
     let expires = match kind {
         PacketType::Request => !balanced,
         PacketType::Response | PacketType::Event => true,
         _ => false,
     };
     let mut args = FieldTable::default();
-    if expires {
-        args.insert("x-expires".into(), AMQPValue::LongUInt(QUEUE_EXPIRES_MS));
+    if let (true, Some(ms)) = (expires, config.expires_ms) {
+        args.insert("x-expires".into(), AMQPValue::LongUInt(ms));
+    }
+    let ttl = match kind {
+        PacketType::Event => config.event_ttl_ms,
+        PacketType::Heartbeat => config.heartbeat_ttl_ms,
+        _ => None,
+    };
+    if let Some(ms) = ttl {
+        args.insert("x-message-ttl".into(), AMQPValue::LongUInt(ms));
     }
     let options = QueueDeclareOptions {
         durable: true,
