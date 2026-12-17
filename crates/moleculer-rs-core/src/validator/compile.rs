@@ -5,47 +5,61 @@ use std::collections::HashMap;
 use serde_json::{Map, Value, json};
 
 use super::messages::{STRING_KINDS, template};
-use super::{Kind, Rule, composite, container, formats, js, scalar, text};
+use super::{Kind, Rule, composite, container, formats, js, rules, scalar, text};
+
+pub(super) type Compiled<T> = Result<T, String>;
 
 /// The rule for a whole `params` schema.
-pub(super) fn root(schema: &Value) -> Rule {
+pub(super) fn root(schema: &Value) -> Compiled<Rule> {
     match schema {
         Value::Object(map) if !js::is_true(map, "$$root") => {
-            let obj = container::Obj::root(map);
-            Rule {
+            let obj = container::Obj::root(map)?;
+            Ok(Rule {
                 kind: Kind::Obj(obj),
                 ..Rule::default()
-            }
+            })
         }
         _ => compile(schema),
     }
 }
 
-pub(super) fn compile(schema: &Value) -> Rule {
+pub(super) fn compile(schema: &Value) -> Compiled<Rule> {
     match schema {
         Value::Array(list) => multi(list),
-        other => from_spec(&resolve(other)),
+        Value::String(_) | Value::Object(_) => from_spec(&resolve(schema)),
+        Value::Null => Err("Cannot read properties of null (reading '$$type')".into()),
+        _ => Err(unknown_type(None)),
     }
 }
 
 /// `schema.x || default` compiled as a rule.
-pub(super) fn compile_or(spec: &Map<String, Value>, key: &str, default: &str) -> Rule {
+pub(super) fn compile_or(spec: &Map<String, Value>, key: &str, default: &str) -> Compiled<Rule> {
     match spec.get(key).filter(|v| js::truthy(v)) {
         Some(v) => compile(v),
         None => compile(&json!(default)),
     }
 }
 
-fn multi(list: &[Value]) -> Rule {
-    let subs: Vec<Rule> = list.iter().map(compile).collect();
-    let optional = !subs.is_empty() && subs.iter().all(|r| r.optional);
-    let nullable = !subs.is_empty() && subs.iter().all(|r| r.nullable);
-    Rule {
+fn unknown_type(ty: Option<&str>) -> String {
+    format!(
+        "Invalid '{}' type in validator schema.",
+        ty.unwrap_or("undefined")
+    )
+}
+
+fn multi(list: &[Value]) -> Compiled<Rule> {
+    if list.is_empty() {
+        return Err("Invalid schema.".into());
+    }
+    let subs = list.iter().map(compile).collect::<Compiled<Vec<Rule>>>()?;
+    let optional = subs.iter().all(|r| r.optional);
+    let nullable = subs.iter().all(|r| r.nullable);
+    Ok(Rule {
         kind: Kind::Multi(subs),
         optional,
         nullable,
         ..Rule::default()
-    }
+    })
 }
 
 /// `resolveType` for a string or an object: the full spec map of the rule.
@@ -107,52 +121,88 @@ fn integral(v: Value) -> Value {
     }
 }
 
-fn from_spec(spec: &Map<String, Value>) -> Rule {
-    let ty = spec.get("type").and_then(Value::as_str).unwrap_or("any");
+fn from_spec(spec: &Map<String, Value>) -> Compiled<Rule> {
+    let ty = match spec.get("type") {
+        Some(Value::String(ty)) => ty.as_str(),
+        other => return Err(unknown_type(other.map(js::string_of).as_deref())),
+    };
     let kind = match ty {
-        "string" => Kind::Str(text::Str::new(spec)),
-        "email" => Kind::Email(formats::Email::new(spec)),
+        "string" => Kind::Str(text::Str::new(spec)?),
+        "email" => Kind::Email(formats::Email::new(spec)?),
         "url" => Kind::Url {
             empty: js::flag(spec, "empty"),
         },
-        "uuid" => Kind::Uuid(formats::Uuid::new(spec)),
+        "uuid" => Kind::Uuid(formats::Uuid::new(spec)?),
         "mac" => Kind::Mac,
         "luhn" => Kind::Luhn,
-        "currency" => Kind::Currency(spec.clone()),
+        "currency" => Kind::Currency(rules::currency(spec)?),
         "objectID" => Kind::ObjectId,
-        "number" => Kind::Num(scalar::Num::new(spec)),
+        "number" => Kind::Num(scalar::Num::new(spec)?),
         "boolean" => Kind::Bool {
             convert: js::is_true(spec, "convert"),
         },
         "date" => Kind::Date {
             convert: js::is_true(spec, "convert"),
         },
-        "enum" => Kind::Enum(scalar::EnumRule::new(spec)),
-        "equal" => Kind::Equal(scalar::Equal::new(spec)),
+        "enum" => Kind::Enum(scalar::EnumRule::new(spec)?),
+        "equal" => Kind::Equal(scalar::Equal::new(spec)?),
         "forbidden" => Kind::Forbidden {
             remove: js::flag(spec, "remove"),
         },
-        "object" => Kind::Obj(container::Obj::new(spec)),
-        "array" => Kind::Arr(container::Arr::new(spec)),
-        "tuple" => Kind::Tuple(composite::Tuple::new(spec)),
-        "record" => Kind::Record(composite::Record::new(spec)),
-        "multi" => {
-            let rules = spec.get("rules").and_then(Value::as_array);
-            Kind::Multi(rules.map_or_else(Vec::new, |l| l.iter().map(compile).collect()))
+        "object" => Kind::Obj(container::Obj::new(spec)?),
+        "array" => Kind::Arr(container::Arr::new(spec)?),
+        "tuple" => Kind::Tuple(composite::Tuple::new(spec)?),
+        "record" => Kind::Record(composite::Record::new(spec)?),
+        "multi" => Kind::Multi(multi_rules(spec.get("rules"))?),
+        "any" | "custom" => Kind::Any,
+        "function" => Kind::Function,
+        "class" => {
+            return Err("Invalid 'class' schema: instanceOf needs a JavaScript class".into());
         }
-        _ => Kind::Any,
+        other => return Err(unknown_type(Some(other))),
     };
-    Rule {
+    let label = spec.get("label").filter(|v| js::truthy(v));
+    Ok(Rule {
         kind,
         optional: js::is_true(spec, "optional"),
         nullable: js::is_true(spec, "nullable"),
         default: spec.get("default").filter(|v| !v.is_null()).cloned(),
-        messages: spec.get("messages").and_then(Value::as_object).map(|m| {
-            m.iter()
-                .map(|(k, v)| (k.clone(), js::to_string(v)))
-                .collect()
-        }),
+        messages: messages_of(spec.get("messages"))?,
+        label: label.map(js::to_string),
+        label_not_text: label.is_some_and(|l| !l.is_string()),
+    })
+}
+
+/// The `rules` of a `multi` rule: a missing list fails fastest-validator on `.length`.
+fn multi_rules(rules: Option<&Value>) -> Compiled<Vec<Rule>> {
+    match rules {
+        Some(Value::Array(list)) => list.iter().map(compile).collect(),
+        Some(Value::String(s)) if !s.is_empty() => {
+            let first: String = s.chars().take(1).collect();
+            Err(unknown_type(Some(&first)))
+        }
+        Some(Value::Null) | None => {
+            Err("Invalid 'multi' schema. The 'rules' field must be an array.".into())
+        }
+        Some(_) => Ok(Vec::new()),
     }
+}
+
+/// Custom `messages`: each is pasted between quotes into generated code, so `String(value)`
+/// with null as "null", and backslashes are escapes.
+fn messages_of(messages: Option<&Value>) -> Compiled<Option<HashMap<String, String>>> {
+    let Some(map) = messages.and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    // A message that cannot sit in a string literal only breaks the rules that use it;
+    // here it is kept as it is.
+    let text = |v: &Value| {
+        let raw = js::string_of(v);
+        js::unescape(&raw).unwrap_or(raw)
+    };
+    Ok(Some(
+        map.iter().map(|(k, v)| (k.clone(), text(v))).collect(),
+    ))
 }
 
 /// `patchKeyRuleMessages`: the key rule of a `record` says "key" where strings say "field".

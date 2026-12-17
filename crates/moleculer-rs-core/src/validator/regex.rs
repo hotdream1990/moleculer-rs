@@ -1,93 +1,141 @@
-// A small backtracking engine for the JS regex syntax `pattern` rules use: classes, groups,
-// alternation, greedy and lazy quantifiers, anchors, \b, back references and lookahead.
-// Lookbehind and named back references are not supported (the rule is then ignored).
+// A backtracking engine for the JS regex syntax that `pattern` rules and a few built-in rules
+// use: what `RegExp.prototype.test` answers for the flags `dgimsuvy`, with UTF-16 units
+// (code points with `u`), case folding, classes, groups, named and numbered back references,
+// lookahead and lookbehind, greedy and lazy quantifiers. A match attempt stops after a budget
+// of steps (see `regex_exec.rs`), so a pattern like `^(a+)+$` cannot hold a thread for long.
+// `\p{..}` knows only a few properties; the `v` flag has no set notation.
 
-use super::regex_parse::{Class, Item, Node, Parser, fold, is_line_end, is_word};
+use super::regex_class::{Class, Mode, canon};
+use super::regex_parse::{Node, nullable, parse};
 
-const MAX_STEPS: usize = 2_000_000;
-const MAX_INSTS: usize = 20_000;
+const MAX_INSTS: usize = 100_000;
 
-enum Inst {
-    Char(char),
+pub(super) enum One {
+    /// A character, folded when the `i` flag is on.
+    Char(u32),
     Any,
-    Class(Class),
+    Set(usize),
+}
+
+pub(super) enum Inst {
+    One(One, bool),
+    /// `min` to `max` repeats of a single character matcher, the greedy ones undoable.
+    Star {
+        one: One,
+        back: bool,
+        min: u32,
+        max: u32,
+        greedy: bool,
+    },
     Split(usize, usize),
     Jmp(usize),
     Save(usize),
+    /// Capture slots `lo..=hi` start a loop iteration unset.
+    Reset(usize, usize),
+    /// Fails an iteration that has not moved since the slot was saved.
+    Progress(usize),
     Bol,
     Eol,
     WordB(bool),
-    Look { negated: bool, end: usize },
+    Look {
+        negated: bool,
+        end: usize,
+    },
     LookEnd,
-    Backref(usize),
+    Backref(usize, bool),
     Match,
 }
 
-enum Frame {
-    Branch(usize, usize),
-    Cap(usize, usize),
-}
-
 pub(super) struct Regex {
-    prog: Vec<Inst>,
-    ncap: usize,
-    icase: bool,
-    multiline: bool,
-    dotall: bool,
+    pub(super) prog: Vec<Inst>,
+    pub(super) sets: Vec<Class>,
+    pub(super) slots: usize,
+    pub(super) mode: Mode,
+    pub(super) multiline: bool,
+    pub(super) dotall: bool,
+    pub(super) sticky: bool,
+    /// The program starts with `^` and no `m` flag: only the start of the text can match.
+    pub(super) anchored: bool,
     /// `pattern.toString()`, e.g. `/^a+$/i`.
     pub literal: String,
 }
 
 struct Compiler {
     prog: Vec<Inst>,
+    sets: Vec<Class>,
+    mode: Mode,
+    next_slot: usize,
 }
 
-fn split(body: usize, out: usize, greedy: bool) -> Inst {
-    if greedy {
-        Inst::Split(body, out)
-    } else {
-        Inst::Split(out, body)
-    }
+type Res = Result<(), String>;
+
+fn too_large() -> String {
+    "Regular expression too large".into()
 }
 
 impl Compiler {
-    fn emit(&mut self, node: &Node) -> Option<()> {
-        if self.prog.len() > MAX_INSTS {
-            return None;
+    fn push(&mut self, inst: Inst) -> Res {
+        if self.prog.len() >= MAX_INSTS {
+            return Err(too_large());
         }
+        self.prog.push(inst);
+        Ok(())
+    }
+
+    fn one(&mut self, node: &Node) -> Option<One> {
+        Some(match node {
+            Node::Char(c) if self.mode.icase => One::Char(canon(*c, self.mode)),
+            Node::Char(c) => One::Char(*c),
+            Node::Any => One::Any,
+            Node::Set(class) => {
+                self.sets.push(class.clone());
+                One::Set(self.sets.len() - 1)
+            }
+            _ => return None,
+        })
+    }
+
+    fn emit(&mut self, node: &Node, back: bool) -> Res {
         match node {
             Node::Empty => {}
-            Node::Char(c) => self.prog.push(Inst::Char(*c)),
-            Node::Any => self.prog.push(Inst::Any),
-            Node::Class(c) => {
-                let items = c.items.iter().map(copy_item).collect();
-                self.prog.push(Inst::Class(Class {
-                    negated: c.negated,
-                    items,
-                }));
+            Node::Char(_) | Node::Any | Node::Set(_) => {
+                let one = self.one(node).ok_or_else(too_large)?;
+                self.push(Inst::One(one, back))?;
             }
-            Node::Bol => self.prog.push(Inst::Bol),
-            Node::Eol => self.prog.push(Inst::Eol),
-            Node::WordB(neg) => self.prog.push(Inst::WordB(*neg)),
-            Node::Backref(n) => self.prog.push(Inst::Backref(*n)),
-            Node::Seq(list) => list.iter().try_for_each(|n| self.emit(n))?,
+            Node::Bol => self.push(Inst::Bol)?,
+            Node::Eol => self.push(Inst::Eol)?,
+            Node::WordB(neg) => self.push(Inst::WordB(*neg))?,
+            Node::Backref(n) => self.push(Inst::Backref(*n, back))?,
+            Node::Seq(list) => match back {
+                false => list.iter().try_for_each(|n| self.emit(n, back))?,
+                true => list.iter().rev().try_for_each(|n| self.emit(n, back))?,
+            },
             Node::Group(inner, index) => {
-                if let Some(k) = index {
-                    self.prog.push(Inst::Save(2 * k));
+                // Matching backwards meets the end of the group first.
+                let (open, close) = index.map_or((0, 0), |k| match back {
+                    false => (2 * k, 2 * k + 1),
+                    true => (2 * k + 1, 2 * k),
+                });
+                if index.is_some() {
+                    self.push(Inst::Save(open))?;
                 }
-                self.emit(inner)?;
-                if let Some(k) = index {
-                    self.prog.push(Inst::Save(2 * k + 1));
+                self.emit(inner, back)?;
+                if index.is_some() {
+                    self.push(Inst::Save(close))?;
                 }
             }
-            Node::Look(inner, negated) => {
+            Node::Look {
+                body,
+                ahead,
+                negated,
+            } => {
                 let at = self.prog.len();
-                self.prog.push(Inst::Look {
+                self.push(Inst::Look {
                     negated: *negated,
                     end: 0,
-                });
-                self.emit(inner)?;
-                self.prog.push(Inst::LookEnd);
+                })?;
+                self.emit(body, !*ahead)?;
+                self.push(Inst::LookEnd)?;
                 self.prog[at] = Inst::Look {
                     negated: *negated,
                     end: self.prog.len(),
@@ -97,13 +145,14 @@ impl Compiler {
                 let mut jumps = Vec::new();
                 for (i, alt) in list.iter().enumerate() {
                     let split = self.prog.len();
-                    if i + 1 < list.len() {
-                        self.prog.push(Inst::Split(split + 1, 0));
+                    let last = i + 1 == list.len();
+                    if !last {
+                        self.push(Inst::Split(split + 1, 0))?;
                     }
-                    self.emit(alt)?;
-                    if i + 1 < list.len() {
+                    self.emit(alt, back)?;
+                    if !last {
                         jumps.push(self.prog.len());
-                        self.prog.push(Inst::Jmp(0));
+                        self.push(Inst::Jmp(0))?;
                         self.prog[split] = Inst::Split(split + 1, self.prog.len());
                     }
                 }
@@ -112,46 +161,82 @@ impl Compiler {
                     self.prog[j] = Inst::Jmp(end);
                 }
             }
-            Node::Rep(inner, min, max, greedy) => self.rep(inner, *min, *max, *greedy)?,
+            Node::Rep {
+                node,
+                min,
+                max,
+                greedy,
+                groups,
+            } => self.rep(node, (*min, *max, *greedy), *groups, back)?,
         }
-        Some(())
+        Ok(())
     }
 
-    fn rep(&mut self, inner: &Node, min: u32, max: Option<u32>, greedy: bool) -> Option<()> {
-        for _ in 0..min {
-            self.emit(inner)?;
+    fn rep(
+        &mut self,
+        inner: &Node,
+        count: (u32, Option<u32>, bool),
+        groups: (usize, usize),
+        back: bool,
+    ) -> Res {
+        let (min, max, greedy) = count;
+        if let Some(one) = self.one(inner) {
+            let max = max.unwrap_or(u32::MAX);
+            return self.push(Inst::Star {
+                one,
+                back,
+                min,
+                max,
+                greedy,
+            });
         }
+        // One iteration: its capture groups unset first, and a check that it moved when it
+        // may match nothing, which only the iterations past `min` need.
+        let slot = self.next_slot;
+        self.next_slot += 1;
+        let iteration = |me: &mut Self, check: bool| -> Res {
+            if groups.0 <= groups.1 {
+                me.push(Inst::Reset(2 * groups.0, 2 * groups.1 + 1))?;
+            }
+            let progress = check && nullable(inner);
+            if progress {
+                me.push(Inst::Save(slot))?;
+            }
+            me.emit(inner, back)?;
+            if progress {
+                me.push(Inst::Progress(slot))?;
+            }
+            Ok(())
+        };
+        for _ in 0..min {
+            iteration(self, false)?;
+        }
+        let split = |first: usize, out: usize| match greedy {
+            true => Inst::Split(first, out),
+            false => Inst::Split(out, first),
+        };
         match max {
             None => {
                 let at = self.prog.len();
-                self.prog.push(Inst::Jmp(0));
-                self.emit(inner)?;
-                self.prog.push(Inst::Jmp(at));
-                self.prog[at] = split(at + 1, self.prog.len(), greedy);
+                self.push(Inst::Jmp(0))?;
+                iteration(self, true)?;
+                self.push(Inst::Jmp(at))?;
+                self.prog[at] = split(at + 1, self.prog.len());
             }
             Some(max) => {
                 let mut splits = Vec::new();
                 for _ in min..max {
                     splits.push(self.prog.len());
-                    self.prog.push(Inst::Jmp(0));
-                    self.emit(inner)?;
+                    self.push(Inst::Jmp(0))?;
+                    iteration(self, true)?;
                 }
                 let end = self.prog.len();
                 for at in splits {
-                    self.prog[at] = split(at + 1, end, greedy);
+                    self.prog[at] = split(at + 1, end);
                 }
             }
         }
-        Some(())
-    }
-}
-
-fn copy_item(item: &Item) -> Item {
-    match item {
-        Item::Range(a, b) => Item::Range(*a, *b),
-        Item::Digit(n) => Item::Digit(*n),
-        Item::Word(n) => Item::Word(*n),
-        Item::Space(n) => Item::Space(*n),
+        Ok(())
     }
 }
 
@@ -164,6 +249,8 @@ fn literal(source: &str, flags: &str) -> String {
             '/' if !escaped && !in_class => out.push_str("\\/"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
             _ => out.push(c),
         }
         match c {
@@ -181,138 +268,55 @@ fn literal(source: &str, flags: &str) -> String {
     out
 }
 
-impl Regex {
-    pub fn new(source: &str, flags: &str) -> Option<Self> {
-        let mut parser = Parser {
-            chars: source.chars().collect(),
-            pos: 0,
-            ncap: 0,
-        };
-        let ast = parser.alt()?;
-        if parser.pos != parser.chars.len() {
-            return None;
+/// `new RegExp(source, flags)`: the flags must be known, once each, and not both `u` and `v`.
+fn check_flags(flags: &str) -> Res {
+    let mut seen = String::new();
+    for f in flags.chars() {
+        if !"dgimsuvy".contains(f) || seen.contains(f) {
+            return Err(format!(
+                "Invalid flags supplied to RegExp constructor '{flags}'"
+            ));
         }
-        let mut compiler = Compiler { prog: Vec::new() };
-        compiler.emit(&ast)?;
-        compiler.prog.push(Inst::Match);
-        Some(Self {
+        seen.push(f);
+    }
+    match seen.contains('u') && seen.contains('v') {
+        true => Err(format!(
+            "Invalid flags supplied to RegExp constructor '{flags}'"
+        )),
+        false => Ok(()),
+    }
+}
+
+impl Regex {
+    pub fn new(source: &str, flags: &str) -> Result<Self, String> {
+        check_flags(flags)?;
+        let has = |f: char| flags.contains(f);
+        let mode = Mode {
+            icase: has('i'),
+            unicode: has('u') || has('v'),
+        };
+        let invalid = |why: String| format!("Invalid regular expression: /{source}/{flags}: {why}");
+        let parsed = parse(source, mode.unicode, has('v')).map_err(invalid)?;
+        let slots = 2 * (parsed.groups + 1);
+        let mut compiler = Compiler {
+            prog: Vec::new(),
+            sets: Vec::new(),
+            mode,
+            next_slot: slots,
+        };
+        compiler.emit(&parsed.node, false).map_err(invalid)?;
+        compiler.push(Inst::Match).map_err(invalid)?;
+        let multiline = has('m');
+        Ok(Self {
+            anchored: !multiline && matches!(compiler.prog.first(), Some(Inst::Bol)),
             prog: compiler.prog,
-            ncap: parser.ncap,
-            icase: flags.contains('i'),
-            multiline: flags.contains('m'),
-            dotall: flags.contains('s'),
+            sets: compiler.sets,
+            slots: compiler.next_slot,
+            mode,
+            multiline,
+            dotall: has('s'),
+            sticky: has('y'),
             literal: literal(source, flags),
         })
-    }
-
-    /// `regex.test(text)`.
-    pub fn is_match(&self, text: &str) -> bool {
-        let chars: Vec<char> = text.chars().collect();
-        let (mut steps, mut caps) = (0, vec![usize::MAX; 2 * (self.ncap + 1)]);
-        (0..=chars.len()).any(|start| {
-            caps.fill(usize::MAX);
-            self.run(0, &chars, start, &mut caps, &mut steps).is_some()
-        })
-    }
-
-    fn same(&self, a: char, b: char) -> bool {
-        a == b || (self.icase && fold(a) == fold(b))
-    }
-
-    fn run(
-        &self,
-        start: usize,
-        chars: &[char],
-        from: usize,
-        caps: &mut [usize],
-        steps: &mut usize,
-    ) -> Option<usize> {
-        let (mut pc, mut i) = (start, from);
-        let mut stack: Vec<Frame> = Vec::new();
-        loop {
-            *steps += 1;
-            if *steps > MAX_STEPS {
-                return None;
-            }
-            let at = chars.get(i).copied();
-            let ok = match &self.prog[pc] {
-                Inst::Match | Inst::LookEnd => return Some(i),
-                Inst::Char(c) => at
-                    .is_some_and(|a| self.same(a, *c))
-                    .then(|| (pc + 1, i + 1)),
-                Inst::Any => at
-                    .is_some_and(|a| self.dotall || !is_line_end(a))
-                    .then(|| (pc + 1, i + 1)),
-                Inst::Class(cls) => at
-                    .is_some_and(|a| {
-                        cls.has(a)
-                            || (self.icase
-                                && (cls.has(fold(a)) || a.to_uppercase().any(|u| cls.has(u))))
-                    })
-                    .then(|| (pc + 1, i + 1)),
-                Inst::Split(a, b) => {
-                    stack.push(Frame::Branch(*b, i));
-                    Some((*a, i))
-                }
-                Inst::Jmp(t) => Some((*t, i)),
-                Inst::Save(n) => {
-                    stack.push(Frame::Cap(*n, caps[*n]));
-                    caps[*n] = i;
-                    Some((pc + 1, i))
-                }
-                Inst::Bol => {
-                    let hit = i == 0 || (self.multiline && is_line_end(chars[i - 1]));
-                    hit.then_some((pc + 1, i))
-                }
-                Inst::Eol => {
-                    let hit = at.is_none() || (self.multiline && at.is_some_and(is_line_end));
-                    hit.then_some((pc + 1, i))
-                }
-                Inst::WordB(neg) => {
-                    let before = i > 0 && is_word(chars[i - 1]);
-                    let after = at.is_some_and(is_word);
-                    ((before != after) != *neg).then_some((pc + 1, i))
-                }
-                Inst::Backref(n) => self.backref(*n, chars, i, caps).map(|j| (pc + 1, j)),
-                Inst::Look { negated, end } => {
-                    let mut sub = caps.to_owned();
-                    let hit = self.run(pc + 1, chars, i, &mut sub, steps).is_some();
-                    if hit && !*negated {
-                        for (n, v) in sub.iter().enumerate() {
-                            if caps[n] != *v {
-                                stack.push(Frame::Cap(n, caps[n]));
-                                caps[n] = *v;
-                            }
-                        }
-                    }
-                    (hit != *negated).then_some((*end, i))
-                }
-            };
-            match ok {
-                Some((p, j)) => (pc, i) = (p, j),
-                None => loop {
-                    match stack.pop()? {
-                        Frame::Cap(n, old) => caps[n] = old,
-                        Frame::Branch(p, j) => {
-                            (pc, i) = (p, j);
-                            break;
-                        }
-                    }
-                },
-            }
-        }
-    }
-
-    fn backref(&self, n: usize, chars: &[char], i: usize, caps: &[usize]) -> Option<usize> {
-        let (Some(&s), Some(&e)) = (caps.get(2 * n), caps.get(2 * n + 1)) else {
-            return Some(i);
-        };
-        if s == usize::MAX || e == usize::MAX || e < s {
-            return Some(i);
-        }
-        let len = e - s;
-        let same =
-            i + len <= chars.len() && (0..len).all(|k| self.same(chars[s + k], chars[i + k]));
-        same.then_some(i + len)
     }
 }

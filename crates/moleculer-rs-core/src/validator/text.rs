@@ -4,6 +4,7 @@ use std::borrow::Cow;
 
 use serde_json::{Map, Value, json};
 
+use super::compile::Compiled;
 use super::regex::Regex;
 use super::{Path, Rule, fail, js};
 
@@ -27,9 +28,10 @@ pub(super) struct Str {
     min: Num,
     max: Num,
     length: Num,
-    pattern: Option<Regex>,
+    pattern: Option<Pattern>,
     contains: Option<String>,
-    enumv: Option<Vec<Value>>,
+    /// The allowed values, and their joined text as `expected`.
+    enumv: Option<(Vec<Value>, String)>,
     numeric: bool,
     alpha: bool,
     alphanum: bool,
@@ -39,27 +41,64 @@ pub(super) struct Str {
     base64: bool,
 }
 
+/// JS strings are at most 2^29 - 24 units long: `padStart(n)` throws beyond it.
+const MAX_STRING: f64 = 536_870_888.0;
+
+struct Pattern {
+    re: Regex,
+    /// `pattern.toString()` as the error shows it.
+    expected: String,
+}
+
 impl Str {
-    pub(super) fn new(spec: &Map<String, Value>) -> Self {
-        let pad = |k| js::flag(spec, k).then(|| js::to_number(&spec[k]));
-        let pattern = spec.get("pattern").and_then(Value::as_str).and_then(|p| {
-            let flags = spec
-                .get("patternFlags")
-                .map(js::to_string)
-                .unwrap_or_default();
-            Regex::new(p, &flags)
-        });
+    pub(super) fn new(spec: &Map<String, Value>) -> Compiled<Self> {
+        let pad = |k: &str| -> Compiled<Option<f64>> {
+            let Some(v) = spec.get(k).filter(|v| js::truthy(v)) else {
+                return Ok(None);
+            };
+            match js::literal_number(v) {
+                Ok((n, _)) if n <= MAX_STRING => Ok(Some(n)),
+                _ => Err(format!("Invalid string length for '{k}'")),
+            }
+        };
+        let pattern = match spec.get("pattern").filter(|v| !v.is_null()) {
+            None => None,
+            Some(Value::String(p)) => {
+                let flags = spec
+                    .get("patternFlags")
+                    .map(js::string_of)
+                    .unwrap_or_default();
+                let re = Regex::new(p, &flags)?;
+                let expected = js::unescape(&re.literal.replace('"', "\\\""))?;
+                Some(Pattern { re, expected })
+            }
+            Some(_) => return Err("Invalid 'pattern': it must be a string".into()),
+        };
         let empty = match spec.get("empty") {
             Some(Value::Bool(b)) => Some(*b),
             _ => None,
         };
-        Self {
+        let enumv = match spec.get("enum").filter(|v| !v.is_null()) {
+            None => None,
+            Some(Value::Array(list)) => {
+                Some((list.clone(), js::unescape(&super::container::join(list))?))
+            }
+            Some(_) => {
+                return Err("Invalid 'string' schema. The 'enum' field must be an array.".into());
+            }
+        };
+        let contains = spec
+            .get("contains")
+            .filter(|v| !v.is_null())
+            .map(|v| js::unescape(&js::to_string(v)))
+            .transpose()?;
+        Ok(Self {
             convert: js::is_true(spec, "convert"),
             trim: js::flag(spec, "trim"),
             trim_left: js::flag(spec, "trimLeft"),
             trim_right: js::flag(spec, "trimRight"),
-            pad_start: pad("padStart"),
-            pad_end: pad("padEnd"),
+            pad_start: pad("padStart")?,
+            pad_end: pad("padEnd")?,
             pad_char: spec
                 .get("padChar")
                 .filter(|v| !v.is_null())
@@ -69,15 +108,12 @@ impl Str {
             locale_lowercase: js::flag(spec, "localeLowercase"),
             locale_uppercase: js::flag(spec, "localeUppercase"),
             empty,
-            min: js::num_opt(spec, "min"),
-            max: js::num_opt(spec, "max"),
-            length: js::num_opt(spec, "length"),
+            min: js::num_opt(spec, "min")?,
+            max: js::num_opt(spec, "max")?,
+            length: js::num_opt(spec, "length")?,
             pattern,
-            contains: spec
-                .get("contains")
-                .filter(|v| !v.is_null())
-                .map(|v| js::unescape(&js::to_string(v))),
-            enumv: spec.get("enum").and_then(Value::as_array).cloned(),
+            contains,
+            enumv,
             numeric: js::is_true(spec, "numeric"),
             alpha: js::is_true(spec, "alpha"),
             alphanum: js::is_true(spec, "alphanum"),
@@ -85,7 +121,7 @@ impl Str {
             hex: js::is_true(spec, "hex"),
             single_line: js::is_true(spec, "singleLine"),
             base64: js::is_true(spec, "base64"),
-        }
+        })
     }
 
     fn sanitize<'a>(&self, orig: &str) -> Cow<'a, str> {
@@ -178,29 +214,20 @@ impl Str {
                 err(kind, Some(expected.clone()), Some(json!(len)));
             }
         }
-        if let Some(re) = &self.pattern
-            && !re.is_match(s)
+        if let Some(p) = &self.pattern
+            && !p.re.is_match(s)
         {
-            err(
-                "stringPattern",
-                Some(json!(js::unescape(&re.literal.replace('"', "\\\"")))),
-                origin(),
-            );
+            err("stringPattern", Some(json!(p.expected)), origin());
         }
         if let Some(text) = &self.contains
             && !s.contains(text.as_str())
         {
             err("stringContains", Some(json!(text)), origin());
         }
-        if let Some(list) = &self.enumv
+        if let Some((list, joined)) = &self.enumv
             && !list.iter().any(|v| v.as_str() == Some(s))
         {
-            let joined = list
-                .iter()
-                .map(js::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
-            err("stringEnum", Some(json!(js::unescape(&joined))), origin());
+            err("stringEnum", Some(json!(joined)), origin());
         }
         let class = |ok: fn(u8) -> bool| !s.is_empty() && s.bytes().all(ok);
         let failed = [

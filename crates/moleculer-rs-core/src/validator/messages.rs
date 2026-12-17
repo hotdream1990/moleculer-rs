@@ -95,7 +95,7 @@ pub(super) fn template(kind: &str) -> &'static str {
 }
 
 /// `String.prototype.replace(/token/g, repl)`: `$$`, `$&`, `` $` `` and `$'` are special.
-fn replace_all(s: &str, token: &str, repl: &str) -> String {
+pub(super) fn replace_all(s: &str, token: &str, repl: &str) -> String {
     if !repl.contains('$') || !s.contains(token) {
         return s.replace(token, repl);
     }
@@ -124,7 +124,7 @@ fn replace_all(s: &str, token: &str, repl: &str) -> String {
     out
 }
 
-/// Pushes one error item: `type`, `message`, `field`, `expected`, `actual`.
+/// Pushes one error item: `type`, `message`, `field`, `expected`, `actual`, `label`.
 /// `None` is `undefined` (key omitted); `Some(Null)` keeps an explicit null.
 pub(super) fn fail(
     rule: &Rule,
@@ -138,7 +138,7 @@ pub(super) fn fail(
     let template = custom.map_or_else(|| template(kind), String::as_str);
     let field = path.render();
     let text = |v: &Option<Value>| v.as_ref().map(js::to_string).unwrap_or_default();
-    let message = replace_all(template, "{field}", &field);
+    let message = replace_all(template, "{field}", path.label.unwrap_or(&field));
     let message = replace_all(&message, "{expected}", &text(&expected));
     let message = replace_all(&message, "{actual}", &text(&actual));
     let mut e = Map::new();
@@ -152,6 +152,9 @@ pub(super) fn fail(
     }
     if let Some(actual) = actual {
         e.insert("actual".into(), actual);
+    }
+    if let Some(label) = path.label {
+        e.insert("label".into(), json!(label));
     }
     errors.push(Value::Object(e));
 }

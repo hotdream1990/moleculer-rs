@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::compile::{compile, compile_or, patch_key_messages};
+use super::compile::{Compiled, compile, compile_or, patch_key_messages};
 use super::{Path, Rule, check, check_at, fail, js};
 
 pub(super) struct Tuple {
@@ -11,15 +11,25 @@ pub(super) struct Tuple {
 }
 
 impl Tuple {
-    pub(super) fn new(spec: &Map<String, Value>) -> Self {
-        let items = spec
-            .get("items")
-            .and_then(Value::as_array)
-            .filter(|l| !l.is_empty());
-        Self {
+    pub(super) fn new(spec: &Map<String, Value>) -> Compiled<Self> {
+        let items = match spec.get("items").filter(|v| !v.is_null()) {
+            None => None,
+            Some(Value::Array(list)) if list.is_empty() => {
+                return Err(
+                    "Invalid 'tuple' schema. The 'items' field must not be an empty array.".into(),
+                );
+            }
+            Some(Value::Array(list)) => {
+                Some(list.iter().map(compile).collect::<Compiled<Vec<_>>>()?)
+            }
+            Some(_) => {
+                return Err("Invalid 'tuple' schema. The 'items' field must be an array.".into());
+            }
+        };
+        Ok(Self {
             empty_false: js::is_false(spec, "empty"),
-            items: items.map(|l| l.iter().map(compile).collect()),
-        }
+            items,
+        })
     }
 
     pub(super) fn run(
@@ -66,13 +76,13 @@ pub(super) struct Record {
 }
 
 impl Record {
-    pub(super) fn new(spec: &Map<String, Value>) -> Self {
-        let mut key = compile_or(spec, "key", "string");
+    pub(super) fn new(spec: &Map<String, Value>) -> Compiled<Self> {
+        let mut key = compile_or(spec, "key", "string")?;
         patch_key_messages(&mut key);
-        Self {
+        Ok(Self {
             key: Box::new(key),
-            value: Box::new(compile_or(spec, "value", "any")),
-        }
+            value: Box::new(compile_or(spec, "value", "any")?),
+        })
     }
 
     pub(super) fn run(&self, rule: &Rule, value: &mut Value, path: &Path, errors: &mut Vec<Value>) {
@@ -104,6 +114,8 @@ pub(super) fn multi(
     errors: &mut Vec<Value>,
 ) {
     let mut all = Vec::new();
+    // The sub-rules are not given the label.
+    let path = &path.labelled(None);
     for sub in subs {
         let (mut slot, mut found) = (Some(value.clone()), Vec::new());
         check(sub, &mut slot, path, parent, &mut found);

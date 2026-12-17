@@ -2,7 +2,10 @@
 
 use serde_json::{Map, Value};
 
-use super::{Kind, Path, Rule, fail};
+use super::compile::Compiled;
+use super::messages::replace_all;
+use super::regex::Regex;
+use super::{Kind, Path, Rule, fail, js};
 
 pub(super) fn run(rule: &Rule, value: &Value, path: &Path, errors: &mut Vec<Value>) {
     let (kind, ok) = match (&rule.kind, value.as_str()) {
@@ -11,7 +14,7 @@ pub(super) fn run(rule: &Rule, value: &Value, path: &Path, errors: &mut Vec<Valu
         }
         (Kind::Mac, Some(s)) => ("mac", mac_ok(s)),
         (Kind::Luhn, Some(s)) => ("luhn", luhn_ok(s)),
-        (Kind::Currency(spec), s) => ("currency", s.is_some_and(|s| currency_ok(spec, s))),
+        (Kind::Currency(re), s) => ("currency", s.is_some_and(|s| re.is_match(s))),
         (_, s) => (
             "objectID",
             s.is_some_and(|s| s.len() == 24 && s.bytes().all(|b| b.is_ascii_hexdigit())),
@@ -52,66 +55,41 @@ fn luhn_ok(s: &str) -> bool {
     sum > 0 && sum.is_multiple_of(10)
 }
 
-fn currency_ok(spec: &Map<String, Value>, s: &str) -> bool {
-    let text = |k: &str, d: &'static str| {
-        let v = spec.get(k).and_then(Value::as_str);
-        v.filter(|v| !v.is_empty()).unwrap_or(d).to_owned()
-    };
-    let (ts, ds, sym) = (
-        text("thousandSeparator", ","),
-        text("decimalSeparator", "."),
-        text("currencySymbol", ""),
-    );
-    let optional = !matches!(
-        spec.get("symbolOptional"),
-        None | Some(Value::Null | Value::Bool(false))
-    );
-    if !s.bytes().any(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    let syms: Vec<&str> = match (sym.is_empty(), optional) {
-        (true, _) => vec![""],
-        (false, true) => vec![sym.as_str(), ""],
-        (false, false) => vec![sym.as_str()],
-    };
-    let amount = |r: &str| amount_ok(r, &ts, &ds);
-    syms.iter().any(|sy| {
-        let before = ["-", ""].iter().any(|m| {
-            let rest = s.strip_prefix(m).and_then(|r| r.strip_prefix(sy));
-            rest.is_some_and(amount)
-        });
-        let after = s
-            .strip_prefix(sy)
-            .is_some_and(|r| amount(r) || r.strip_prefix('-').is_some_and(amount));
-        before || after
-    })
-}
+const CURRENCY: &str = r"(?=.*\d)^(-?~1|~1-?)(([0-9]\d{0,2}(~2\d{3})*)|0)?(\~3\d{1,2})?$";
 
-// `([0-9]\d{0,2}(TS\d{3})*)?(DS\d{1,2})?` matched against the whole string.
-fn amount_ok(r: &str, ts: &str, ds: &str) -> bool {
-    let digits = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
-    let tail = |t: &str| {
-        t.is_empty()
-            || t.strip_prefix(ds)
-                .is_some_and(|d| (1..=2).contains(&d.len()) && digits(d))
+/// The regex fastest-validator builds from the options: the separators and the symbol go in
+/// as regex source, so "." matches any character, as it does there.
+pub(super) fn currency(spec: &Map<String, Value>) -> Compiled<Regex> {
+    if let Some(custom) = spec.get("customRegex").filter(|v| js::truthy(v)) {
+        let literal = js::to_string(custom);
+        let end = literal
+            .rfind('/')
+            .filter(|end| literal.starts_with('/') && *end > 0);
+        let Some(end) = end else {
+            return Err(format!(
+                "Invalid 'customRegex': {literal} is not a regex literal"
+            ));
+        };
+        return Regex::new(&literal[1..end], &literal[end + 1..]);
+    }
+    let text = |key: &str, default: &str| match spec.get(key).filter(|v| js::truthy(v)) {
+        Some(v) => js::to_string(v),
+        None => default.to_owned(),
     };
-    tail(r)
-        || (1..=3).any(|k| {
-            if !r.get(..k).is_some_and(digits) {
-                return false;
-            }
-            let mut rest = &r[k..];
-            loop {
-                if tail(rest) {
-                    return true;
-                }
-                match rest
-                    .strip_prefix(ts)
-                    .filter(|g| g.get(..3).is_some_and(digits))
-                {
-                    Some(g) => rest = &g[3..],
-                    None => return false,
-                }
-            }
-        })
+    let symbol = spec.get("currencySymbol").filter(|v| js::truthy(v));
+    let symbol = match symbol {
+        Some(sym) => {
+            let optional = if js::flag(spec, "symbolOptional") {
+                "?"
+            } else {
+                ""
+            };
+            format!("\\{}{optional}", js::to_string(sym))
+        }
+        None => String::new(),
+    };
+    let source = replace_all(CURRENCY, "~1", &symbol);
+    let source = source.replacen("~2", &text("thousandSeparator", ","), 1);
+    let source = source.replacen("~3", &text("decimalSeparator", "."), 1);
+    Regex::new(&source, "")
 }

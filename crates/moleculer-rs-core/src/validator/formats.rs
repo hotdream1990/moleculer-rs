@@ -2,6 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
+use super::compile::Compiled;
 use super::regex::Regex;
 use super::{Path, Rule, fail, js};
 
@@ -18,15 +19,15 @@ pub(super) struct Email {
 const PRECISE: &str = r#"^(([^<>()[\]\\.,;:\s@"]+(\.[^<>()[\]\\.,;:\s@"]+)*)|(".+"))@((\[[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\])|(([a-zA-Z\-0-9]+\.)+[a-zA-Z]{2,}))$"#;
 
 impl Email {
-    pub(super) fn new(spec: &Map<String, Value>) -> Self {
+    pub(super) fn new(spec: &Map<String, Value>) -> Compiled<Self> {
         let precise = spec.get("mode") == Some(&json!("precise"));
-        Self {
+        Ok(Self {
             empty: js::flag(spec, "empty"),
             normalize: js::flag(spec, "normalize"),
-            min: js::num_opt(spec, "min"),
-            max: js::num_opt(spec, "max"),
-            precise: precise.then(|| Regex::new(PRECISE, "")).flatten(),
-        }
+            min: js::num_opt(spec, "min")?,
+            max: js::num_opt(spec, "max")?,
+            precise: precise.then(|| Regex::new(PRECISE, "")).transpose()?,
+        })
     }
 
     pub(super) fn run(&self, rule: &Rule, value: &mut Value, path: &Path, errors: &mut Vec<Value>) {
@@ -109,17 +110,23 @@ pub(super) fn url(rule: &Rule, empty: bool, value: &Value, path: &Path, errors: 
 }
 
 pub(super) struct Uuid {
-    version: Option<Value>,
+    /// The version the UUID must have, as `expected` shows it.
+    version: Option<(f64, Value)>,
 }
 
 impl Uuid {
-    pub(super) fn new(spec: &Map<String, Value>) -> Self {
+    pub(super) fn new(spec: &Map<String, Value>) -> Compiled<Self> {
+        // `parseInt(schema.version) < 9` decides, then the value is pasted into code.
         let wanted = spec
             .get("version")
             .filter(|v| parse_int(v).is_some_and(|n| n < 9.0));
-        Self {
-            version: wanted.cloned(),
-        }
+        let version = match wanted {
+            Some(v) => {
+                Some(js::literal_number(v).map_err(|()| format!("Invalid 'version' option: {v}"))?)
+            }
+            None => None,
+        };
+        Ok(Self { version })
     }
 
     pub(super) fn run(&self, rule: &Rule, value: &Value, path: &Path, errors: &mut Vec<Value>) {
@@ -130,11 +137,11 @@ impl Uuid {
         let Some(version) = parse_uuid(s) else {
             return fail(rule, errors, "uuid", path, None, actual());
         };
-        if let Some(want) = &self.version
-            && want.as_f64() != Some(f64::from(version))
+        if let Some((want, shown)) = &self.version
+            && *want != f64::from(version)
         {
             let got = Some(json!(version));
-            return fail(rule, errors, "uuidVersion", path, Some(want.clone()), got);
+            return fail(rule, errors, "uuidVersion", path, Some(shown.clone()), got);
         }
         let variant = s.as_bytes()[19].to_ascii_lowercase();
         if matches!(version, 3 | 4 | 5 | 7 | 8) && !matches!(variant, b'8' | b'9' | b'a' | b'b') {

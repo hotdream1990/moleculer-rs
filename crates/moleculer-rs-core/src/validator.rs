@@ -2,7 +2,9 @@
 // rules any, string, number, boolean, date, object, array, email, enum, equal, forbidden, uuid,
 // url, multi, record, tuple, mac, luhn, currency and objectID, with `$$type`, `$$root`,
 // `$$strict`, `nullable`, `default`, custom `messages` and the shorthand strings.
-// `custom`, `class` and `function` rules, and unknown types, are accepted as `any`.
+// `custom` is `any`; `function` fails every value (JSON has no functions) and `class` needs a
+// JS class, so it does not compile. A schema fastest-validator would refuse to compile makes
+// every call of the action fail with a `ServiceSchemaError`, and is logged when it is wrapped.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,6 +19,9 @@ mod formats;
 mod js;
 mod messages;
 mod regex;
+mod regex_class;
+mod regex_escape;
+mod regex_exec;
 mod regex_parse;
 mod rules;
 mod scalar;
@@ -34,6 +39,10 @@ struct Rule {
     default: Option<Value>,
     /// Custom `messages` of the rule, by error type.
     messages: Option<HashMap<String, String>>,
+    /// `label`, shown in the messages of the errors it is the field of.
+    label: Option<String>,
+    /// A `label` that is not a string; as a property label it does not compile.
+    label_not_text: bool,
 }
 
 #[derive(Default)]
@@ -48,7 +57,7 @@ enum Kind {
     Uuid(formats::Uuid),
     Mac,
     Luhn,
-    Currency(Map<String, Value>),
+    Currency(regex::Regex),
     ObjectId,
     Num(scalar::Num),
     Bool {
@@ -62,6 +71,7 @@ enum Kind {
     Forbidden {
         remove: bool,
     },
+    Function,
     Obj(container::Obj),
     Arr(container::Arr),
     Tuple(composite::Tuple),
@@ -69,6 +79,7 @@ enum Kind {
     Multi(Vec<Rule>),
 }
 
+#[derive(Clone, Copy)]
 enum Seg<'a> {
     Root,
     /// A record key: `a.key`.
@@ -79,28 +90,29 @@ enum Seg<'a> {
 }
 
 /// Where a value is, rendered only when an error needs the field name.
+#[derive(Clone, Copy)]
 struct Path<'a> {
     up: Option<&'a Path<'a>>,
     seg: Seg<'a>,
+    /// The `label` of the property this is, which fastest-validator hands only to the rules
+    /// of object properties and to the root.
+    label: Option<&'a str>,
 }
 
 impl<'a> Path<'a> {
-    const ROOT: Path<'static> = Path {
-        up: None,
-        seg: Seg::Root,
-    };
-
     fn key(&'a self, key: &'a str) -> Path<'a> {
         Path {
             up: Some(self),
             seg: Seg::Key(key),
+            label: None,
         }
     }
 
-    fn prop(&'a self, key: &'a str) -> Path<'a> {
+    fn prop(&'a self, key: &'a str, label: Option<&'a str>) -> Path<'a> {
         Path {
             up: Some(self),
             seg: Seg::Prop(key),
+            label,
         }
     }
 
@@ -108,7 +120,14 @@ impl<'a> Path<'a> {
         Path {
             up: Some(self),
             seg: Seg::Idx(i),
+            label: None,
         }
+    }
+
+    /// The same place with another label, as the sub-rules of a `multi` and the end of an
+    /// object see it.
+    fn labelled(&self, label: Option<&'a str>) -> Path<'a> {
+        Path { label, ..*self }
     }
 
     fn is_root(&self) -> bool {
@@ -157,24 +176,32 @@ fn is_identifier(s: &str) -> bool {
 
 /// Checks `ctx.params` against the action's `params` schema before the handler runs.
 pub(crate) fn wrap(handler: ActionHandler, def: &ActionDef) -> ActionHandler {
-    let Some(check) = Check::new(def.params.as_ref(), "action", &def.name) else {
-        return handler;
-    };
-    Arc::new(move |mut ctx| match check.run(&mut ctx) {
-        Ok(()) => handler(ctx),
-        Err(err) => Box::pin(async move { Err(err) }),
-    })
+    match Check::new(def.params.as_ref(), "action", &def.name) {
+        Ok(None) => handler,
+        Ok(Some(check)) => Arc::new(move |mut ctx| match check.run(&mut ctx) {
+            Ok(()) => handler(ctx),
+            Err(err) => Box::pin(async move { Err(err) }),
+        }),
+        Err(err) => Arc::new(move |_| {
+            let err = err.clone();
+            Box::pin(async move { Err(err) })
+        }),
+    }
 }
 
 /// Checks an event's payload against its `params` schema, as Moleculer does for events.
 pub(crate) fn wrap_event(handler: EventHandler, def: &EventDef) -> EventHandler {
-    let Some(check) = Check::new(def.params.as_ref(), "event", &def.name) else {
-        return handler;
-    };
-    Arc::new(move |mut ctx| match check.run(&mut ctx) {
-        Ok(()) => handler(ctx),
-        Err(err) => Box::pin(async move { Err(err) }),
-    })
+    match Check::new(def.params.as_ref(), "event", &def.name) {
+        Ok(None) => handler,
+        Ok(Some(check)) => Arc::new(move |mut ctx| match check.run(&mut ctx) {
+            Ok(()) => handler(ctx),
+            Err(err) => Box::pin(async move { Err(err) }),
+        }),
+        Err(err) => Arc::new(move |_| {
+            let err = err.clone();
+            Box::pin(async move { Err(err) })
+        }),
+    }
 }
 
 /// A compiled `params` schema, with the action or event name for its errors.
@@ -185,21 +212,55 @@ struct Check {
 }
 
 impl Check {
-    fn new(schema: Option<&Value>, field: &'static str, name: &Arc<str>) -> Option<Arc<Self>> {
-        let schema = schema.filter(|s| s.is_object() || s.is_array())?;
-        let rule = compile::root(schema);
+    /// `Err` is what fastest-validator throws when it compiles the schema: Moleculer fails
+    /// to create the service, so here every call fails with the same error, logged now.
+    fn new(
+        schema: Option<&Value>,
+        field: &'static str,
+        name: &Arc<str>,
+    ) -> Result<Option<Arc<Self>>, Error> {
+        let Some(schema) = schema.filter(|s| s.is_object() || s.is_array()) else {
+            return Ok(None);
+        };
+        let rule = compile::root(schema).map_err(|reason| {
+            let message = format!("Invalid params schema of the {field} '{name}': {reason}");
+            tracing::error!("{message}");
+            Error::service_schema(message, None)
+        })?;
         let name = name.clone();
-        Some(Arc::new(Self { rule, field, name }))
+        Ok(Some(Arc::new(Self { rule, field, name })))
     }
 
     fn run(&self, ctx: &mut Context) -> Result<()> {
         if ctx.params.is_null() {
             ctx.params = Value::Object(Map::new());
         }
+        let root = Path {
+            up: None,
+            seg: Seg::Root,
+            label: self.rule.label.as_deref(),
+        };
         let mut errors = Vec::new();
-        let mut slot = Some(std::mem::take(&mut ctx.params));
-        check(&self.rule, &mut slot, &Path::ROOT, None, &mut errors);
-        ctx.params = slot.unwrap_or(Value::Null);
+        // fastest-validator drops what the root rule returns: only what it changes inside
+        // the object or array it was given stays. Other roots are checked on a copy.
+        let in_place = match &self.rule.kind {
+            Kind::Obj(_) | Kind::Tuple(_) => true,
+            Kind::Arr(_) => ctx.params.is_array(),
+            _ => false,
+        };
+        if in_place {
+            let mut slot = Some(std::mem::take(&mut ctx.params));
+            check(&self.rule, &mut slot, &root, None, &mut errors);
+            ctx.params = slot.unwrap_or(Value::Null);
+        } else {
+            check(
+                &self.rule,
+                &mut Some(ctx.params.clone()),
+                &root,
+                None,
+                &mut errors,
+            );
+        }
         if errors.is_empty() {
             return Ok(());
         }
@@ -265,6 +326,7 @@ fn inner(
 ) {
     match &rule.kind {
         Kind::Any | Kind::Forbidden { .. } => {}
+        Kind::Function => fail(rule, errors, "function", path, None, Some(value.clone())),
         Kind::Str(r) => r.run(rule, value, path, errors),
         Kind::Email(r) => r.run(rule, value, path, errors),
         Kind::Url { empty } => formats::url(rule, *empty, value, path, errors),

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value, json};
 
-use super::compile::compile;
+use super::compile::{Compiled, compile};
 use super::{Path, Rule, check, check_at, fail, js};
 
 type Limit = Option<(f64, Value)>;
@@ -26,49 +26,95 @@ fn strict_of(v: Option<&Value>) -> Strict {
 
 pub(super) struct Obj {
     props: Option<Vec<(String, Rule)>>,
-    /// `Object.keys(schema)`: what `strict` lets through.
+    /// What `strict` lets through, as `expected` of the error: `Object.keys(schema).join(", ")`.
     allowed: Vec<String>,
+    allowed_text: String,
     strict: Strict,
     min_props: Limit,
     max_props: Limit,
 }
 
-fn compile_props(map: &Map<String, Value>) -> Vec<(String, Rule)> {
-    let fields = map.iter().filter(|(k, _)| !k.starts_with("$$"));
-    fields.map(|(k, v)| (k.clone(), compile(v))).collect()
+/// `Object.keys` order: integer-like keys first, ascending, then the rest as they come.
+fn js_order<'a>(keys: impl Iterator<Item = &'a String>) -> Vec<&'a String> {
+    let index = |k: &str| {
+        let canonical = k == "0" || !k.starts_with('0');
+        canonical
+            .then(|| k.parse::<u32>().ok())
+            .flatten()
+            .filter(|n| *n != u32::MAX)
+    };
+    let (mut ints, rest): (Vec<_>, Vec<_>) = keys.partition(|k| index(k).is_some());
+    ints.sort_by_key(|k| index(k));
+    ints.extend(rest);
+    ints
+}
+
+fn compile_props(map: &Map<String, Value>) -> Compiled<Vec<(String, Rule)>> {
+    let keys = js_order(map.keys()).into_iter();
+    let fields = keys.filter(|k| !k.starts_with("$$"));
+    fields
+        .map(|k| {
+            let rule = compile(&map[k])?;
+            if rule.label_not_text {
+                return Err("Invalid label: str.replace is not a function".into());
+            }
+            Ok((k.clone(), rule))
+        })
+        .collect()
+}
+
+/// What `strict` lets through, and as `expected` of its error when it is not `remove`.
+fn allowed_of(
+    props: &Map<String, Value>,
+    meta: bool,
+    strict: Strict,
+) -> Compiled<(Vec<String>, String)> {
+    let keys = js_order(props.keys()).into_iter();
+    let allowed: Vec<String> = keys
+        .filter(|k| !(meta && k.starts_with("$$")))
+        .cloned()
+        .collect();
+    let text = match strict {
+        Strict::Error => js::unescape(&allowed.join(", "))?,
+        _ => String::new(),
+    };
+    Ok((allowed, text))
 }
 
 impl Obj {
     /// The root schema `{ a: "string", $$strict: true }`.
-    pub(super) fn root(map: &Map<String, Value>) -> Self {
-        Self {
-            props: Some(compile_props(map)),
-            allowed: map
-                .keys()
-                .filter(|k| !k.starts_with("$$"))
-                .cloned()
-                .collect(),
-            strict: strict_of(map.get("$$strict")),
+    pub(super) fn root(map: &Map<String, Value>) -> Compiled<Self> {
+        let strict = strict_of(map.get("$$strict"));
+        let (allowed, allowed_text) = allowed_of(map, true, strict)?;
+        Ok(Self {
+            props: Some(compile_props(map)?),
+            allowed,
+            allowed_text,
+            strict,
             min_props: None,
             max_props: None,
-        }
+        })
     }
 
-    pub(super) fn new(spec: &Map<String, Value>) -> Self {
+    pub(super) fn new(spec: &Map<String, Value>) -> Compiled<Self> {
         let props = ["properties", "props"]
             .iter()
             .filter_map(|k| spec.get(*k))
             .find(|v| js::truthy(v))
             .and_then(Value::as_object);
-        Self {
-            props: props.map(compile_props),
-            allowed: props
-                .map(|p| p.keys().cloned().collect())
-                .unwrap_or_default(),
-            strict: strict_of(spec.get("strict")),
-            min_props: js::num_opt(spec, "minProps"),
-            max_props: js::num_opt(spec, "maxProps"),
-        }
+        let strict = strict_of(spec.get("strict"));
+        let (allowed, allowed_text) = match props {
+            Some(p) => allowed_of(p, false, strict)?,
+            None => Default::default(),
+        };
+        Ok(Self {
+            props: props.map(compile_props).transpose()?,
+            allowed,
+            allowed_text,
+            strict,
+            min_props: js::num_opt(spec, "minProps")?,
+            max_props: js::num_opt(spec, "maxProps")?,
+        })
     }
 
     pub(super) fn run(&self, rule: &Rule, value: &mut Value, path: &Path, errors: &mut Vec<Value>) {
@@ -79,7 +125,8 @@ impl Obj {
             for (key, sub) in props {
                 let mut slot = obj.get_mut(key.as_str()).map(std::mem::take);
                 let existed = slot.is_some();
-                check(sub, &mut slot, &path.prop(key), Some(&*obj), errors);
+                let child = path.prop(key, sub.label.as_deref());
+                check(sub, &mut slot, &child, Some(&*obj), errors);
                 match (slot, existed) {
                     (Some(v), true) => obj.get_mut(key.as_str()).map(|s| *s = v).unwrap_or(()),
                     (Some(v), false) => drop(obj.insert(key.clone(), v)),
@@ -87,6 +134,14 @@ impl Obj {
                     (None, false) => {}
                 }
             }
+        }
+        // fastest-validator reuses the label variable of the last property for what follows.
+        let end = match self.props.as_deref().and_then(<[_]>::last) {
+            Some((_, last)) => path.labelled(last.label.as_deref()),
+            None => *path,
+        };
+        let path = &end;
+        if self.props.is_some() {
             self.strictness(rule, obj, path, errors);
         }
         let count = obj.len();
@@ -141,13 +196,18 @@ impl Obj {
             }
             return;
         }
-        let (expected, actual) = (js::unescape(&self.allowed.join(", ")), invalid.join(", "));
+        let actual = js_order(invalid.iter())
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let expected = Some(json!(self.allowed_text));
         fail(
             rule,
             errors,
             "objectStrict",
             path,
-            Some(json!(expected)),
+            expected,
             Some(json!(actual)),
         );
     }
@@ -161,8 +221,16 @@ pub(super) struct Arr {
     length: Limit,
     contains: Option<Value>,
     unique: bool,
-    enumv: Option<Vec<Value>>,
+    /// The allowed values, and their joined text as `expected`.
+    enumv: Option<(Vec<Value>, String)>,
     items: Option<Box<Rule>>,
+}
+
+pub(super) fn join(list: &[Value]) -> String {
+    list.iter()
+        .map(js::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Set keys for `new Set(array)`: primitives by value, objects never equal.
@@ -196,21 +264,29 @@ fn duplicates(list: &[Value]) -> Vec<Value> {
 }
 
 impl Arr {
-    pub(super) fn new(spec: &Map<String, Value>) -> Self {
-        Self {
+    pub(super) fn new(spec: &Map<String, Value>) -> Compiled<Self> {
+        let enumv = match spec.get("enum").filter(|v| !v.is_null()) {
+            None => None,
+            Some(Value::Array(list)) => Some((list.clone(), js::unescape(&join(list))?)),
+            Some(_) => {
+                return Err("Invalid 'array' schema. The 'enum' field must be an array.".into());
+            }
+        };
+        Ok(Self {
             convert: js::is_true(spec, "convert"),
             empty_false: js::is_false(spec, "empty"),
-            min: js::num_opt(spec, "min"),
-            max: js::num_opt(spec, "max"),
-            length: js::num_opt(spec, "length"),
+            min: js::num_opt(spec, "min")?,
+            max: js::num_opt(spec, "max")?,
+            length: js::num_opt(spec, "length")?,
             contains: spec.get("contains").filter(|v| !v.is_null()).cloned(),
             unique: js::is_true(spec, "unique"),
-            enumv: spec.get("enum").and_then(Value::as_array).cloned(),
+            enumv,
             items: spec
                 .get("items")
                 .filter(|v| !v.is_null())
-                .map(|i| Box::new(compile(i))),
-        }
+                .map(|i| compile(i).map(Box::new))
+                .transpose()?,
+        })
     }
 
     pub(super) fn run(
@@ -272,21 +348,12 @@ impl Arr {
                 );
             }
         }
-        if let Some(allowed) = &self.enumv {
-            let joined = allowed
-                .iter()
-                .map(js::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
+        if let Some((allowed, joined)) = &self.enumv {
             for item in list
                 .iter()
                 .filter(|i| !allowed.iter().any(|a| js::strict_eq(a, i)))
             {
-                err(
-                    "arrayEnum",
-                    Some(json!(js::unescape(&joined))),
-                    item.clone(),
-                );
+                err("arrayEnum", Some(json!(joined)), item.clone());
             }
         }
         if let Some(items) = &self.items {

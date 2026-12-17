@@ -14,6 +14,8 @@ pub(super) fn to_millis(v: &Value) -> Option<f64> {
         Value::Bool(b) => f64::from(u8::from(*b)),
         Value::String(s) if !s.is_empty() && !js::number_of(s).is_nan() => js::number_of(s),
         Value::String(s) => parse_iso(s)?,
+        // `value.length && !isNaN(+value) ? +value : value`: `[1]` is the number 1.
+        Value::Array(list) if !list.is_empty() && !js::to_number(v).is_nan() => js::to_number(v),
         _ => return None,
     };
     (ms.abs() <= MAX_TIME).then(|| ms.trunc() + 0.0)
@@ -60,6 +62,9 @@ fn parse_iso(text: &str) -> Option<f64> {
             (sec, at) = digits(s, at + 1, 2)?;
             if s.get(at) == Some(&b'.') {
                 let end = (at + 1..).find(|&i| !s.get(i).is_some_and(u8::is_ascii_digit))?;
+                if end == at + 1 {
+                    return None;
+                }
                 let frac = format!("0.{}", &text[at + 1..end]);
                 ms = (frac.parse::<f64>().ok()? * 1000.0).floor();
                 at = end;
@@ -74,6 +79,9 @@ fn parse_iso(text: &str) -> Option<f64> {
                 let (oh, next) = digits(s, at + 1, 2)?;
                 let colon = usize::from(s.get(next) == Some(&b':'));
                 let (om, next) = digits(s, next + colon, 2)?;
+                if oh > 23 || om > 59 {
+                    return None;
+                }
                 offset = (oh * 60 + om) * if *sign == b'-' { -1 } else { 1 };
                 at = next;
             }

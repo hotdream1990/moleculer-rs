@@ -2,6 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
+use super::compile::Compiled;
 use super::{Path, Rule, date, fail, js};
 
 type Limit = Option<(f64, Value)>;
@@ -18,17 +19,17 @@ pub(super) struct Num {
 }
 
 impl Num {
-    pub(super) fn new(spec: &Map<String, Value>) -> Self {
-        Self {
+    pub(super) fn new(spec: &Map<String, Value>) -> Compiled<Self> {
+        Ok(Self {
             convert: js::is_true(spec, "convert"),
-            min: js::num_opt(spec, "min"),
-            max: js::num_opt(spec, "max"),
-            equal: js::num_opt(spec, "equal"),
-            not_equal: js::num_opt(spec, "notEqual"),
+            min: js::num_opt(spec, "min")?,
+            max: js::num_opt(spec, "max")?,
+            equal: js::num_opt(spec, "equal")?,
+            not_equal: js::num_opt(spec, "notEqual")?,
             integer: js::is_true(spec, "integer"),
             positive: js::is_true(spec, "positive"),
             negative: js::is_true(spec, "negative"),
-        }
+        })
     }
 
     pub(super) fn run(&self, rule: &Rule, value: &mut Value, path: &Path, errors: &mut Vec<Value>) {
@@ -133,32 +134,29 @@ pub(super) fn date(
 
 pub(super) struct EnumRule {
     values: Vec<Value>,
-    expected: Option<Value>,
+    expected: Value,
 }
 
 impl EnumRule {
-    pub(super) fn new(spec: &Map<String, Value>) -> Self {
-        let values = spec.get("values").and_then(Value::as_array).cloned();
-        let joined = |v: &Vec<Value>| {
-            json!(js::unescape(
-                &v.iter().map(js::to_string).collect::<Vec<_>>().join(", ")
-            ))
+    pub(super) fn new(spec: &Map<String, Value>) -> Compiled<Self> {
+        let Some(Value::Array(values)) = spec.get("values") else {
+            return Err("Invalid 'enum' schema. The 'values' field must be an array.".into());
         };
-        Self {
-            expected: values.as_ref().map(joined),
-            values: values.unwrap_or_default(),
-        }
+        let expected = js::unescape(&super::container::join(values))?;
+        Ok(Self {
+            expected: json!(expected),
+            values: values.clone(),
+        })
     }
 
     pub(super) fn run(&self, rule: &Rule, value: &Value, path: &Path, errors: &mut Vec<Value>) {
         if !self.values.iter().any(|v| js::strict_eq(v, value)) {
-            let expected = self.expected.clone();
             fail(
                 rule,
                 errors,
                 "enumValue",
                 path,
-                expected,
+                Some(self.expected.clone()),
                 Some(value.clone()),
             );
         }
@@ -167,20 +165,23 @@ impl EnumRule {
 
 pub(super) struct Equal {
     value: Option<Value>,
-    field: Option<String>,
+    /// The sibling to compare with, by name, and the field as `expected` shows it.
+    field: Option<(String, Value)>,
     strict: bool,
 }
 
 impl Equal {
-    pub(super) fn new(spec: &Map<String, Value>) -> Self {
-        Self {
+    pub(super) fn new(spec: &Map<String, Value>) -> Compiled<Self> {
+        // The name is pasted between quotes: `parent["name"]`.
+        let field = match spec.get("field").filter(|v| js::truthy(v)) {
+            Some(f) => Some((js::unescape(&js::to_string(f))?, f.clone())),
+            None => None,
+        };
+        Ok(Self {
             value: spec.get("value").cloned(),
-            field: spec
-                .get("field")
-                .filter(|v| js::truthy(v))
-                .map(js::to_string),
+            field,
             strict: js::flag(spec, "strict"),
-        }
+        })
     }
 
     pub(super) fn run(
@@ -192,7 +193,11 @@ impl Equal {
         errors: &mut Vec<Value>,
     ) {
         let (other, kind, expected) = match &self.field {
-            Some(f) => (parent.and_then(|p| p.get(f)), "equalField", Some(json!(f))),
+            Some((key, shown)) => (
+                parent.and_then(|p| p.get(key)),
+                "equalField",
+                Some(shown.clone()),
+            ),
             None => (self.value.as_ref(), "equalValue", self.value.clone()),
         };
         let same = match (self.strict, other) {
