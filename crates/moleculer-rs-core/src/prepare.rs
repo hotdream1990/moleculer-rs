@@ -37,17 +37,6 @@ pub(crate) struct Prepared {
     pub shutdown_timeout: Option<Duration>,
 }
 
-/// [`prepare_with`] over default broker options: actions with partial retry, circuit breaker
-/// or bulkhead settings merge over the defaults of a broker that has none.
-pub(crate) fn prepare(
-    svc: Service,
-    node_id: &Arc<str>,
-    middlewares: &[Arc<dyn Middleware>],
-    user: usize,
-) -> Prepared {
-    prepare_with(svc, node_id, middlewares, user, &BrokerOptions::default())
-}
-
 /// Wraps the handlers of a service: user middlewares, then hooks and the validator, then the
 /// built-in middlewares, as Moleculer orders them. Retry, circuit breaker and bulkhead
 /// settings of actions and events are merged over the broker's `options`.

@@ -40,14 +40,20 @@ mod transporter;
 mod validator;
 mod wire;
 
-pub use action::{Action, ActionHandler, BoxFuture, Event, EventHandler, FallbackHandler};
+pub use action::{
+    Action, ActionHandler, BoxFuture, BulkheadOptions, CircuitBreakerOptions, Event, EventHandler,
+    FallbackHandler, RetryOptions,
+};
 pub use broker::{BrokerOptions, EventListener, ServiceBroker};
 pub use builder::{BrokerBuilder, ErrorRegenerator, UidGenerator};
 pub use cacher::{
     CacheOptions, Cacher, Keygen, LockOptions, MemoryCacher, MemoryLruCacher, Unlock,
 };
-pub use context::{CallOptions, Context, EventInfo, EventOptions, EventType};
+pub use context::{
+    CallOptions, Context, EventInfo, EventOptions, EventType, Fallback, ServiceInfo,
+};
 pub use debugging::{ActionLogger, TransitLogger};
+pub use dispatch::McallDef;
 pub use error::{Error, ErrorDetails, Result};
 pub use error_handler::{ErrorHandler, ErrorInfo};
 pub use fake::Fake;
@@ -57,14 +63,14 @@ pub use lifecycle::ServiceStatus;
 pub use meta::Meta;
 pub use middleware::{
     ActionDef, CallHandler, CallRequest, EmitHandler, EventDef, EventRequest, Middleware,
-    Visibility,
+    ServiceDef, Visibility,
 };
 pub use packets::PacketType;
 pub use pattern::matches as match_pattern;
 pub use serde_json::{self, Map, Value, json};
 pub use serializer::Serializer;
 pub use service::{Hook, Service, Version};
-pub use strategy::{CpuUsageOptions, LatencyOptions, ShardOptions, Strategy};
+pub use strategy::{CpuUsageOptions, CustomStrategy, LatencyOptions, ShardOptions, Strategy};
 pub use stream::{Chunk, Stream, StreamSender};
 pub use tracer::{
     ConsoleExporter, EventExporter, EventExporterOptions, Exporter, Fields, HandlerTracing,

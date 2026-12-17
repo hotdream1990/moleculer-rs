@@ -18,7 +18,7 @@ use crate::{
     error_handler::ErrorHandlerMiddleware,
     metrics::{MetricRegistry, MetricsMiddleware, MetricsReporter},
     middleware::Timeout,
-    prepare::prepare,
+    prepare::prepare_with,
     registry::Registry,
     tracer::TracingMiddleware,
     tracker::{Tracker, Tracking},
@@ -341,7 +341,15 @@ impl BrokerBuilder {
         let services = internal
             .into_iter()
             .chain(self.services)
-            .map(|svc| Arc::new(prepare(svc, &node_id, &middlewares, user)))
+            .map(|svc| {
+                Arc::new(prepare_with(
+                    svc,
+                    &node_id,
+                    &middlewares,
+                    user,
+                    &self.options,
+                ))
+            })
             .collect();
         let registry = Registry::new(self.options.strategy.clone(), self.options.prefer_local);
         let balances = self.transporter.as_ref().is_some_and(|tx| tx.balances());
@@ -357,7 +365,7 @@ impl BrokerBuilder {
                 instance_id.clone(),
             )
         });
-        ServiceBroker(Arc::new_cyclic(|broker| Inner {
+        let broker = ServiceBroker(Arc::new_cyclic(|broker| Inner {
             outgoing: crate::outgoing::Outgoing::new(broker, &middlewares),
             options: BrokerOptions {
                 disable_balancer: self.options.disable_balancer && balances,
@@ -381,6 +389,8 @@ impl BrokerBuilder {
             stopping: AtomicBool::new(false),
             stopped: watch::channel(false).0,
             fatal: Mutex::new(None),
-        }))
+        }));
+        broker.run_created();
+        broker
     }
 }

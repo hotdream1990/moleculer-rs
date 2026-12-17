@@ -6,7 +6,7 @@ use std::{sync::atomic::Ordering, time::Duration};
 use futures_util::future::{join_all, try_join_all};
 use serde_json::{Value, json};
 
-use crate::{Error, Result, ServiceBroker, prepare::Prepared};
+use crate::{Error, Result, ServiceBroker, prepare::Prepared, services::ServiceHook};
 
 /// Whether a service waited for by [`ServiceBroker::wait_for_services`] is published by some
 /// node.
@@ -27,6 +27,7 @@ impl ServiceBroker {
         tracing::info!(node_id = self.node_id(), "starting broker");
         *self.0.fatal.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.0.stopped.send_replace(false);
+        self.run_starting().await?;
         if let Some(registry) = self.metrics() {
             try_join_all(
                 self.0
@@ -66,13 +67,16 @@ impl ServiceBroker {
 
     /// Waits for the dependencies, runs the `started` hooks, then registers the service.
     pub(crate) async fn start_service(&self, svc: &Prepared) -> Result<()> {
+        self.run_service_hook(svc, ServiceHook::Starting).await?;
         if !svc.dependencies.is_empty() {
             let deps: Vec<&str> = svc.dependencies.iter().map(String::as_str).collect();
             tracing::info!(service = %svc.entry.name, ?deps, "waiting for dependencies");
             let timeout = svc
                 .dependency_timeout
                 .unwrap_or(self.options().dependency_timeout);
-            let interval = self.options().dependency_interval;
+            let interval = svc
+                .dependency_interval
+                .unwrap_or(self.options().dependency_interval);
             self.wait_for_services_every(&deps, timeout, interval)
                 .await?;
         }
@@ -80,6 +84,7 @@ impl ServiceBroker {
             hook(self.clone()).await?;
         }
         self.0.registry.register(svc.entry.clone());
+        self.run_service_hook(svc, ServiceHook::Started).await?;
         let changed = json!({ "localService": true });
         self.emit_internal("$services.changed", changed).await;
         Ok(())
@@ -101,6 +106,9 @@ impl ServiceBroker {
             tokio::time::sleep(self.options().stop_delay).await;
         }
         self.0.stopping.store(true, Ordering::Release);
+        if let Err(err) = self.run_stopping().await {
+            tracing::error!(%err, "a middleware stopping hook failed");
+        }
         // `stopping` hook: the outgoing remote requests; the services wait for their own in
         // `run_stopped`.
         if let Some(tracker) = &self.0.tracker {
@@ -171,6 +179,7 @@ impl ServiceBroker {
     /// Runs the `stopped` hooks of a service one after another, the last added (the service's
     /// own) first, then the mixins'; stops at the first failure, as Moleculer.
     pub(crate) async fn run_stopped(&self, svc: &Prepared) -> Result<()> {
+        self.run_service_hook(svc, ServiceHook::Stopping).await?;
         // `serviceStopping`: wait for the service's own contexts, up to `$shutdownTimeout`.
         if let Some(tracker) = &self.0.tracker {
             let timeout = svc
@@ -183,7 +192,7 @@ impl ServiceBroker {
         for hook in svc.stopped.iter().rev() {
             hook(self.clone()).await?;
         }
-        Ok(())
+        self.run_service_hook(svc, ServiceHook::Stopped).await
     }
 
     /// Waits until every service (full name) is published by some node, and tells which are.
