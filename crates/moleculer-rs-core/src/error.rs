@@ -6,7 +6,7 @@ use std::{
 };
 
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 /// Result with the Moleculer [`Error`] by default.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -46,6 +46,13 @@ pub struct ErrorDetails {
     /// Node where the error happened.
     #[serde(rename = "nodeID", default, skip_serializing_if = "Option::is_none")]
     pub node_id: Option<String>,
+    /// Stack trace as text, kept when a node sends one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<String>,
+    /// Fields beyond the ones above, e.g. the `timestamp` a JS node adds with a custom
+    /// `Regenerator`. They are kept so the error can travel on with them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 impl Error {
@@ -58,18 +65,103 @@ impl Error {
             data,
             retryable: false,
             node_id: None,
+            stack: None,
+            extra: Map::new(),
         }))
     }
 
-    /// Marks the error as retryable, like `MoleculerRetryableError`.
+    /// Marks the error as retryable. A plain `MoleculerError` becomes a
+    /// `MoleculerRetryableError`, as in Moleculer; other classes keep their name.
     pub fn retryable(mut self) -> Self {
         self.retryable = true;
+        if self.name == "MoleculerError" {
+            self.name = "MoleculerRetryableError".into();
+        }
         self
     }
 
-    /// Generic error (`MoleculerError`).
+    /// Generic error (`MoleculerError`). Code `0` means 500, as `code || 500` in Moleculer.
     pub fn new(message: impl Into<String>, code: u16, kind: impl Into<String>) -> Self {
+        let code = if code == 0 { 500 } else { code };
         Self::of("MoleculerError", message.into(), code, "", None).with_kind(kind)
+    }
+
+    /// Generic error that can be retried (`MoleculerRetryableError`).
+    pub fn retryable_error(message: impl Into<String>, code: u16, kind: impl Into<String>) -> Self {
+        Self::new(message, code, kind).retryable()
+    }
+
+    /// A service schema is wrong (`ServiceSchemaError`, 500).
+    pub fn service_schema(message: impl Into<String>, data: Option<Value>) -> Self {
+        let message = message.into();
+        Self::of(
+            "ServiceSchemaError",
+            message,
+            500,
+            "SERVICE_SCHEMA_ERROR",
+            data,
+        )
+    }
+
+    /// The broker options are wrong (`BrokerOptionsError`, 500).
+    pub fn broker_options(message: impl Into<String>, data: Option<Value>) -> Self {
+        let message = message.into();
+        Self::of(
+            "BrokerOptionsError",
+            message,
+            500,
+            "BROKER_OPTIONS_ERROR",
+            data,
+        )
+    }
+
+    /// A service, or the whole broker when `service` is `None`, did not stop in time
+    /// (`GracefulStopTimeoutError`, 500). `service` is its name and version.
+    pub fn graceful_stop_timeout(service: Option<(&str, Option<&str>)>) -> Self {
+        let Some((name, version)) = service else {
+            let message = "Unable to stop ServiceBroker gracefully.";
+            return Self::of(
+                "GracefulStopTimeoutError",
+                message.into(),
+                500,
+                "GRACEFUL_STOP_TIMEOUT",
+                None,
+            );
+        };
+        let mut data = json!({ "name": name });
+        if let Some(version) = version {
+            data["version"] = version.into();
+        }
+        Self::of(
+            "GracefulStopTimeoutError",
+            format!("Unable to stop '{name}' service gracefully."),
+            500,
+            "GRACEFUL_STOP_TIMEOUT",
+            Some(data),
+        )
+    }
+
+    /// A node speaks another protocol version (`ProtocolVersionMismatchError`, 500). Moleculer
+    /// sends `{ nodeID, actual, received }` as `data`.
+    pub fn protocol_version_mismatch(data: Value) -> Self {
+        Self::of(
+            "ProtocolVersionMismatchError",
+            "Protocol version mismatch.".into(),
+            500,
+            "PROTOCOL_VERSION_MISMATCH",
+            Some(data),
+        )
+    }
+
+    /// A packet cannot be read (`InvalidPacketDataError`, 500).
+    pub fn invalid_packet_data(data: Option<Value>) -> Self {
+        Self::of(
+            "InvalidPacketDataError",
+            "Invalid packet data.".into(),
+            500,
+            "INVALID_PACKET_DATA",
+            data,
+        )
     }
 
     /// Client error (`MoleculerClientError`, code 400).
@@ -223,6 +315,24 @@ impl Error {
         self.data = Some(data);
         self
     }
+
+    /// Sets the stack trace text.
+    pub fn with_stack(mut self, stack: impl Into<String>) -> Self {
+        self.stack = Some(stack.into());
+        self
+    }
+
+    /// Adds a field that is sent beside `name`, `message`, `code` and the rest.
+    pub fn with_extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
+        self.extra.insert(key.into(), value.into());
+        self
+    }
+
+    /// Fields beyond the standard ones, as a JS node sent them or as added with
+    /// [`with_extra`](Self::with_extra).
+    pub fn extra(&self) -> &Map<String, Value> {
+        &self.extra
+    }
 }
 
 impl Deref for Error {
@@ -247,9 +357,10 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Like a plain JS `Error`: code 500 and not retryable.
 impl From<serde_json::Error> for Error {
     fn from(err: serde_json::Error) -> Self {
-        Self::server(err.to_string())
+        Self::of("Error", err.to_string(), 500, "", None)
     }
 }
 

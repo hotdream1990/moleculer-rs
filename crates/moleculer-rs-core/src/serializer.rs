@@ -1,6 +1,7 @@
 // Ported from moleculerjs/moleculer src/serializers/json.js, msgpack.js and cbor.js
 
 use serde::{Serialize, de::DeserializeOwned};
+use serde_json::json;
 
 use crate::{Error, Result};
 
@@ -49,11 +50,9 @@ impl Serializer {
             }
             // Named: structs become maps, as msgpack5 expects.
             #[cfg(feature = "msgpack")]
-            Self::MsgPack => rmp_serde::to_vec_named(value)
-                .map_err(|err| Error::new(err.to_string(), 500, "INVALID_PACKET_DATA")),
+            Self::MsgPack => rmp_serde::to_vec_named(value).map_err(|err| invalid(err.to_string())),
             #[cfg(feature = "cbor")]
             Self::Cbor => {
-                let invalid = |err: String| Error::new(err, 500, "INVALID_PACKET_DATA");
                 let value =
                     ciborium::Value::serialized(value).map_err(|e| invalid(e.to_string()))?;
                 let mut out = Vec::with_capacity(PACKET_CAPACITY);
@@ -90,6 +89,13 @@ impl Serializer {
                     serde_json::from_value(json).map_err(|err| err.to_string())
                 }),
         };
-        res.map_err(|msg| Error::new(msg, 500, "INVALID_PACKET_DATA"))
+        res.map_err(invalid)
     }
+}
+
+/// `InvalidPacketDataError` with the reason in `data` and in the message.
+fn invalid(reason: String) -> Error {
+    let mut err = Error::invalid_packet_data(Some(json!({ "error": reason })));
+    err.message = format!("Invalid packet data: {reason}");
+    err
 }
