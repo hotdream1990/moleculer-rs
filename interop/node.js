@@ -297,7 +297,9 @@ broker.createService({ name: "js-bare", settings: { $noServiceNamePrefix: true }
 	await broker.emit("js.checked", { n: "not a number" });
 	await broker.emit("js.checked", { n: 1 });
 	await delay(1000);
-	check("utils.match quirk from rust", quirkSeen === "quirk.x", quirkSeen);
+	// With transporter balancing the topic `EVENTB.<group>.quirk*` is literal, so the event never
+	// arrives there between two JS nodes either.
+	if (!process.env.DISABLE_BALANCER) check("utils.match quirk from rust", quirkSeen === "quirk.x", quirkSeen);
 	await broker.emit("js.done", {});
 	await delay(500);
 	await broker.stop();
