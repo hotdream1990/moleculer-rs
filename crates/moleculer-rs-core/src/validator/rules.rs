@@ -1,110 +1,24 @@
-// fastest-validator rules: record, tuple, mac, luhn, currency, objectID.
+// fastest-validator rules: mac, luhn, currency, objectID.
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
-use super::{Rule, check, fail, js_string};
+use super::{Kind, Path, Rule, fail};
 
-pub(super) fn run(
-    rule: &Rule,
-    value: &mut Value,
-    field: &str,
-    errors: &mut Vec<Value>,
-    actual: Option<Value>,
-) {
-    match rule.kind.as_str() {
-        "record" => record(rule, value, field, errors, actual),
-        "tuple" => tuple(rule, value, field, errors, actual),
-        "mac" | "luhn" => {
-            let Some(s) = value.as_str() else {
-                return fail(errors, "string", field, None, actual);
-            };
-            let ok = if rule.kind == "mac" {
-                mac_ok(s)
-            } else {
-                luhn_ok(s)
-            };
-            if !ok {
-                fail(errors, &rule.kind, field, None, actual);
-            }
+pub(super) fn run(rule: &Rule, value: &Value, path: &Path, errors: &mut Vec<Value>) {
+    let (kind, ok) = match (&rule.kind, value.as_str()) {
+        (Kind::Mac | Kind::Luhn, None) => {
+            return fail(rule, errors, "string", path, None, Some(value.clone()));
         }
-        kind => {
-            let s = value.as_str().unwrap_or_default();
-            let ok = if kind == "currency" {
-                currency_ok(rule, s)
-            } else {
-                s.len() == 24 && s.bytes().all(|b| b.is_ascii_hexdigit())
-            };
-            if !value.is_string() || !ok {
-                fail(errors, kind, field, None, actual);
-            }
-        }
-    }
-}
-
-fn record(
-    rule: &Rule,
-    value: &mut Value,
-    field: &str,
-    errors: &mut Vec<Value>,
-    actual: Option<Value>,
-) {
-    let Some(obj) = value.as_object_mut() else {
-        return fail(errors, "record", field, None, actual);
+        (Kind::Mac, Some(s)) => ("mac", mac_ok(s)),
+        (Kind::Luhn, Some(s)) => ("luhn", luhn_ok(s)),
+        (Kind::Currency(spec), s) => ("currency", s.is_some_and(|s| currency_ok(spec, s))),
+        (_, s) => (
+            "objectID",
+            s.is_some_and(|s| s.len() == 24 && s.bytes().all(|b| b.is_ascii_hexdigit())),
+        ),
     };
-    let (Some(key_rule), Some(value_rule)) = (&rule.key, &rule.value) else {
-        return;
-    };
-    let mut out = Map::new();
-    for (k, mut v) in std::mem::take(obj) {
-        let path = if field.is_empty() {
-            k.clone()
-        } else {
-            format!("{field}.{k}")
-        };
-        let mut key = Value::String(k);
-        let from = errors.len();
-        check(key_rule, &mut key, &path, errors);
-        for e in &mut errors[from..] {
-            // Key errors say "key" instead of "field".
-            let msg = e["message"].as_str().map(|m| m.replace(" field ", " key "));
-            if let Some(msg) =
-                msg.filter(|_| e["type"].as_str().is_some_and(|t| t.starts_with("string")))
-            {
-                e["message"] = json!(msg);
-            }
-        }
-        check(value_rule, &mut v, &path, errors);
-        out.insert(js_string(&key), v);
-    }
-    *obj = out;
-}
-
-fn tuple(
-    rule: &Rule,
-    value: &mut Value,
-    field: &str,
-    errors: &mut Vec<Value>,
-    actual: Option<Value>,
-) {
-    let Some(list) = value.as_array_mut() else {
-        return fail(errors, "tuple", field, None, actual);
-    };
-    if list.is_empty() {
-        if rule.spec.get("empty") == Some(&json!(false)) {
-            fail(errors, "tupleEmpty", field, None, actual);
-        }
-        return;
-    }
-    let Some(items) = rule.items.as_ref().filter(|i| i.kind == "multi") else {
-        return;
-    };
-    let expected = items.multi.len();
-    if list.len() != expected {
-        let (expected, len) = (json!(expected), json!(list.len()));
-        return fail(errors, "tupleLength", field, Some(expected), Some(len));
-    }
-    for (i, (sub, item)) in items.multi.iter().zip(list.iter_mut()).enumerate() {
-        check(sub, item, &format!("{field}[{i}]"), errors);
+    if !ok {
+        fail(rule, errors, kind, path, None, Some(value.clone()));
     }
 }
 
@@ -138,9 +52,9 @@ fn luhn_ok(s: &str) -> bool {
     sum > 0 && sum.is_multiple_of(10)
 }
 
-fn currency_ok(rule: &Rule, s: &str) -> bool {
+fn currency_ok(spec: &Map<String, Value>, s: &str) -> bool {
     let text = |k: &str, d: &'static str| {
-        let v = rule.spec.get(k).and_then(Value::as_str);
+        let v = spec.get(k).and_then(Value::as_str);
         v.filter(|v| !v.is_empty()).unwrap_or(d).to_owned()
     };
     let (ts, ds, sym) = (
@@ -149,7 +63,7 @@ fn currency_ok(rule: &Rule, s: &str) -> bool {
         text("currencySymbol", ""),
     );
     let optional = !matches!(
-        rule.spec.get("symbolOptional"),
+        spec.get("symbolOptional"),
         None | Some(Value::Null | Value::Bool(false))
     );
     if !s.bytes().any(|b| b.is_ascii_digit()) {

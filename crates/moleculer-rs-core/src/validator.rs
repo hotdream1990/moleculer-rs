@@ -1,29 +1,158 @@
-// Ported from moleculerjs/moleculer src/validators/base.js, with the common rules of
-// fastest-validator (any, string, number, boolean, object, array, email, enum, equal,
-// forbidden, uuid, url, multi, record, tuple, mac, luhn, currency, objectID). Unknown rule types are accepted as `any`.
+// Ported from moleculerjs/moleculer src/validators/base.js and fastest-validator 1.19.1: the
+// rules any, string, number, boolean, date, object, array, email, enum, equal, forbidden, uuid,
+// url, multi, record, tuple, mac, luhn, currency and objectID, with `$$type`, `$$root`,
+// `$$strict`, `nullable`, `default`, custom `messages` and the shorthand strings.
+// `custom`, `class` and `function` rules, and unknown types, are accepted as `any`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
+mod compile;
+mod composite;
+mod container;
+mod date;
+mod formats;
+mod js;
+mod messages;
+mod regex;
+mod regex_parse;
 mod rules;
+mod scalar;
+mod text;
 
 use crate::{ActionDef, ActionHandler, Context, Error, EventDef, EventHandler, Result};
+use messages::fail;
 
 /// One compiled rule.
 #[derive(Default)]
 struct Rule {
-    kind: String,
+    kind: Kind,
     optional: bool,
-    convert: bool,
+    nullable: bool,
     default: Option<Value>,
-    spec: Map<String, Value>,
-    props: Option<Vec<(String, Rule)>>,
-    strict: Option<Value>,
-    items: Option<Box<Rule>>,
-    multi: Vec<Rule>,
-    key: Option<Box<Rule>>,
-    value: Option<Box<Rule>>,
+    /// Custom `messages` of the rule, by error type.
+    messages: Option<HashMap<String, String>>,
+}
+
+#[derive(Default)]
+enum Kind {
+    #[default]
+    Any,
+    Str(text::Str),
+    Email(formats::Email),
+    Url {
+        empty: bool,
+    },
+    Uuid(formats::Uuid),
+    Mac,
+    Luhn,
+    Currency(Map<String, Value>),
+    ObjectId,
+    Num(scalar::Num),
+    Bool {
+        convert: bool,
+    },
+    Date {
+        convert: bool,
+    },
+    Enum(scalar::EnumRule),
+    Equal(scalar::Equal),
+    Forbidden {
+        remove: bool,
+    },
+    Obj(container::Obj),
+    Arr(container::Arr),
+    Tuple(composite::Tuple),
+    Record(composite::Record),
+    Multi(Vec<Rule>),
+}
+
+enum Seg<'a> {
+    Root,
+    /// A record key: `a.key`.
+    Key(&'a str),
+    /// An object property: `a.key`, or `a['key.x']` when it is not an identifier.
+    Prop(&'a str),
+    Idx(usize),
+}
+
+/// Where a value is, rendered only when an error needs the field name.
+struct Path<'a> {
+    up: Option<&'a Path<'a>>,
+    seg: Seg<'a>,
+}
+
+impl<'a> Path<'a> {
+    const ROOT: Path<'static> = Path {
+        up: None,
+        seg: Seg::Root,
+    };
+
+    fn key(&'a self, key: &'a str) -> Path<'a> {
+        Path {
+            up: Some(self),
+            seg: Seg::Key(key),
+        }
+    }
+
+    fn prop(&'a self, key: &'a str) -> Path<'a> {
+        Path {
+            up: Some(self),
+            seg: Seg::Prop(key),
+        }
+    }
+
+    fn idx(&'a self, i: usize) -> Path<'a> {
+        Path {
+            up: Some(self),
+            seg: Seg::Idx(i),
+        }
+    }
+
+    fn is_root(&self) -> bool {
+        matches!(self.seg, Seg::Root)
+    }
+
+    fn render(&self) -> String {
+        let mut segs = Vec::new();
+        let mut at = Some(self);
+        while let Some(p) = at {
+            segs.push(&p.seg);
+            at = p.up;
+        }
+        let mut out = String::new();
+        for seg in segs.into_iter().rev() {
+            match seg {
+                Seg::Root => {}
+                Seg::Key(k) if out.is_empty() => out.push_str(k),
+                Seg::Key(k) => {
+                    out.push('.');
+                    out.push_str(k);
+                }
+                Seg::Prop(k) if out.is_empty() => out.push_str(k),
+                Seg::Prop(k) if is_identifier(k) => {
+                    out.push('.');
+                    out.push_str(k);
+                }
+                Seg::Prop(k) => {
+                    out.push_str("['");
+                    out.push_str(k);
+                    out.push_str("']");
+                }
+                Seg::Idx(i) => out.push_str(&format!("[{i}]")),
+            }
+        }
+        out
+    }
+}
+
+/// `/^[_$a-zA-Z][_$a-zA-Z0-9]*$/`
+fn is_identifier(s: &str) -> bool {
+    let mut chars = s.chars();
+    let start = |c: char| c == '_' || c == '$' || c.is_ascii_alphabetic();
+    chars.next().is_some_and(start) && chars.all(|c| start(c) || c.is_ascii_digit())
 }
 
 /// Checks `ctx.params` against the action's `params` schema before the handler runs.
@@ -57,15 +186,8 @@ struct Check {
 
 impl Check {
     fn new(schema: Option<&Value>, field: &'static str, name: &Arc<str>) -> Option<Arc<Self>> {
-        let Some(Value::Object(schema)) = schema else {
-            return None;
-        };
-        let rule = Rule {
-            kind: "object".into(),
-            strict: schema.get("$$strict").cloned(),
-            props: Some(props(schema)),
-            ..Rule::default()
-        };
+        let schema = schema.filter(|s| s.is_object() || s.is_array())?;
+        let rule = compile::root(schema);
         let name = name.clone();
         Some(Arc::new(Self { rule, field, name }))
     }
@@ -75,7 +197,9 @@ impl Check {
             ctx.params = Value::Object(Map::new());
         }
         let mut errors = Vec::new();
-        check(&self.rule, &mut ctx.params, "", &mut errors);
+        let mut slot = Some(std::mem::take(&mut ctx.params));
+        check(&self.rule, &mut slot, &Path::ROOT, None, &mut errors);
+        ctx.params = slot.unwrap_or(Value::Null);
         if errors.is_empty() {
             return Ok(());
         }
@@ -88,357 +212,75 @@ impl Check {
     }
 }
 
-fn props(schema: &Map<String, Value>) -> Vec<(String, Rule)> {
-    let fields = schema.iter().filter(|(k, _)| !k.starts_with("$$"));
-    fields.map(|(k, v)| (k.clone(), compile(v))).collect()
-}
-
-fn compile(schema: &Value) -> Rule {
-    match schema {
-        Value::String(short) => {
-            let mut parts = short.split('|');
-            let mut spec = Map::new();
-            let kind = parts.next().unwrap_or("any").to_string();
-            for part in parts {
-                let (key, val) = part.split_once(':').unwrap_or((part, "true"));
-                let val = serde_json::from_str(val).unwrap_or_else(|_| json!(val));
-                spec.insert(key.into(), val);
-            }
-            compile(&Value::Object(spec).tap(|v| v["type"] = json!(kind)))
-        }
-        Value::Array(list) => Rule {
-            kind: "multi".into(),
-            multi: list.iter().map(compile).collect(),
-            ..Rule::default()
-        },
-        Value::Object(spec) => {
-            let kind: String = spec
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("any")
-                .into();
-            let sub = |k: &str, d: &str| {
-                (kind == "record").then(|| Box::new(compile(spec.get(k).unwrap_or(&json!(d)))))
-            };
-            let (key, value) = (sub("key", "string"), sub("value", "any"));
-            Rule {
-                kind,
-                optional: spec.get("optional") == Some(&json!(true)),
-                convert: spec.get("convert") == Some(&json!(true)),
-                default: spec.get("default").cloned(),
-                props: spec.get("props").and_then(Value::as_object).map(props),
-                strict: spec.get("strict").cloned(),
-                items: spec.get("items").map(|i| Box::new(compile(i))),
-                multi: Vec::new(),
-                key,
-                value,
-                spec: spec.clone(),
-            }
-        }
-        _ => Rule::default(),
-    }
-}
-
-trait Tap: Sized {
-    fn tap(self, f: impl FnOnce(&mut Self)) -> Self;
-}
-
-impl Tap for Value {
-    fn tap(mut self, f: impl FnOnce(&mut Self)) -> Self {
-        f(&mut self);
-        self
-    }
-}
-
-fn check(rule: &Rule, value: &mut Value, field: &str, errors: &mut Vec<Value>) {
-    if value.is_null() {
-        if let Some(default) = &rule.default {
-            *value = default.clone();
-        } else if rule.kind == "forbidden" || rule.optional {
-            return;
-        } else {
-            return fail(errors, "required", field, None, None);
-        }
-    }
-    let num = |key: &str| rule.spec.get(key).and_then(Value::as_f64);
-    let flag = |key: &str| rule.spec.get(key) == Some(&json!(true));
-    let actual = Some(value.clone());
-    match rule.kind.as_str() {
-        "string" | "email" | "uuid" | "url" => {
-            if rule.convert && !value.is_string() {
-                *value = json!(value.to_string().trim_matches('"'));
-            }
-            let Some(s) = value.as_str() else {
-                return fail(errors, &rule.kind, field, None, actual);
-            };
-            let len = s.chars().count() as f64;
-            let bad = |ok: bool| !ok;
-            if rule.kind == "string" {
-                if rule.spec.get("empty") == Some(&json!(false)) && s.is_empty() {
-                    return fail(errors, "stringEmpty", field, None, actual);
-                }
-                for (key, kind, ok) in [
-                    ("min", "stringMin", num("min").is_none_or(|m| len >= m)),
-                    ("max", "stringMax", num("max").is_none_or(|m| len <= m)),
-                    (
-                        "length",
-                        "stringLength",
-                        num("length").is_none_or(|m| len == m),
-                    ),
-                ] {
-                    if bad(ok) {
-                        fail(
-                            errors,
-                            kind,
-                            field,
-                            rule.spec.get(key).cloned(),
-                            actual.clone(),
-                        );
-                    }
-                }
-            } else if !valid_format(&rule.kind, s) {
-                fail(errors, &rule.kind, field, None, actual);
-            }
-        }
-        "number" => {
-            if rule.convert && !value.is_number() {
-                let parsed = value.as_str().and_then(|s| s.trim().parse::<f64>().ok());
-                if let Some(n) = parsed.or(value.as_bool().map(f64::from)) {
-                    *value = json!(n);
-                }
-            }
-            let Some(n) = value.as_f64() else {
-                return fail(errors, "number", field, None, actual);
-            };
-            let checks = [
-                ("min", "numberMin", num("min").is_none_or(|m| n >= m)),
-                ("max", "numberMax", num("max").is_none_or(|m| n <= m)),
-                ("equal", "numberEqual", num("equal").is_none_or(|m| n == m)),
-                (
-                    "integer",
-                    "numberInteger",
-                    !flag("integer") || n.fract() == 0.0,
-                ),
-                ("positive", "numberPositive", !flag("positive") || n > 0.0),
-                ("negative", "numberNegative", !flag("negative") || n < 0.0),
-            ];
-            for (key, kind, ok) in checks {
-                if !ok {
-                    let expected = rule.spec.get(key).filter(|v| !v.is_boolean()).cloned();
-                    fail(errors, kind, field, expected, actual.clone());
-                }
-            }
-        }
-        "boolean" => {
-            if rule.convert {
-                match value.as_str().or(value
-                    .as_i64()
-                    .map(|n| if n == 0 { "false" } else { "true" }))
-                {
-                    Some("true" | "1" | "on") => *value = json!(true),
-                    Some("false" | "0" | "off") => *value = json!(false),
-                    _ => {}
-                }
-            }
-            if !value.is_boolean() {
-                fail(errors, "boolean", field, None, actual);
-            }
-        }
-        "object" => {
-            let Some(obj) = value.as_object_mut() else {
-                return fail(errors, "object", field, None, actual);
-            };
-            let Some(props) = &rule.props else { return };
-            for (key, sub) in props {
-                let path = if field.is_empty() {
-                    key.clone()
-                } else {
-                    format!("{field}.{key}")
-                };
-                let mut v = obj.remove(key).unwrap_or(Value::Null);
-                check(sub, &mut v, &path, errors);
-                if !v.is_null() {
-                    obj.insert(key.clone(), v);
-                }
-            }
-            let extra: Vec<String> = obj
-                .keys()
-                .filter(|k| !props.iter().any(|(p, _)| p == *k))
-                .cloned()
-                .collect();
-            match rule.strict.as_ref() {
-                Some(Value::String(s)) if s == "remove" => {
-                    extra.iter().for_each(|k| drop(obj.remove(k)))
-                }
-                Some(Value::Bool(true)) if !extra.is_empty() => fail(
-                    errors,
-                    "objectStrict",
-                    field,
-                    Some(json!(
-                        props
-                            .iter()
-                            .map(|(p, _)| p.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )),
-                    Some(json!(extra.join(", "))),
-                ),
-                _ => {}
-            }
-        }
-        "array" => {
-            let Some(list) = value.as_array_mut() else {
-                return fail(errors, "array", field, None, actual);
-            };
-            let len = list.len() as f64;
-            if rule.spec.get("empty") == Some(&json!(false)) && list.is_empty() {
-                fail(errors, "arrayEmpty", field, None, actual.clone());
-            }
-            for (key, kind, ok) in [
-                ("min", "arrayMin", num("min").is_none_or(|m| len >= m)),
-                ("max", "arrayMax", num("max").is_none_or(|m| len <= m)),
-                (
-                    "length",
-                    "arrayLength",
-                    num("length").is_none_or(|m| len == m),
-                ),
-            ] {
-                if !ok {
-                    fail(
-                        errors,
-                        kind,
-                        field,
-                        rule.spec.get(key).cloned(),
-                        actual.clone(),
-                    );
-                }
-            }
-            if let Some(items) = &rule.items {
-                for (i, item) in list.iter_mut().enumerate() {
-                    check(items, item, &format!("{field}[{i}]"), errors);
-                }
-            }
-        }
-        "enum" => {
-            let values = rule.spec.get("values").and_then(Value::as_array);
-            if !values.is_some_and(|v| v.contains(value)) {
-                let expected =
-                    values.map(|v| json!(v.iter().map(js_string).collect::<Vec<_>>().join(", ")));
-                fail(errors, "enumValue", field, expected, actual);
-            }
-        }
-        "equal" => {
-            let expected = rule.spec.get("value").cloned().unwrap_or(Value::Null);
-            if *value != expected {
-                fail(errors, "equalValue", field, Some(expected), actual);
-            }
-        }
-        "forbidden" => fail(errors, "forbidden", field, None, actual),
-        "multi" => {
-            let mut first = Vec::new();
-            for (i, sub) in rule.multi.iter().enumerate() {
-                let (mut v, mut errs) = (value.clone(), Vec::new());
-                check(sub, &mut v, field, &mut errs);
-                if errs.is_empty() {
-                    return *value = v;
-                }
-                if i == 0 {
-                    first = errs;
-                }
-            }
-            errors.extend(first);
-        }
-        "record" | "tuple" | "mac" | "luhn" | "currency" | "objectID" => {
-            rules::run(rule, value, field, errors, actual)
-        }
-        _ => {}
-    }
-}
-
-fn valid_format(kind: &str, s: &str) -> bool {
-    match kind {
-        "email" => s.split_once('@').is_some_and(|(user, host)| {
-            !user.is_empty()
-                && host.contains('.')
-                && !host.starts_with('.')
-                && !host.ends_with('.')
-                && !s.contains(char::is_whitespace)
-        }),
-        "uuid" => uuid::Uuid::try_parse(s).is_ok(),
-        "url" => {
-            (s.starts_with("http://") || s.starts_with("https://"))
-                && s.len() > 8
-                && !s.contains(char::is_whitespace)
-        }
-        _ => true,
-    }
-}
-
-fn js_string(v: &Value) -> String {
-    v.as_str().map_or_else(|| v.to_string(), str::to_owned)
-}
-
-fn fail(
+/// Checks one value, `None` being `undefined`: the `required`, `optional`, `nullable` and
+/// `default` handling of fastest-validator, then the rule itself on a real value.
+fn check(
+    rule: &Rule,
+    slot: &mut Option<Value>,
+    path: &Path,
+    parent: Option<&Map<String, Value>>,
     errors: &mut Vec<Value>,
-    kind: &str,
-    field: &str,
-    expected: Option<Value>,
-    actual: Option<Value>,
 ) {
-    let template = match kind {
-        "required" => "The '{field}' field is required.",
-        "string" => "The '{field}' field must be a string.",
-        "stringEmpty" => "The '{field}' field must not be empty.",
-        "stringMin" => {
-            "The '{field}' field length must be greater than or equal to {expected} characters long."
-        }
-        "stringMax" => {
-            "The '{field}' field length must be less than or equal to {expected} characters long."
-        }
-        "stringLength" => "The '{field}' field length must be {expected} characters long.",
-        "number" => "The '{field}' field must be a number.",
-        "numberMin" => "The '{field}' field must be greater than or equal to {expected}.",
-        "numberMax" => "The '{field}' field must be less than or equal to {expected}.",
-        "numberEqual" => "The '{field}' field must be equal to {expected}.",
-        "numberInteger" => "The '{field}' field must be an integer.",
-        "numberPositive" => "The '{field}' field must be a positive number.",
-        "numberNegative" => "The '{field}' field must be a negative number.",
-        "boolean" => "The '{field}' field must be a boolean.",
-        "object" => "The '{field}' must be an Object.",
-        "objectStrict" => "The object '{field}' contains forbidden keys: '{actual}'.",
-        "array" => "The '{field}' field must be an array.",
-        "arrayEmpty" => "The '{field}' field must not be an empty array.",
-        "arrayMin" => "The '{field}' field must contain at least {expected} items.",
-        "arrayMax" => "The '{field}' field must contain less than or equal to {expected} items.",
-        "arrayLength" => "The '{field}' field must contain {expected} items.",
-        "email" => "The '{field}' field must be a valid e-mail.",
-        "enumValue" => {
-            "The '{field}' field value '{expected}' does not match any of the allowed values."
-        }
-        "equalValue" => "The '{field}' field value must be equal to '{expected}'.",
-        "forbidden" => "The '{field}' field is forbidden.",
-        "uuid" => "The '{field}' field must be a valid UUID.",
-        "record" => "The '{field}' must be an Object.",
-        "tuple" => "The '{field}' field must be an array.",
-        "tupleEmpty" => "The '{field}' field must not be an empty array.",
-        "tupleLength" => "The '{field}' field must contain {expected} items.",
-        "mac" => "The '{field}' field must be a valid MAC address.",
-        "luhn" => "The '{field}' field must be a valid checksum luhn.",
-        "currency" => "The '{field}' must be a valid currency format",
-        "objectID" => "The '{field}' field must be an valid ObjectID",
-        _ => "The '{field}' field must be a valid URL.",
-    };
-    let text = |v: &Option<Value>| v.as_ref().map(js_string).unwrap_or_default();
-    let message = template
-        .replace("{field}", field)
-        .replace("{expected}", &text(&expected))
-        .replace("{actual}", &text(&actual));
-    let mut e = json!({ "type": kind, "message": message, "field": field });
-    if let Some(expected) = expected {
-        e["expected"] = expected;
+    check_at(rule, slot, path, path, parent, errors)
+}
+
+/// `check` for a member of an array, tuple or record: its `required` error names the
+/// container (`req`), as fastest-validator does, while other errors name the member.
+fn check_at(
+    rule: &Rule,
+    slot: &mut Option<Value>,
+    path: &Path,
+    req: &Path,
+    parent: Option<&Map<String, Value>>,
+    errors: &mut Vec<Value>,
+) {
+    let forbidden = matches!(rule.kind, Kind::Forbidden { .. });
+    match slot {
+        None => match &rule.default {
+            Some(default) => *slot = Some(default.clone()),
+            None if rule.optional || forbidden => {}
+            None => fail(rule, errors, "required", req, None, None),
+        },
+        Some(Value::Null) => match &rule.default {
+            Some(default) if !rule.nullable => *slot = Some(default.clone()),
+            _ if rule.optional || rule.nullable || forbidden => {}
+            _ => fail(rule, errors, "required", req, None, Some(Value::Null)),
+        },
+        Some(value) => match &rule.kind {
+            Kind::Forbidden { remove: true } => *slot = None,
+            Kind::Forbidden { remove: false } => {
+                fail(rule, errors, "forbidden", path, None, Some(value.clone()))
+            }
+            _ => inner(rule, value, path, parent, errors),
+        },
     }
-    if let Some(actual) = actual {
-        e["actual"] = actual;
+}
+
+fn inner(
+    rule: &Rule,
+    value: &mut Value,
+    path: &Path,
+    parent: Option<&Map<String, Value>>,
+    errors: &mut Vec<Value>,
+) {
+    match &rule.kind {
+        Kind::Any | Kind::Forbidden { .. } => {}
+        Kind::Str(r) => r.run(rule, value, path, errors),
+        Kind::Email(r) => r.run(rule, value, path, errors),
+        Kind::Url { empty } => formats::url(rule, *empty, value, path, errors),
+        Kind::Uuid(r) => r.run(rule, value, path, errors),
+        Kind::Mac | Kind::Luhn | Kind::ObjectId | Kind::Currency(_) => {
+            rules::run(rule, value, path, errors)
+        }
+        Kind::Num(r) => r.run(rule, value, path, errors),
+        Kind::Bool { convert } => scalar::boolean(rule, *convert, value, path, errors),
+        Kind::Date { convert } => scalar::date(rule, *convert, value, path, errors),
+        Kind::Enum(r) => r.run(rule, value, path, errors),
+        Kind::Equal(r) => r.run(rule, value, path, parent, errors),
+        Kind::Obj(r) => r.run(rule, value, path, errors),
+        Kind::Arr(r) => r.run(rule, value, path, parent, errors),
+        Kind::Tuple(r) => r.run(rule, value, path, parent, errors),
+        Kind::Record(r) => r.run(rule, value, path, errors),
+        Kind::Multi(subs) => composite::multi(subs, value, path, parent, errors),
     }
-    errors.push(e);
 }
