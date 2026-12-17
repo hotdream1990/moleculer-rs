@@ -357,6 +357,7 @@ impl Action {
         self.cache = match (self.cache.take(), mixin.cache) {
             (Some(own), Some(base)) => Some(CacheOptions {
                 enabled: own.enabled,
+                enabled_if: own.enabled_if.or(base.enabled_if),
                 keys: own.keys.or(base.keys),
                 ttl: own.ttl.or(base.ttl),
                 lock: own.lock.or(base.lock),

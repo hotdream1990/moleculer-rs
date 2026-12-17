@@ -5,11 +5,11 @@ mod lock;
 mod memory;
 mod middleware;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use serde_json::{Value, json};
 
-use crate::{BoxFuture, Result, ServiceBroker, metrics::CacherMetrics};
+use crate::{BoxFuture, Context, Result, ServiceBroker, metrics::CacherMetrics};
 
 /// Local that marks a call answered from the cache, read by the tracing middleware.
 pub(crate) const CACHED_RESULT: &str = "$cachedResult";
@@ -90,11 +90,36 @@ pub trait Cacher: Send + Sync + 'static {
     fn clean(&self, patterns: &[&str]) -> BoxFuture<Result<()>>;
 }
 
+/// Decides per call whether the cache is used; see [`CacheOptions::enabled_if`].
+#[derive(Clone)]
+pub struct EnabledIf(Arc<dyn Fn(&Context) -> bool + Send + Sync>);
+
+impl EnabledIf {
+    pub(crate) fn call(&self, ctx: &Context) -> bool {
+        (self.0)(ctx)
+    }
+}
+
+impl std::fmt::Debug for EnabledIf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EnabledIf")
+    }
+}
+
+impl PartialEq for EnabledIf {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// Cache settings of an action.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CacheOptions {
     /// Caching is skipped when `false`.
     pub enabled: bool,
+    /// Caching is skipped for the calls it answers `false` to, as the function form of
+    /// `enabled` in Moleculer. Not published to other nodes.
+    pub enabled_if: Option<EnabledIf>,
     /// Params (`id`, `user.id`) and meta (`#user.id`) paths that make up the cache key.
     /// `None` uses all params.
     pub keys: Option<Vec<String>>,
@@ -110,6 +135,7 @@ impl Default for CacheOptions {
     fn default() -> Self {
         Self {
             enabled: true,
+            enabled_if: None,
             keys: None,
             ttl: None,
             lock: None,
@@ -122,6 +148,16 @@ impl CacheOptions {
     /// Caches the action by all its params.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Uses the cache only for the calls `enabled` answers `true` to, as `enabled` given as a
+    /// function does in Moleculer.
+    pub fn enabled_if(
+        mut self,
+        enabled: impl Fn(&Context) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.enabled_if = Some(EnabledIf(Arc::new(enabled)));
+        self
     }
 
     /// Builds the cache key from these params and meta paths only.
@@ -184,6 +220,7 @@ impl CacheOptions {
                 };
                 Some(Self {
                     enabled,
+                    enabled_if: None,
                     keys,
                     ttl,
                     lock,

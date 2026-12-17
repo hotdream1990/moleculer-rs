@@ -54,6 +54,9 @@ impl Middleware for CacherMiddleware {
         let keygen = opts.keygen.clone().or_else(|| cacher.keygen());
         let lock = opts.lock.filter(|l| l.enabled);
         Arc::new(move |ctx: Context| {
+            if opts.enabled_if.as_ref().is_some_and(|f| !f.call(&ctx)) {
+                return next(ctx);
+            }
             // `meta.$cache = false` turns caching off for the call
             if ctx.meta.get("$cache") == Some(Value::Bool(false)) {
                 return next(ctx);

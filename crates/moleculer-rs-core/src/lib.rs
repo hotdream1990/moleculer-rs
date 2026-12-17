@@ -47,7 +47,7 @@ pub use action::{
 pub use broker::{BrokerOptions, EventListener, ServiceBroker};
 pub use builder::{BrokerBuilder, ErrorRegenerator, UidGenerator};
 pub use cacher::{
-    CacheOptions, Cacher, Keygen, LockOptions, MemoryCacher, MemoryLruCacher, Unlock,
+    CacheOptions, Cacher, EnabledIf, Keygen, LockOptions, MemoryCacher, MemoryLruCacher, Unlock,
 };
 pub use context::{
     CallOptions, Context, EventInfo, EventOptions, EventType, Fallback, ServiceInfo,
