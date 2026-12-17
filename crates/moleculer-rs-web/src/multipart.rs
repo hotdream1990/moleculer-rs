@@ -1,7 +1,13 @@
 // Ported from moleculer-web src/alias.js `multipartHandler`, with @fastify/busboy's rules for
 // parts and limits. Each file goes to the action as a stream while it is read.
 
-use std::time::Instant;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Instant,
+};
 
 use bytes::Bytes;
 use http_body_util::{BodyDataStream, BodyExt, Limited};
@@ -118,8 +124,8 @@ pub(crate) struct Upload<'a> {
 
 type Done = Result<(usize, Result<Value, Error>), JoinError>;
 
-/// Largest urlencoded form read for a multipart alias; busboy cuts each value at `fieldSize`
-/// instead, so this only bounds memory.
+/// Largest urlencoded form read for a multipart alias, and most bytes of multipart fields kept;
+/// busboy cuts each value at `fieldSize` instead, so this only bounds memory.
 const FORM_LIMIT: usize = 16 * 1024 * 1024;
 
 /// The error of a body that is not fully received by `requestTimeout`.
@@ -134,23 +140,75 @@ impl std::fmt::Display for TimedOut {
 
 impl std::error::Error for TimedOut {}
 
+/// The error of a part whose header never ends.
+#[derive(Debug)]
+struct HeaderTooLong;
+
+impl std::fmt::Display for HeaderTooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Malformed part header")
+    }
+}
+
+impl std::error::Error for HeaderTooLong {}
+
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
-/// The body's data, failing with `TimedOut` once `deadline` passes.
+/// Most bytes read between two parts: the end of a boundary line and the headers of the next
+/// part (busboy reads at most 80 KiB of headers). Multer keeps all of them in memory.
+const HEADER_LIMIT: usize = 256 * 1024;
+
+/// Counts what the form parser reads while it looks for the headers of a part.
+#[derive(Default)]
+struct HeaderGate {
+    on: AtomicBool,
+    read: AtomicUsize,
+}
+
+impl HeaderGate {
+    fn watch(&self) {
+        self.read.store(0, Ordering::Relaxed);
+        self.on.store(true, Ordering::Relaxed);
+    }
+
+    fn unwatch(&self) {
+        self.on.store(false, Ordering::Relaxed);
+    }
+
+    fn over(&self, chunk: usize) -> bool {
+        self.on.load(Ordering::Relaxed)
+            && self
+                .read
+                .fetch_add(chunk, Ordering::Relaxed)
+                .saturating_add(chunk)
+                > HEADER_LIMIT
+    }
+}
+
+/// The body's data, failing with `TimedOut` once `deadline` passes, and with `HeaderTooLong`
+/// when the gate is watching and more than `HEADER_LIMIT` bytes arrive.
 fn data_stream(
     body: Incoming,
     deadline: Option<Instant>,
+    gate: Arc<HeaderGate>,
 ) -> impl futures_util::Stream<Item = Result<Bytes, BoxError>> {
     use futures_util::StreamExt;
-    futures_util::stream::unfold(BodyDataStream::new(body), move |mut data| async move {
-        let next = match deadline {
-            Some(at) => match tokio::time::timeout_at(at.into(), data.next()).await {
-                Ok(next) => next,
-                Err(_) => return Some((Err(Box::new(TimedOut) as BoxError), data)),
-            },
-            None => data.next().await,
-        };
-        next.map(|item| (item.map_err(|e| Box::new(e) as BoxError), data))
+    futures_util::stream::unfold(BodyDataStream::new(body), move |mut data| {
+        let gate = gate.clone();
+        async move {
+            let next = match deadline {
+                Some(at) => match tokio::time::timeout_at(at.into(), data.next()).await {
+                    Ok(next) => next,
+                    Err(_) => return Some((Err(Box::new(TimedOut) as BoxError), data)),
+                },
+                None => data.next().await,
+            };
+            let item = match next? {
+                Ok(chunk) if gate.over(chunk.len()) => Err(Box::new(HeaderTooLong) as BoxError),
+                other => other.map_err(|e| Box::new(e) as BoxError),
+            };
+            Some((item, data))
+        }
     })
 }
 
@@ -172,9 +230,16 @@ pub(crate) async fn handle(
     } else {
         let boundary = boundary(headers)?;
         let body = body.ok_or_else(|| plain_error("Unexpected end of multipart data"))?;
-        let mut form = Multipart::new(data_stream(body, deadline), boundary);
-        while let Some(field) = form.next_field().await.map_err(parse_error)? {
-            run.part(field, &up).await?;
+        let gate = Arc::new(HeaderGate::default());
+        let mut form = Multipart::new(data_stream(body, deadline, gate.clone()), boundary);
+        loop {
+            gate.watch();
+            let next = form.next_field().await.map_err(parse_error)?;
+            gate.unwatch();
+            let Some(mut field) = next else { break };
+            run.part(&mut field, &up).await?;
+            // What a part leaves unread is read here, not by the next `next_field`.
+            while field.chunk().await.map_err(parse_error)?.is_some() {}
         }
     }
     if !up.config.empty && run.files == 0 {
@@ -203,6 +268,8 @@ struct Run {
     parts: usize,
     files: usize,
     field_count: usize,
+    /// Bytes of the names and values of the fields kept.
+    field_bytes: usize,
     has_field: bool,
     hit_parts: bool,
     hit_files: bool,
@@ -219,14 +286,14 @@ struct Part {
 }
 
 impl Run {
-    async fn part(&mut self, mut field: Field<'_>, up: &Upload<'_>) -> Result<(), Error> {
+    async fn part(&mut self, field: &mut Field<'_>, up: &Upload<'_>) -> Result<(), Error> {
         let limits = &up.config.limits;
         self.parts += 1;
         if limits.parts.is_some_and(|n| self.parts > n) {
             return notify(&mut self.hit_parts, &up.config.on_parts_limit);
         }
         let pairs = limits.header_pairs.unwrap_or(HEADER_PAIRS);
-        let Some(part) = Part::of(&field, pairs) else {
+        let Some(part) = Part::of(field, pairs) else {
             return Ok(());
         };
         if part.mime == "application/octet-stream" || part.filename.is_some() {
@@ -234,7 +301,7 @@ impl Run {
                 return notify(&mut self.hit_files, &up.config.on_files_limit);
             }
             self.files += 1;
-            return self.file(&mut field, part, up).await;
+            return self.file(field, part, up).await;
         }
         if limits.fields == Some(self.field_count) {
             return notify(&mut self.hit_fields, &up.config.on_fields_limit);
@@ -249,8 +316,16 @@ impl Run {
             }
         }
         let name = part.name.unwrap_or_else(|| "undefined".into());
-        self.fields
-            .insert(name, Value::String(decode(&value, part.charset.as_deref())));
+        // The fields are kept in memory until the request ends.
+        self.field_bytes += name.len() + value.len();
+        if self.field_bytes > FORM_LIMIT {
+            return Err(payload_too_large(None));
+        }
+        // As on a JS object, assigning `__proto__` a string changes nothing.
+        if name != "__proto__" {
+            self.fields
+                .insert(name, Value::String(decode(&value, part.charset.as_deref())));
+        }
         self.has_field = true;
         Ok(())
     }
@@ -362,11 +437,11 @@ impl Run {
 impl Part {
     /// The part's details from its first `pairs` headers, as busboy reads no more.
     fn of(field: &Field<'_>, pairs: usize) -> Option<Self> {
+        // Header values are not always ASCII: browsers send names as they are, in UTF-8.
         let header = |name: &str| {
             let mut seen = field.headers().iter().take(pairs);
             seen.find(|(key, _)| key.as_str().eq_ignore_ascii_case(name))
-                .and_then(|(_, v)| v.to_str().ok())
-                .map(str::to_owned)
+                .map(|(_, v)| String::from_utf8_lossy(v.as_bytes()).into_owned())
         };
         // Parts without a `form-data` disposition are skipped.
         let disposition = header("content-disposition")?;
@@ -389,7 +464,11 @@ impl Part {
         };
         Some(Self {
             name: field.name().map(str::to_owned),
-            filename: field.file_name().map(basename),
+            filename: field
+                .file_name()
+                .map(str::to_owned)
+                .or_else(|| extended_filename(&disposition))
+                .map(|name| basename(&name)),
             encoding: header("content-transfer-encoding")
                 .map_or_else(|| "7bit".into(), |e| e.to_ascii_lowercase()),
             mime: if mime.is_empty() {
@@ -399,6 +478,20 @@ impl Part {
             },
             charset,
         })
+    }
+}
+
+/// The `filename*=UTF-8''%E4%B8%AD.txt` form (RFC 5987) of a file name, when it is the only one.
+fn extended_filename(disposition: &str) -> Option<String> {
+    let (_, rest) = disposition.split_once("filename*=")?;
+    let value = rest.split(';').next()?.trim();
+    let (charset, tail) = value.split_once('\'')?;
+    let (_, encoded) = tail.split_once('\'')?;
+    let bytes: Vec<u8> = percent_decode_str(encoded).collect();
+    match charset.to_ascii_lowercase().as_str() {
+        "utf-8" | "utf8" => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        "iso-8859-1" | "latin1" => Some(bytes.iter().map(|&b| char::from(b)).collect()),
+        _ => None,
     }
 }
 
@@ -463,7 +556,10 @@ async fn url_fields(
         let eq = pair.iter().position(|&b| b == b'=');
         let (key, value) = eq.map_or((pair, &[][..]), |i| (&pair[..i], &pair[i + 1..]));
         let value = Value::String(decode(&cut(value, value_max)));
-        fields.insert(decode(&cut(key, name_max)), value);
+        let name = decode(&cut(key, name_max));
+        if name != "__proto__" {
+            fields.insert(name, value);
+        }
     }
     Ok(fields)
 }
@@ -496,10 +592,13 @@ fn notify(hit: &mut bool, hook: &Option<LimitHook>) -> Result<(), Error> {
 }
 
 fn parse_error(err: multer::Error) -> Error {
-    if let multer::Error::StreamReadFailed(source) = &err
-        && source.is::<TimedOut>()
-    {
-        return body_error("Request Timeout", 408, "request.timeout");
+    if let multer::Error::StreamReadFailed(source) = &err {
+        if source.is::<TimedOut>() {
+            return body_error("Request Timeout", 408, "request.timeout");
+        }
+        if source.is::<HeaderTooLong>() {
+            return plain_error("Malformed part header");
+        }
     }
     plain_error(&match err {
         multer::Error::IncompleteStream
