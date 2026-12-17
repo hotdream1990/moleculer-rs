@@ -2,7 +2,12 @@
 
 use std::{sync::Arc, time::Instant};
 
-use super::{LabelValue, Metric, MetricKind, MetricRegistry, Series, constants::*, core::define};
+use super::{
+    LabelValue, Metric, MetricKind, MetricRegistry, Series,
+    constants::*,
+    core::define,
+    handles::{ByCaller, Cache, Levels, Runs},
+};
 use crate::{
     ActionDef, ActionHandler, BoxFuture, Context, Error, EventDef, EventHandler, Middleware, Result,
 };
@@ -18,6 +23,7 @@ pub(crate) struct MetricsMiddleware {
     request_errors: Arc<Metric>,
     request_time: Arc<Metric>,
     request_levels: Arc<Metric>,
+    levels: Arc<Levels>,
     event_total: Arc<Metric>,
     event_active: Arc<Metric>,
     event_errors: Arc<Metric>,
@@ -76,6 +82,7 @@ impl MetricsMiddleware {
                 &["level"],
                 false,
             ),
+            levels: Arc::default(),
             event_total: define(
                 r,
                 Counter,
@@ -118,16 +125,17 @@ impl MetricsMiddleware {
     fn action(&self, next: ActionHandler, def: &ActionDef, kind: &'static str) -> ActionHandler {
         let m = self.clone();
         let (service, action) = (def.service.clone(), def.name.clone());
+        let runs = ByCaller::default();
         Arc::new(move |ctx: Context| {
-            let labels = request_labels(&service, &action, kind, ctx.caller.as_deref());
-            m.request_total.series_with(&labels).add(1.0);
-            m.request_levels
-                .series_with(&[("level", ctx.level.into())])
-                .add(1.0);
-            let (active, time) = (
-                m.request_active.series_with(&labels),
-                m.request_time.series_with(&labels),
-            );
+            let caller = ctx.caller.as_deref();
+            let (active, time) = runs.begin(caller, || {
+                let labels = request_labels(&service, &action, kind, caller);
+                Runs::find(
+                    [&m.request_total, &m.request_active, &m.request_time],
+                    &labels,
+                )
+            });
+            m.levels.count(&m.request_levels, ctx.level);
             let errors = m.request_errors.clone();
             let (service, action, caller) = (service.clone(), action.clone(), ctx.caller.clone());
             track(active, time, next(ctx), move |err| {
@@ -182,14 +190,16 @@ impl Middleware for MetricsMiddleware {
             .name
             .into();
         let (group, pattern) = (event.group.clone(), event.name.clone());
+        let by_name: Cache<ByCaller> = Cache::default();
         Arc::new(move |ctx: Context| {
             let name = ctx.event.as_ref().map_or(&pattern, |e| &e.name).clone();
-            let labels = event_labels(&service, &group, &name, ctx.caller.as_deref());
-            m.event_total.series_with(&labels).add(1.0);
-            let (active, time) = (
-                m.event_active.series_with(&labels),
-                m.event_time.series_with(&labels),
-            );
+            let caller = ctx.caller.as_deref();
+            let (active, time) = by_name.get(&name, Default::default, |runs| {
+                runs.begin(caller, || {
+                    let labels = event_labels(&service, &group, &name, caller);
+                    Runs::find([&m.event_total, &m.event_active, &m.event_time], &labels)
+                })
+            });
             let errors = m.event_errors.clone();
             let (service, group, caller) = (service.clone(), group.clone(), ctx.caller.clone());
             track(active, time, next(ctx), move |err| {

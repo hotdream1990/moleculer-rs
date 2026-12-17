@@ -9,6 +9,7 @@ mod common;
 pub mod constants;
 mod core;
 mod event_reporter;
+mod handles;
 mod label;
 mod list;
 mod metric;

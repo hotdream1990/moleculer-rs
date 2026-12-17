@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use super::{Metric, MetricKind, MetricOptions, MetricRegistry, Series, constants::*};
+use super::{
+    Metric, MetricKind, MetricOptions, MetricRegistry, Series, constants::*, handles::Cache,
+};
 use crate::{EventType, packets::PacketType};
 
 /// Registers a metric; an empty `unit` means none.
@@ -36,11 +38,31 @@ const PACKET_TYPES: [PacketType; 9] = {
 
 /// Handles of the metrics updated on hot paths, resolved once.
 pub(crate) struct CoreMetrics {
-    emitted: Arc<Metric>,
-    broadcast: Arc<Metric>,
-    broadcast_local: Arc<Metric>,
+    emitted: EventCount,
+    broadcast: EventCount,
+    broadcast_local: EventCount,
     pub transit: TransitMetrics,
     pub fault: crate::fault::FaultMetrics,
+}
+
+/// An event counter and the series of the event names seen so far.
+struct EventCount {
+    metric: Arc<Metric>,
+    series: Cache<Arc<Series>>,
+}
+
+impl EventCount {
+    fn new(metric: Arc<Metric>) -> Self {
+        Self {
+            metric,
+            series: Cache::default(),
+        }
+    }
+
+    fn count(&self, event: &str) {
+        let find = || self.metric.series(&[("event", event)]);
+        self.series.get(event, find, |series| series.add(1.0));
+    }
 }
 
 pub(crate) struct TransitMetrics {
@@ -62,8 +84,10 @@ pub(crate) struct TransitMetrics {
 impl CoreMetrics {
     pub fn new(r: &MetricRegistry) -> Self {
         use MetricKind::*;
-        let event =
-            |name, help| define(r, Counter, name, help, "event", &["event", "groups"], true);
+        let event = |name, help| {
+            let metric = define(r, Counter, name, help, "event", &["event", "groups"], true);
+            EventCount::new(metric)
+        };
         Self {
             emitted: event(EVENT_EMIT_TOTAL, "Number of emitted events"),
             broadcast: event(EVENT_BROADCAST_TOTAL, "Number of broadcast events"),
@@ -78,12 +102,12 @@ impl CoreMetrics {
 
     /// Counts an `emit`, `broadcast` or `broadcastLocal` call.
     pub fn count_event(&self, kind: EventType, event: &str) {
-        let metric = match kind {
+        match kind {
             EventType::Emit => &self.emitted,
             EventType::Broadcast => &self.broadcast,
             EventType::BroadcastLocal => &self.broadcast_local,
-        };
-        metric.increment(&[("event", event)], 1.0);
+        }
+        .count(event);
     }
 }
 
