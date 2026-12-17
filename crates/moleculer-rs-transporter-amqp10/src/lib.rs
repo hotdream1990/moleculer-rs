@@ -8,13 +8,14 @@ mod link;
 mod open;
 
 use std::{
-    sync::{Arc, Mutex as StdMutex},
+    sync::{Arc, Mutex as StdMutex, atomic::Ordering},
     time::Duration,
 };
 
 /// How often the connection is checked, and the wait between reconnect attempts.
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 use fe2o3_amqp::Session;
 use link::{Consumer, Links, amqp_error};
@@ -36,7 +37,7 @@ pub struct Amqp10 {
     event_ttl: Option<u32>,
     heartbeat_ttl: Option<u32>,
     #[cfg(feature = "tls")]
-    ca_file: Option<std::path::PathBuf>,
+    tls: open::TlsFiles,
     state: Arc<StdMutex<Option<State>>>,
     cluster: Arc<StdMutex<Option<Cluster>>>,
     watcher: Arc<StdMutex<Option<JoinHandle<()>>>>,
@@ -44,6 +45,7 @@ pub struct Amqp10 {
 
 struct State {
     links: Arc<Links>,
+    prefix_len: usize,
     connection: Arc<Mutex<fe2o3_amqp::connection::ConnectionHandle<()>>>,
     incoming: Incoming,
     consumers: Vec<Consumer>,
@@ -58,10 +60,13 @@ struct State {
 #[derive(Clone)]
 struct Target {
     url: String,
+    /// Length of the topic prefix, `MOL` or `MOL-<namespace>`, which may contain dots itself.
+    prefix_len: usize,
+    node: String,
     prefix: String,
     prefetch: u32,
     #[cfg(feature = "tls")]
-    ca_file: Option<std::path::PathBuf>,
+    tls: open::TlsFiles,
 }
 
 impl Amqp10 {
@@ -75,7 +80,7 @@ impl Amqp10 {
             event_ttl: None,
             heartbeat_ttl: None,
             #[cfg(feature = "tls")]
-            ca_file: None,
+            tls: open::TlsFiles::default(),
             state: Arc::default(),
             cluster: Arc::default(),
             watcher: Arc::default(),
@@ -114,17 +119,41 @@ impl Amqp10 {
     #[cfg(feature = "tls")]
     #[must_use]
     pub fn tls_ca_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
-        self.ca_file = Some(path.into());
+        self.tls.ca = Some(path.into());
         self
     }
 
-    fn target(&self) -> Target {
+    /// PEM client certificate for TLS URLs (JS `connectionOptions.cert`); needs
+    /// [`tls_client_key`](Self::tls_client_key).
+    #[cfg(feature = "tls")]
+    #[must_use]
+    pub fn tls_client_cert(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.tls.cert = Some(path.into());
+        self
+    }
+
+    /// PEM private key of the client certificate (JS `connectionOptions.key`).
+    #[cfg(feature = "tls")]
+    #[must_use]
+    pub fn tls_client_key(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.tls.key = Some(path.into());
+        self
+    }
+
+    fn target(&self, cluster: Option<&Cluster>) -> Target {
+        let namespace = cluster.map(Cluster::namespace).unwrap_or_default();
         Target {
             url: self.url.clone(),
+            prefix_len: if namespace.is_empty() {
+                "MOL".len()
+            } else {
+                "MOL-".len() + namespace.len()
+            },
+            node: cluster.map(Cluster::node_id).unwrap_or_default(),
             prefix: self.topic_prefix.clone(),
             prefetch: self.prefetch,
             #[cfg(feature = "tls")]
-            ca_file: self.ca_file.clone(),
+            tls: self.tls.clone(),
         }
     }
 
@@ -137,9 +166,12 @@ fn millis(ttl: Duration) -> u32 {
     u32::try_from(ttl.as_millis()).unwrap_or(u32::MAX)
 }
 
-/// Topics are `PREFIX.CMD` (broadcast) or `PREFIX.CMD.rest` (targeted or balanced).
-fn targeted(topic: &str) -> bool {
-    topic.splitn(3, '.').count() == 3
+/// Topics are `PREFIX.CMD` (broadcast) or `PREFIX.CMD.rest` (targeted or balanced); the prefix
+/// is `prefix_len` long and holds a dot when the namespace does.
+fn targeted(topic: &str, prefix_len: usize) -> bool {
+    topic
+        .get(prefix_len + 1..)
+        .is_some_and(|rest| rest.contains('.'))
 }
 
 impl Transporter for Amqp10 {
@@ -159,9 +191,9 @@ impl Transporter for Amqp10 {
         let slot = self.state.clone();
         let cluster = self.cluster.clone();
         let watcher = self.watcher.clone();
-        let target = self.target();
+        let current = cluster.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let target = self.target(current.as_ref());
         Box::pin(async move {
-            let current = cluster.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let state = match establish(
                 &target,
                 subscriptions,
@@ -231,22 +263,29 @@ impl Transporter for Amqp10 {
     }
 
     fn publish(&self, topic: String, data: Vec<u8>) -> BoxFuture<Result<()>> {
-        let links = self.state().as_ref().map(|s| s.links.clone());
-        let ttl = match topic.split('.').nth(1) {
-            Some("EVENT" | "EVENTB") => self.event_ttl,
-            Some("HEARTBEAT") => self.heartbeat_ttl,
+        let sent = self
+            .state()
+            .as_ref()
+            .map(|s| (s.links.clone(), s.prefix_len));
+        let (event_ttl, heartbeat_ttl, prefix) =
+            (self.event_ttl, self.heartbeat_ttl, &self.topic_prefix);
+        let Some((links, prefix_len)) = sent else {
+            return Box::pin(async { Err(Error::server("AMQP 1.0 transporter is not connected")) });
+        };
+        let command = topic
+            .get(prefix_len + 1..)
+            .and_then(|rest| rest.split('.').next());
+        let ttl = match command {
+            Some("EVENT" | "EVENTB") => event_ttl,
+            Some("HEARTBEAT") => heartbeat_ttl,
             _ => None,
         };
-        let address = if targeted(&topic) {
+        let address = if targeted(&topic, prefix_len) {
             topic
         } else {
-            format!("{}{topic}", self.topic_prefix)
+            format!("{prefix}{topic}")
         };
-        Box::pin(async move {
-            let links =
-                links.ok_or_else(|| Error::server("AMQP 1.0 transporter is not connected"))?;
-            links.send(address, data, ttl).await
-        })
+        Box::pin(async move { links.send(address, data, ttl).await })
     }
 
     fn disconnect(&self) -> BoxFuture<Result<()>> {
@@ -281,26 +320,23 @@ async fn establish(
     incoming: Incoming,
     cluster: Option<Cluster>,
 ) -> Result<State> {
-    // The node id is the tail of the REQ topic.
-    let node = subscriptions
-        .iter()
-        .find(|s| s.kind == PacketType::Request)
-        .and_then(|s| s.topic.splitn(3, '.').nth(2))
-        .unwrap_or_default()
-        .to_owned();
     let mut connection = open::open(
         &target.url,
-        format!("moleculer-{node}"),
+        format!("moleculer-{}", target.node),
         #[cfg(feature = "tls")]
-        target.ca_file.as_deref(),
+        &target.tls,
     )
     .await?;
     let session = Session::begin(&mut connection).await.map_err(amqp_error)?;
-    let links = Arc::new(Links::new(Arc::new(Mutex::new(session)), node, cluster));
+    let links = Arc::new(Links::new(
+        Arc::new(Mutex::new(session)),
+        target.node.clone(),
+        cluster,
+    ));
     let mut consumers = Vec::with_capacity(subscriptions.len());
     for Subscription { topic, kind } in subscriptions.clone() {
         let ack = kind == PacketType::Request;
-        let (address, credit) = if targeted(&topic) {
+        let (address, credit) = if targeted(&topic, target.prefix_len) {
             (topic, target.prefetch)
         } else {
             (format!("{}{topic}", target.prefix), 0)
@@ -326,6 +362,7 @@ async fn establish(
     }
     Ok(State {
         links,
+        prefix_len: target.prefix_len,
         connection: Arc::new(Mutex::new(connection)),
         incoming,
         consumers,
@@ -344,10 +381,13 @@ async fn watch(
     let lock = || slot.lock().unwrap_or_else(|e| e.into_inner());
     loop {
         tokio::time::sleep(WATCH_INTERVAL).await;
-        let Some(connection) = lock().as_ref().map(|s| s.connection.clone()) else {
+        let Some((connection, broken)) = lock()
+            .as_ref()
+            .map(|s| (s.connection.clone(), s.links.broken.clone()))
+        else {
             continue;
         };
-        if !connection.lock().await.is_closed() {
+        if !broken.load(Ordering::Acquire) && !connection.lock().await.is_closed() {
             continue;
         }
         let cluster = cluster.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -368,7 +408,12 @@ async fn watch(
             };
             match establish(&target, subs, balanced, incoming, cluster.clone()).await {
                 Ok(state) => {
-                    *lock() = Some(state);
+                    let old = lock().replace(state);
+                    if let Some(old) = old {
+                        // Still open when only a link broke; its receivers stop as `old` drops.
+                        let mut connection = old.connection.lock().await;
+                        let _ = tokio::time::timeout(CLOSE_WAIT, connection.close()).await;
+                    }
                     if let Some(cluster) = &cluster {
                         cluster.reconnected();
                     }

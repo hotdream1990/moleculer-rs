@@ -15,15 +15,24 @@ fn normalize(url: &str) -> String {
     url.to_owned()
 }
 
+/// PEM files of the TLS options (JS `ca`, `cert` and `key`).
+#[cfg(feature = "tls")]
+#[derive(Clone, Default)]
+pub struct TlsFiles {
+    pub ca: Option<std::path::PathBuf>,
+    pub cert: Option<std::path::PathBuf>,
+    pub key: Option<std::path::PathBuf>,
+}
+
 pub async fn open(
     url: &str,
     container: String,
-    #[cfg(feature = "tls")] ca_file: Option<&std::path::Path>,
+    #[cfg(feature = "tls")] tls: &TlsFiles,
 ) -> Result<ConnectionHandle<()>> {
     let url = normalize(url);
     if url.starts_with("amqps://") {
         #[cfg(feature = "tls")]
-        return tls::open(&url, container, ca_file).await;
+        return tls::open(&url, container, tls).await;
         #[cfg(not(feature = "tls"))]
         return Err(moleculer_rs_core::Error::server(
             "AMQP 1.0: TLS URLs need the `tls` feature of moleculer-rs-transporter-amqp10",
@@ -50,7 +59,7 @@ mod tls {
         rustls::{
             ClientConfig, RootCertStore,
             crypto::ring::default_provider as ring_provider,
-            pki_types::{CertificateDer, ServerName, pem::PemObject},
+            pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject},
         },
     };
     use url::Url;
@@ -63,14 +72,13 @@ mod tls {
         Error::server(format!("AMQP 1.0 TLS: {msg}"))
     }
 
-    /// Client config trusting the PEM file `ca_file`, or the native roots when `None`.
-    fn client_config(ca_file: Option<&Path>) -> Result<ClientConfig> {
+    /// Client config trusting the PEM file `ca`, or the native roots when `None`, and
+    /// presenting the client certificate when there is one.
+    fn client_config(files: &super::TlsFiles) -> Result<ClientConfig> {
         let mut roots = RootCertStore::empty();
-        match ca_file {
+        match &files.ca {
             Some(path) => {
-                let pem = std::fs::read(path)
-                    .map_err(|e| tls_error(format!("read {}: {e}", path.display())))?;
-                for cert in CertificateDer::pem_slice_iter(&pem) {
+                for cert in CertificateDer::pem_slice_iter(&read(path)?) {
                     roots.add(cert.map_err(tls_error)?).map_err(tls_error)?;
                 }
             }
@@ -78,23 +86,35 @@ mod tls {
                 roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
             }
         }
-        Ok(
-            ClientConfig::builder_with_provider(Arc::new(ring_provider()))
-                .with_safe_default_protocol_versions()
-                .map_err(tls_error)?
-                .with_root_certificates(roots)
-                .with_no_client_auth(),
-        )
+        let builder = ClientConfig::builder_with_provider(Arc::new(ring_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(tls_error)?
+            .with_root_certificates(roots);
+        match (&files.cert, &files.key) {
+            (Some(cert), Some(key)) => {
+                let chain = CertificateDer::pem_slice_iter(&read(cert)?)
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .map_err(tls_error)?;
+                let key = PrivateKeyDer::from_pem_slice(&read(key)?).map_err(tls_error)?;
+                builder.with_client_auth_cert(chain, key).map_err(tls_error)
+            }
+            (None, None) => Ok(builder.with_no_client_auth()),
+            _ => Err(tls_error("tls_client_cert and tls_client_key go together")),
+        }
+    }
+
+    fn read(path: &Path) -> Result<Vec<u8>> {
+        std::fs::read(path).map_err(|e| tls_error(format!("read {}: {e}", path.display())))
     }
 
     pub async fn open(
         url: &str,
         container: String,
-        ca_file: Option<&Path>,
+        files: &super::TlsFiles,
     ) -> Result<ConnectionHandle<()>> {
         let url = Url::parse(url).map_err(tls_error)?;
         let host = url.host_str().ok_or_else(|| tls_error("URL has no host"))?;
-        let connector = TlsConnector::from(Arc::new(client_config(ca_file)?));
+        let connector = TlsConnector::from(Arc::new(client_config(files)?));
         let tcp = TcpStream::connect((host, url.port().unwrap_or(SECURE_PORT)))
             .await
             .map_err(tls_error)?;

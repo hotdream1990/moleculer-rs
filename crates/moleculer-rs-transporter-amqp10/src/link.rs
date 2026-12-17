@@ -1,6 +1,13 @@
 //! Receiver tasks, cached senders and message bodies.
 
-use std::{collections::HashMap, fmt, sync::Arc, sync::atomic::AtomicU64, sync::atomic::Ordering};
+use std::{
+    collections::HashMap,
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
 
 use fe2o3_amqp::{
     Receiver, Sender,
@@ -43,6 +50,8 @@ pub(crate) struct Links {
     id: String,
     /// Told about settle failures.
     cluster: Option<Cluster>,
+    /// Set when a receiver ended on its own, e.g. the broker detached it or ended the session.
+    pub(crate) broken: Arc<AtomicBool>,
     count: AtomicU64,
     senders: Mutex<HashMap<String, Arc<Mutex<Sender>>>>,
 }
@@ -53,6 +62,7 @@ impl Links {
             session,
             id,
             cluster,
+            broken: Arc::default(),
             count: AtomicU64::new(0),
             senders: Mutex::default(),
         }
@@ -87,6 +97,7 @@ impl Links {
             .map_err(amqp_error)?;
         let (stop, mut stopped) = oneshot::channel();
         let cluster = self.cluster.clone();
+        let broken = self.broken.clone();
         let task = tokio::spawn(async move {
             loop {
                 let delivery = tokio::select! {
@@ -95,6 +106,7 @@ impl Links {
                         Ok(d) => d,
                         Err(e) => {
                             tracing::error!("AMQP 1.0 receiver of {address} stopped: {e}");
+                            broken.store(true, Ordering::Release);
                             break;
                         }
                     },
