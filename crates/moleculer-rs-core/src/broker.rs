@@ -69,6 +69,10 @@ pub struct BrokerOptions {
     /// Largest binary chunk of a stream packet; bigger ones are split. `0` never splits.
     /// Moleculer's `transit.maxChunkSize`.
     pub max_chunk_size: usize,
+    /// Services added or removed at run time are announced once no other change came for this
+    /// long, so a burst makes one `INFO`; zero announces each change at once. Moleculer's
+    /// `transit.serviceChangedDebounceTime`.
+    pub service_changed_debounce_time: Duration,
     /// Published with the node (`metadata` in INFO and `$node.list`).
     pub metadata: Map<String, Value>,
     /// Fails `start` at once when the first transporter connect fails, instead of retrying
@@ -119,6 +123,7 @@ impl Default for BrokerOptions {
             stop_delay: Duration::from_millis(100),
             max_queue_size: 50_000,
             max_chunk_size: 256 * 1024,
+            service_changed_debounce_time: Duration::from_secs(1),
             metadata: Map::new(),
             disable_reconnect: false,
             disable_heartbeat_checks: false,

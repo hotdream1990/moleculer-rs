@@ -1,12 +1,14 @@
 // Ported from moleculerjs/moleculer src/transit.js
 
 mod balanced;
+mod changed;
 mod cluster;
 mod events;
 mod info;
 mod load;
 mod nodes;
 mod ping;
+mod receive;
 mod remote;
 mod streams;
 
@@ -21,7 +23,6 @@ use std::{
 };
 
 use serde::Serialize;
-use serde_json::json;
 use tokio::{
     sync::{oneshot, watch},
     task::JoinHandle,
@@ -31,7 +32,7 @@ use crate::{
     BoxFuture, Error, Result, Serializer, ServiceBroker, Transporter,
     fxhash::FxHashMap,
     metrics::MetricRegistry,
-    packets::{Header, PROTOCOL_VERSION, Packet, PacketType, ResponsePacket},
+    packets::{Header, PROTOCOL_VERSION, PacketType, ResponsePacket},
     transporter::{Incoming, Subscription},
 };
 
@@ -57,6 +58,8 @@ pub(crate) struct Transit {
     ver: Arc<str>,
     instance_id: Arc<str>,
     seq: AtomicU64,
+    /// Counts changes of the local services, so only the last one of a burst sends the INFO.
+    changes: AtomicU64,
     /// TCP transporter port, 0 when unset.
     port: AtomicU16,
     pending: Mutex<FxHashMap<Arc<str>, Pending>>,
@@ -107,6 +110,7 @@ impl Transit {
             ver: PROTOCOL_VERSION.into(),
             instance_id,
             seq: AtomicU64::new(1),
+            changes: AtomicU64::new(0),
             port: AtomicU16::new(0),
             pending: Mutex::default(),
             req_streams: Mutex::default(),
@@ -353,84 +357,4 @@ fn connect_interrupted() -> Error {
         500,
         "CONNECT_INTERRUPTED",
     )
-}
-
-impl ServiceBroker {
-    /// `$transit.error` for a packet that could not be handled, as Moleculer.
-    fn transit_error(&self, err: &Error) {
-        let error = json!({
-            "name": err.name,
-            "message": err.message,
-            "code": err.code,
-            "type": err.kind,
-            "data": err.data,
-        });
-        let payload =
-            json!({ "error": error, "module": "transit", "type": "failedProcessingPacket" });
-        self.spawn_internal("$transit.error", payload);
-    }
-
-    /// Entry point of every received packet.
-    fn receive(&self, kind: PacketType, data: &[u8]) {
-        let Some(transit) = self.transit() else {
-            return;
-        };
-        let packet = match Packet::decode(kind, data, transit.serializer) {
-            Ok(packet) => packet,
-            Err(err) => {
-                tracing::warn!(?kind, %err, "invalid packet");
-                return self.transit_error(&err);
-            }
-        };
-        if let Some(registry) = transit.metrics.get() {
-            registry.core().transit.received(kind, data.len());
-        }
-        let (ver, sender) = packet.header();
-        if ver != PROTOCOL_VERSION && !self.options().disable_version_check {
-            tracing::warn!(%sender, ver, "protocol version mismatch");
-            let data = json!({ "nodeID": sender, "actual": PROTOCOL_VERSION, "received": ver });
-            let mut err = Error::new(
-                "Protocol version mismatch.",
-                500,
-                "PROTOCOL_VERSION_MISMATCH",
-            );
-            err.name = "ProtocolVersionMismatchError".into();
-            err.data = Some(data);
-            return self.transit_error(&err);
-        }
-        if **sender == *self.node_id() {
-            match &packet {
-                Packet::Info(p) if *p.instance_id != *transit.instance_id => {
-                    // Moleculer's `broker.fatal` ends the process; this stops the broker, and
-                    // `run` returns this error.
-                    tracing::error!(%sender, "nodeID conflict, use unique node IDs; stopping");
-                    let reason = format!("nodeID conflict: '{sender}' is used by another node");
-                    *lock(&self.0.fatal) = Some(reason);
-                    let broker = self.clone();
-                    tokio::spawn(async move { broker.stop().await });
-                    return;
-                }
-                Packet::Event(_) | Packet::Request(_) | Packet::Response(_) => {}
-                _ => return,
-            }
-        }
-        let broker = self.clone();
-        match packet {
-            Packet::Request(p) => {
-                if let Some((p, stream)) = transit.request_stream(p) {
-                    broker.handle_request(p, stream);
-                }
-            }
-            Packet::Response(p) => transit.resolve(p),
-            Packet::Event(p) => spawn_logged(broker.handle_event(p)),
-            Packet::Discover(h) => {
-                spawn_logged(async move { broker.send_info(Some(&h.sender)).await })
-            }
-            Packet::Info(p) => self.process_info(*p),
-            Packet::Disconnect(h) => self.node_disconnected(&h.sender, false),
-            Packet::Heartbeat(p) => self.heartbeat_received(&p.sender, p.cpu),
-            Packet::Ping(p) => spawn_logged(broker.send_pong(p)),
-            Packet::Pong(p) => self.pong(&p),
-        }
-    }
 }

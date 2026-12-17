@@ -234,12 +234,11 @@ impl ServiceBroker {
         let Some(transit) = self.transit() else {
             return Ok(());
         };
-        if self.options().disable_balancer {
-            transit
-                .subscribe_balanced(&self.local_services_info())
-                .await?;
+        let wait = self.options().service_changed_debounce_time;
+        if wait.is_zero() {
+            return self.send_services().await;
         }
-        transit.services_changed();
-        self.send_info(None).await
+        transit.debounce_services(self, wait);
+        Ok(())
     }
 }

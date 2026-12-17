@@ -280,6 +280,11 @@ pub(crate) struct PingPacket {
     pub arrived: Option<i64>,
 }
 
+/// Any packet payload, to read the version of one that is not valid.
+#[derive(Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Loose(#[serde(deserialize_with = "any_value")] pub Value);
+
 /// A decoded incoming packet.
 pub(crate) enum Packet {
     Event(EventPacket),

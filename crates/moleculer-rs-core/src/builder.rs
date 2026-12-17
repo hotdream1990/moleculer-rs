@@ -298,6 +298,13 @@ impl BrokerBuilder {
         self
     }
 
+    /// Wait before announcing services added or removed at run time, so a burst of them makes
+    /// one `INFO`; zero announces each at once. Default 1 s.
+    pub fn service_changed_debounce_time(mut self, wait: Duration) -> Self {
+        self.options.service_changed_debounce_time = wait;
+        self
+    }
+
     /// Pause after unpublishing services on `stop`, so other nodes stop sending requests.
     /// Default 100 ms.
     pub fn stop_delay(mut self, delay: Duration) -> Self {
