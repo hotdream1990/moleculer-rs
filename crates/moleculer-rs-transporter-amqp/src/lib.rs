@@ -105,7 +105,7 @@ async fn open(target: &Target) -> Result<Connection> {
     let props = ConnectionProperties::default();
     #[cfg(feature = "tls")]
     if let Some(path) = &target.ca_file {
-        let pem = std::fs::read_to_string(&path)
+        let pem = std::fs::read_to_string(path)
             .map_err(|e| Error::server(format!("AMQP: read {}: {e}", path.display())))?;
         let config = lapin::tcp::OwnedTLSConfig {
             cert_chain: Some(pem),
