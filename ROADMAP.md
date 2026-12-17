@@ -36,6 +36,7 @@ Every release stays wire-compatible with Moleculer protocol v5.
 - [x] Compression and encryption, TLS for transporters
 - [x] Metrics as in Moleculer, release tooling
 - [x] Request headers, `ctx.locals`, middleware hooks for calls and events, per-action fault options
+- [x] Line-by-line audit against Moleculer 0.15 and moleculer-web 0.11: options, defaults, `$node` answers, mixins, validation, metrics and gateway behaviour
 
 ## Later
 
