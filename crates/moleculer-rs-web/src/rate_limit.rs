@@ -6,7 +6,15 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use crate::settings::RateLimit;
+use hyper::HeaderMap;
+use moleculer_rs_core::Error;
+
+use crate::{
+    errors::rate_limit_exceeded,
+    request::default_key,
+    response::set_header,
+    settings::{RateLimit, Request},
+};
 
 /// Counts hits per key; every window the counts start over.
 pub(crate) struct MemoryStore {
@@ -60,6 +68,28 @@ impl Limiter {
     pub(crate) fn new(opts: RateLimit) -> Self {
         let store = MemoryStore::new(opts.window);
         Self { opts, store }
+    }
+
+    /// Counts the request; fails with `RateLimitExceeded` over the limit.
+    pub(crate) fn hit(&self, req: &Request, out: &mut HeaderMap) -> Result<(), Error> {
+        let key = match &self.opts.key {
+            Some(key) => key(req),
+            None => default_key(req),
+        };
+        let Some(key) = key.filter(|k| !k.is_empty()) else {
+            return Ok(());
+        };
+        let (count, reset) = self.store.inc(&key);
+        let remaining = self.opts.limit as i64 - count as i64;
+        if self.opts.headers {
+            set_header(out, "X-Rate-Limit-Limit", &self.opts.limit.into());
+            set_header(out, "X-Rate-Limit-Remaining", &remaining.max(0).into());
+            set_header(out, "X-Rate-Limit-Reset", &(reset as u64).into());
+        }
+        match remaining < 0 {
+            true => Err(rate_limit_exceeded()),
+            false => Ok(()),
+        }
     }
 }
 

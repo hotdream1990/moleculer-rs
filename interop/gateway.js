@@ -2,6 +2,7 @@
 // the same routes, sends both the same requests and fails if any answer differs.
 // Driven by run.sh: `node gateway.js <nats-url> <js-port> <rust-port>`.
 
+const zlib = require("zlib");
 const { ServiceBroker, Errors } = require("moleculer");
 const ApiGateway = require("moleculer-web");
 
@@ -19,7 +20,11 @@ const routes = [
 			"REST items": "gw",
 			"GET items/:id/raw": "gw.echo",
 			"PUT upload": "stream:gw.upload",
-			"POST upload": "multipart:gw.upload"
+			"POST upload": "multipart:gw.upload",
+			// A function alias; gateway.rs answers it with a closure.
+			"GET fn"(req, res) {
+				this.sendResponse(req, res, { fn: true, url: req.url });
+			}
 		},
 		cors: { origin: "*", methods: ["GET", "POST"], exposedHeaders: ["X-Custom"], maxAge: 60 },
 		bodyParsers: { json: true, urlencoded: { extended: true } }
@@ -29,6 +34,9 @@ const routes = [
 	{ path: "/plain", mergeParams: false, bodyParsers: { json: true } },
 	// No urlencoded body parser here, so busboy reads urlencoded forms itself.
 	{ path: "/form", aliases: { "POST upload": "multipart:gw.upload" }, busboyConfig: { empty: true } },
+	// Routes from the `rest` property of actions, JS ones and Rust ones.
+	{ path: "/auto", whitelist: ["auto.*", "autors.*"], autoAliases: true },
+	{ path: "/tagged", whitelist: ["gw.*"], etag: true },
 	{
 		path: "/limits",
 		aliases: { "POST upload": "multipart:gw.upload" },
@@ -85,6 +93,17 @@ broker.createService({
 	}
 });
 broker.createService({ name: "other", actions: { act: () => "hidden" } });
+broker.createService({
+	name: "auto",
+	settings: { rest: "/auto-svc" },
+	actions: {
+		list: { rest: "GET /", handler: () => ["a"] },
+		get: { rest: "GET /:id", handler: ctx => ({ id: ctx.params.id }) },
+		multi: { rest: ["GET /m1", "POST /m2"], handler: ctx => ctx.params },
+		obj: { rest: { method: "PUT", path: "/obj" }, handler: ctx => ctx.params },
+		plain: () => "no rest"
+	}
+});
 
 const cases = [
 	["GET", "/api/hi"],
@@ -141,13 +160,33 @@ const cases = [
 	["GET", "/sub/data.json"],
 	["GET", "/sub/"],
 	["GET", "/../package.json"],
-	["GET", "/missing.txt"]
+	["GET", "/missing.txt"],
+	["GET", "/api/fn?x=1"],
+	["GET", "/auto/auto-svc"],
+	["GET", "/auto/auto-svc/5"],
+	["GET", "/auto/auto-svc/m1?x=1"],
+	["POST", "/auto/auto-svc/m2", { json: { y: 2 } }],
+	["PUT", "/auto/auto-svc/obj", { json: { z: 3 } }],
+	["GET", "/auto/auto/plain"],
+	["GET", "/auto/rs/hi"],
+	["GET", "/tagged/gw/hello"],
+	["GET", "/tagged/gw/hello", { revalidate: true }],
+	["POST", "/api/gw/echo", { raw: zlib.gzipSync(JSON.stringify({ zipped: "gzip" })), type: "application/json", headers: { "Content-Encoding": "gzip" } }],
+	["POST", "/api/gw/echo", { raw: zlib.deflateSync(JSON.stringify({ zipped: "deflate" })), type: "application/json", headers: { "Content-Encoding": "deflate" } }]
 ];
 
-const kept = ["content-type", "location", "x-custom", "x-rate-limit-limit", "x-rate-limit-remaining"];
+const kept = ["content-type", "location", "x-custom", "x-rate-limit-limit", "x-rate-limit-remaining", "etag"];
 const isCors = h => h.startsWith("access-control-");
 
 async function send(port, [method, path, opts = {}]) {
+	// `revalidate`: ask again with the ETag of a first answer, expecting 304.
+	if (opts.revalidate) {
+		const first = await fetch(`http://127.0.0.1:${port}${path}`);
+		await first.text();
+		// fetch adds `Cache-Control: no-cache` to conditional requests unless one is set, and
+		// no-cache is never fresh.
+		opts = { headers: { "If-None-Match": first.headers.get("etag") || "", "Cache-Control": "max-age=0" } };
+	}
 	const headers = { ...(opts.headers || {}) };
 	let body;
 	if (opts.json) [body, headers["Content-Type"]] = [JSON.stringify(opts.json), "application/json"];
@@ -184,7 +223,13 @@ const canon = (v, ignore = []) =>
 
 (async () => {
 	await broker.start();
-	await broker.waitForServices(["rust-api"], 15000);
+	await broker.waitForServices(["rust-api", "autors"], 15000);
+	// autoAliases are rebuilt a debounce after the services change: wait until both have them.
+	for (let i = 0; i < 50; i++) {
+		const ready = await Promise.all([jsPort, rustPort].map(p => fetch(`http://127.0.0.1:${p}/auto/rs/hi`).then(r => r.status)));
+		if (ready.every(s => s === 200)) break;
+		await new Promise(resolve => setTimeout(resolve, 100));
+	}
 	let failures = 0;
 	for (const c of cases) {
 		const [js, rust] = [await send(jsPort, c), await send(rustPort, c)];
@@ -195,7 +240,15 @@ const canon = (v, ignore = []) =>
 		// SHOW=1 prints each answer, to see what was compared.
 		if (process.env.SHOW && same) console.log(`  ${canon(rust).slice(0, 220)}`);
 	}
-	await broker.call("$node.health", {}, { nodeID: "rust-gw" }).catch(() => null);
+	// listAliases of both gateways must list the same routes.
+	const aliases = async name => {
+		const list = await broker.call(`${name}.listAliases`).catch(err => ({ error: err.message }));
+		return Array.isArray(list) ? list.map(a => `${a.methods} ${a.fullPath} ${a.actionName || ""}`).sort() : list;
+	};
+	const [jsAliases, rustAliases] = [await aliases("api"), await aliases("rust-api")];
+	const sameAliases = canon(jsAliases) === canon(rustAliases);
+	if (!sameAliases) failures++;
+	console.log(`${sameAliases ? "PASS" : "FAIL"} [gateway] listAliases${sameAliases ? "" : `\n  js:   ${canon(jsAliases)}\n  rust: ${canon(rustAliases)}`}`);
 	await broker.broadcast("gateway.done");
 	await new Promise(resolve => setTimeout(resolve, 300));
 	await broker.stop();

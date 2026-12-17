@@ -9,7 +9,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use bytes::Bytes;
@@ -19,26 +19,30 @@ use hyper::{
     body::{Frame, Incoming},
     ext::ReasonPhrase,
     http::request::Parts,
-    server::conn::http1,
+    rt::{Read, Write},
+    server::conn::{http1, http2},
     service::service_fn,
 };
-use hyper_util::rt::TokioIo;
-use moleculer_rs_core::{
-    Action, CallOptions, Error, Map, Result, ServiceBroker, Value, Visibility, json,
-};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use moleculer_rs_core::{Action, Error, Map, Result, ServiceBroker, Value, Visibility, json};
 use tokio::{
     net::TcpListener,
     sync::{oneshot, watch},
     task::{JoinHandle, JoinSet},
 };
+use tokio_rustls::TlsAcceptor;
 
 use crate::{
+    body::Deadline,
     gateway::Gateway,
     response::{Body, Resp, error_response},
     settings::Settings,
+    tls::Https,
 };
 
 const ACCEPT_RETRY: Duration = Duration::from_millis(10);
+/// Node's default `tlsHandshakeTimeout`.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// A request waiting for the `rest` action.
 struct Job {
@@ -54,10 +58,13 @@ struct Running {
 }
 
 pub(crate) struct Server {
-    gateway: Gateway,
+    pub(crate) gateway: Gateway,
     action: String,
     ip: String,
     port: u16,
+    https: Option<Https>,
+    http2: bool,
+    request_timeout: Duration,
     jobs: Mutex<HashMap<u64, Job>>,
     next: AtomicU64,
     running: Mutex<Option<Running>>,
@@ -71,6 +78,9 @@ impl Server {
             action: format!("{}.rest", settings.name),
             ip: settings.ip.clone(),
             port: settings.port,
+            https: settings.https.clone(),
+            http2: settings.http2,
+            request_timeout: settings.request_timeout,
             jobs: Mutex::default(),
             next: AtomicU64::new(0),
             running: Mutex::default(),
@@ -115,6 +125,11 @@ impl Server {
     }
 
     pub(crate) async fn start(self: Arc<Self>, broker: ServiceBroker) -> Result<()> {
+        let acceptor = self
+            .https
+            .as_ref()
+            .map(|https| https.acceptor(self.http2))
+            .transpose()?;
         let listener = TcpListener::bind((self.ip.as_str(), self.port))
             .await
             .map_err(|e| {
@@ -123,10 +138,11 @@ impl Server {
         let addr = listener.local_addr().ok();
         *self.addr.lock().unwrap_or_else(|e| e.into_inner()) = addr;
         if let Some(addr) = addr {
-            tracing::info!("API Gateway listening on http://{addr}");
+            let scheme = if acceptor.is_some() { "https" } else { "http" };
+            tracing::info!("API Gateway listening on {scheme}://{addr}");
         }
         let (shutdown, stop) = watch::channel(false);
-        let task = tokio::spawn(accept(listener, self.clone(), broker, stop));
+        let task = tokio::spawn(accept(listener, acceptor, self.clone(), broker, stop));
         *self.running.lock().unwrap_or_else(|e| e.into_inner()) = Some(Running { shutdown, task });
         Ok(())
     }
@@ -149,6 +165,7 @@ impl Server {
 
 async fn accept(
     listener: TcpListener,
+    acceptor: Option<TlsAcceptor>,
     server: Arc<Server>,
     broker: ServiceBroker,
     mut stop: watch::Receiver<bool>,
@@ -162,16 +179,16 @@ async fn accept(
                     tokio::time::sleep(ACCEPT_RETRY).await;
                     continue;
                 };
-                let (server, broker, mut stop) = (server.clone(), broker.clone(), stop.clone());
+                let conn = Conn { server: server.clone(), broker: broker.clone(), peer };
+                let (acceptor, stop) = (acceptor.clone(), stop.clone());
                 conns.spawn(async move {
-                    let svc = service_fn(move |req| handle(server.clone(), broker.clone(), req, peer));
-                    let conn = http1::Builder::new().serve_connection(TokioIo::new(stream), svc);
-                    tokio::pin!(conn);
-                    tokio::select! {
-                        _ = conn.as_mut() => {}
-                        _ = stop.changed() => {
-                            conn.as_mut().graceful_shutdown();
-                            let _ = conn.await;
+                    match acceptor {
+                        None => serve(TokioIo::new(stream), conn, stop).await,
+                        Some(acceptor) => {
+                            let shake = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream));
+                            if let Ok(Ok(tls)) = shake.await {
+                                serve(TokioIo::new(tls), conn, stop).await;
+                            }
                         }
                     }
                 });
@@ -181,13 +198,60 @@ async fn accept(
     while conns.join_next().await.is_some() {}
 }
 
-async fn handle(
+/// What a connection needs to answer its requests.
+#[derive(Clone)]
+struct Conn {
     server: Arc<Server>,
     broker: ServiceBroker,
-    req: hyper::Request<Incoming>,
     peer: SocketAddr,
+}
+
+/// Serves one connection with HTTP/1 or HTTP/2 until it ends or the server stops.
+async fn serve<I>(io: I, conn: Conn, mut stop: watch::Receiver<bool>)
+where
+    I: Read + Write + Unpin + Send + 'static,
+{
+    let (timeout, http2) = (conn.server.request_timeout, conn.server.http2);
+    let svc = service_fn(move |req| handle(conn.clone(), req));
+    // Both connection types stop the same way: finish the open requests, take no new ones.
+    macro_rules! drive {
+        ($conn:expr) => {{
+            let conn = $conn;
+            tokio::pin!(conn);
+            tokio::select! {
+                _ = conn.as_mut() => {}
+                _ = stop.changed() => {
+                    conn.as_mut().graceful_shutdown();
+                    let _ = conn.await;
+                }
+            }
+        }};
+    }
+    if http2 {
+        drive!(http2::Builder::new(TokioExecutor::new()).serve_connection(io, svc));
+    } else {
+        let mut builder = http1::Builder::new();
+        // Closes the connection when the request head is not complete in time.
+        builder.timer(TokioTimer::new());
+        builder.header_read_timeout((!timeout.is_zero()).then_some(timeout));
+        drive!(builder.serve_connection(io, svc));
+    }
+}
+
+async fn handle(
+    Conn {
+        server,
+        broker,
+        peer,
+    }: Conn,
+    req: hyper::Request<Incoming>,
 ) -> Result<Response<Out>, Infallible> {
-    let (parts, body) = req.into_parts();
+    let (mut parts, body) = req.into_parts();
+    if !server.request_timeout.is_zero() {
+        parts
+            .extensions
+            .insert(Deadline(Instant::now() + server.request_timeout));
+    }
     let id = server.next.fetch_add(1, Ordering::Relaxed);
     let (reply, wait) = oneshot::channel();
     server
@@ -204,7 +268,11 @@ async fn handle(
             },
         );
     let outcome = match broker
-        .call_with(&server.action, json!({ "id": id }), CallOptions::default())
+        .call_with(
+            &server.action,
+            json!({ "id": id }),
+            server.gateway.root_call_options(),
+        )
         .await
     {
         Ok(_) => wait

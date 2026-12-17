@@ -5,21 +5,30 @@
 
 // Ported from moleculerjs/moleculer-web src/index.js
 
+mod alias;
 mod assets;
+mod auto_aliases;
 mod body;
+mod camel;
 mod cors;
 pub mod errors;
+mod etag;
 mod gateway;
+mod inflate;
+mod list_aliases;
 mod mime;
 mod multipart;
+mod on_error;
 mod pattern;
 mod query;
 mod rate_limit;
+mod request;
 mod response;
 mod router;
 mod server;
 mod settings;
 mod static_http;
+mod tls;
 mod upload;
 
 use std::{net::SocketAddr, sync::Arc};
@@ -27,13 +36,17 @@ use std::{net::SocketAddr, sync::Arc};
 use moleculer_rs_core::Service;
 
 pub use settings::{
-    AfterCall, Authenticate, Authorize, BeforeCall, BodyParsers, Cors, JsonOptions, MappingPolicy,
-    Origin, RateLimit, RateLimitKey, Request, RouteConfig, Settings, UrlencodedOptions,
+    AfterCall, AliasFn, Authenticate, Authorize, BeforeCall, BodyParsers, Cors, JsonOptions,
+    MappingPolicy, Origin, RateLimit, RateLimitKey, Request, RouteConfig, Settings,
+    UrlencodedOptions,
 };
 
 pub use assets::{Assets, AssetsOptions};
+pub use etag::{Etag, EtagFn};
 pub use multipart::{BusboyConfig, BusboyLimits};
+pub use on_error::{ErrorReply, OnError};
 use server::Server;
+pub use tls::Https;
 
 /// The gateway service: starts the HTTP server when the broker starts, stops it with the broker.
 pub struct ApiGateway {
@@ -60,9 +73,22 @@ impl ApiGateway {
             self.server.clone(),
             self.server.rest_action(),
         );
+        let list = list_aliases::action(&self.server);
+        let changed = auto_aliases::event(&self.server, self.settings.debounce_time);
         Service::new(self.settings.name)
             .action(rest)
-            .on_started(move |broker| start.clone().start(broker))
+            .action(list)
+            .event(changed)
+            .on_started(move |broker| {
+                let start = start.clone();
+                async move {
+                    // Services already known get their aliases before the first request.
+                    if let Err(err) = auto_aliases::refresh(&start.gateway, &broker).await {
+                        tracing::warn!("Unable to generate the auto aliases: {err}");
+                    }
+                    start.start(broker).await
+                }
+            })
             .on_stopped(move |_| {
                 let stop = stop.clone();
                 async move { stop.stop().await }

@@ -175,11 +175,13 @@ async fn send(
 ) -> Option<Resp> {
     let req = &parts.headers;
     let get = |name: &str| req.get(name).and_then(|v| v.to_str().ok());
-    let millis = file
+    // Node rounds file times to the nearest millisecond (`fs.Stats.mtime`).
+    let nanos = file
         .modified
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_millis();
+        .as_nanos();
+    let millis = (nanos + 500_000) / 1_000_000;
     let etag = format!("W/\"{:x}-{:x}\"", file.len, millis);
     let modified = http_date(millis as u64 / 1000);
     if opts.accept_ranges {

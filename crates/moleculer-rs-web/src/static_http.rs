@@ -19,7 +19,12 @@ pub(crate) fn precondition_failed(
 
 /// `fresh`: the client's copy is current.
 pub(crate) fn is_fresh(req: &HeaderMap, etag: Option<&str>, modified: Option<&str>) -> bool {
-    let get = |name: &str| req.get(name).and_then(|v| v.to_str().ok());
+    // As in JS, an empty header counts as missing.
+    let get = |name: &str| {
+        req.get(name)
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty())
+    };
     let (none_match, since) = (get("if-none-match"), get("if-modified-since"));
     if none_match.is_none() && since.is_none() {
         return false;

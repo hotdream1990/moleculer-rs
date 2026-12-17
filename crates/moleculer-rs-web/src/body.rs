@@ -1,14 +1,18 @@
 // Ported from body-parser 2 (json and urlencoded) as moleculer-web runs it, errors included.
 
+use std::time::Instant;
+
+use bytes::Bytes;
 use http_body_util::{BodyExt, Limited};
 use hyper::{
     HeaderMap,
     body::Incoming,
     header::{CONTENT_LENGTH, CONTENT_TYPE},
+    http::request::Parts,
 };
 use moleculer_rs_core::{Error, Value};
 
-use crate::{errors::body_error, query, settings::BodyParsers};
+use crate::{errors::body_error, inflate, query, settings::BodyParsers};
 
 const JSON_TYPE: &str = "application/json";
 const FORM_TYPE: &str = "application/x-www-form-urlencoded";
@@ -17,11 +21,21 @@ const PARAMETER_LIMIT: usize = 1000;
 const FORM_DEPTH: usize = 32;
 const CONTEXT: usize = 10;
 
+/// When the request must be fully received, set by the server from `requestTimeout`.
+#[derive(Clone, Copy)]
+pub(crate) struct Deadline(pub Instant);
+
+/// The receive deadline of a request, if the server set one.
+pub(crate) fn deadline(parts: &Parts) -> Option<Instant> {
+    parts.extensions.get::<Deadline>().map(|d| d.0)
+}
+
 /// Reads and parses the body when a parser matches; `None` leaves `req.body` unset.
 pub(crate) async fn parse(
     parsers: &BodyParsers,
     headers: &HeaderMap,
     body: &mut Option<Incoming>,
+    deadline: Option<Instant>,
 ) -> Result<Option<Value>, Error> {
     let has_body = headers.contains_key("transfer-encoding")
         || headers
@@ -41,9 +55,9 @@ pub(crate) async fn parse(
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    let (json, limit) = match (&parsers.json, &parsers.urlencoded) {
-        (Some(j), _) if media == JSON_TYPE => (true, j.limit),
-        (_, Some(u)) if media == FORM_TYPE => (false, u.limit),
+    let (json, limit, allow_inflate) = match (&parsers.json, &parsers.urlencoded) {
+        (Some(j), _) if media == JSON_TYPE => (true, j.limit, j.inflate),
+        (_, Some(u)) if media == FORM_TYPE => (false, u.limit, u.inflate),
         _ => return Ok(None),
     };
     let charset = ctype
@@ -69,28 +83,81 @@ pub(crate) async fn parse(
             "charset.unsupported",
         ));
     }
-    if headers
-        .get("content-encoding")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|e| !e.eq_ignore_ascii_case("identity"))
-    {
+    let encoding = content_encoding(headers);
+    let identity = encoding == "identity";
+    if !identity && !allow_inflate {
         return Err(body_error(
             "content encoding unsupported",
             415,
             "encoding.unsupported",
         ));
     }
+    if !identity && !inflate::supported(&encoding) {
+        return Err(body_error(
+            format!("unsupported content encoding \"{encoding}\""),
+            415,
+            "encoding.unsupported",
+        ));
+    }
+    // The declared length is of the compressed body, which raw-body does not check.
     let declared = headers
         .get(CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<usize>().ok());
-    if declared.is_some_and(|n| n > limit) {
+    if identity && declared.is_some_and(|n| n > limit) {
         return Err(body_error(TOO_LARGE, 413, "entity.too.large"));
     }
     let Some(incoming) = body.take() else {
         return Ok(None);
     };
-    let bytes = Limited::new(incoming, limit).collect().await.map_err(|e| {
+    // A compressed body that is larger than the limit itself cannot inflate within it.
+    let raw_limit = if identity {
+        limit
+    } else {
+        limit + limit / 16 + 1024
+    };
+    let raw = collect(incoming, raw_limit, deadline).await?;
+    let raw = if identity {
+        raw.to_vec()
+    } else {
+        inflate::inflate(&encoding, &raw, limit)?
+    };
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    if json {
+        let strict = parsers.json.as_ref().is_some_and(|j| j.strict);
+        return parse_json(&text, strict).map(Some);
+    }
+    let extended = parsers.urlencoded.as_ref().is_some_and(|u| u.extended);
+    parse_form(&text, extended).map(Some)
+}
+
+/// `Content-Encoding`, lowercased; several header lines join with a comma as in Node.
+fn content_encoding(headers: &HeaderMap) -> String {
+    let all: Vec<&str> = headers
+        .get_all("content-encoding")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    match all.join(", ").to_ascii_lowercase() {
+        e if e.is_empty() => "identity".to_owned(),
+        e => e,
+    }
+}
+
+/// Reads the body up to `limit` bytes before `deadline`.
+async fn collect(
+    incoming: Incoming,
+    limit: usize,
+    deadline: Option<Instant>,
+) -> Result<Bytes, Error> {
+    let read = Limited::new(incoming, limit).collect();
+    let result = match deadline {
+        Some(at) => tokio::time::timeout_at(at.into(), read)
+            .await
+            .map_err(|_| body_error("Request Timeout", 408, "request.timeout"))?,
+        None => read.await,
+    };
+    result.map(|b| b.to_bytes()).map_err(|e| {
         if e.downcast_ref::<http_body_util::LengthLimitError>()
             .is_some()
         {
@@ -98,14 +165,7 @@ pub(crate) async fn parse(
         } else {
             body_error("request aborted", 400, "request.aborted")
         }
-    })?;
-    let text = String::from_utf8_lossy(&bytes.to_bytes()).into_owned();
-    if json {
-        let strict = parsers.json.as_ref().is_some_and(|j| j.strict);
-        return parse_json(&text, strict).map(Some);
-    }
-    let extended = parsers.urlencoded.as_ref().is_some_and(|u| u.extended);
-    parse_form(&text, extended).map(Some)
+    })
 }
 
 fn parse_form(text: &str, extended: bool) -> Result<Value, Error> {

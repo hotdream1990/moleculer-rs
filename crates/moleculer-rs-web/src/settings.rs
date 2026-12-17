@@ -3,17 +3,25 @@
 use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};
 
 use hyper::HeaderMap;
-use moleculer_rs_core::{BoxFuture, CallOptions, Context, Map, Result, Value};
+use moleculer_rs_core::{BoxFuture, CallOptions, Context, Error, Map, Result, Value};
 
-use crate::{assets::Assets, multipart::BusboyConfig};
+use crate::{
+    assets::Assets,
+    etag::Etag,
+    multipart::BusboyConfig,
+    on_error::{ErrorReply, OnError},
+    tls::Https,
+};
 
 /// What a hook sees of the HTTP request being routed.
 #[derive(Debug, Clone)]
 pub struct Request {
     /// HTTP method.
     pub method: String,
-    /// Original URL with the query string.
+    /// URL after the route path, with the query string, as moleculer-web's `req.url`.
     pub url: String,
+    /// Full URL with the query string (`req.originalUrl`).
+    pub original_url: String,
     /// URL path without the query string and the trailing slash.
     pub path: String,
     /// Parsed query string.
@@ -33,6 +41,8 @@ type Hook<T> = Arc<dyn Fn(Context, Arc<Request>, Value) -> BoxFuture<Result<T>> 
 pub type BeforeCall = Hook<Value>;
 /// `onAfterCall`: gets the action's response and returns the one to send.
 pub type AfterCall = Hook<Value>;
+/// A function alias: gets the params an action alias would pass and returns the response data.
+pub type AliasFn = Hook<Value>;
 /// `authenticate`: returns the user, stored in `ctx.meta.user`, or `None` for anonymous.
 pub type Authenticate =
     Arc<dyn Fn(Context, Arc<Request>) -> BoxFuture<Result<Option<Value>>> + Send + Sync>;
@@ -154,6 +164,8 @@ pub struct JsonOptions {
     pub limit: usize,
     /// Accept only objects and arrays.
     pub strict: bool,
+    /// Decompress `gzip` and `deflate` bodies. Default: true.
+    pub inflate: bool,
 }
 
 impl Default for JsonOptions {
@@ -161,6 +173,7 @@ impl Default for JsonOptions {
         Self {
             limit: 100 * 1024,
             strict: true,
+            inflate: true,
         }
     }
 }
@@ -172,6 +185,8 @@ pub struct UrlencodedOptions {
     pub limit: usize,
     /// Parse `a[b]=c` into nested objects.
     pub extended: bool,
+    /// Decompress `gzip` and `deflate` bodies. Default: true.
+    pub inflate: bool,
 }
 
 impl Default for UrlencodedOptions {
@@ -179,6 +194,7 @@ impl Default for UrlencodedOptions {
         Self {
             limit: 100 * 1024,
             extended: false,
+            inflate: true,
         }
     }
 }
@@ -247,6 +263,15 @@ pub struct RouteConfig {
     pub rate_limit: Option<RateLimit>,
     /// Limits of `multipart:` aliases (moleculer-web's `busboyConfig`).
     pub busboy_config: BusboyConfig,
+    /// `ETag` of the responses of this route; `None` takes the global setting.
+    pub etag: Option<Etag>,
+    /// Alias the actions with a `rest` property (moleculer-web's `autoAliases`); the mapping
+    /// policy defaults to `Restrict`.
+    pub auto_aliases: bool,
+    /// Camel-case the parts of action names taken from the URL (`user-profile/get-all`).
+    pub camel_case_names: bool,
+    pub(crate) fn_aliases: Vec<(usize, String, AliasFn)>,
+    pub(crate) on_error: Option<OnError>,
     pub(crate) before: Option<BeforeCall>,
     pub(crate) after: Option<AfterCall>,
     pub(crate) authenticate: Option<Authenticate>,
@@ -269,6 +294,11 @@ impl RouteConfig {
             cors: None,
             rate_limit: None,
             busboy_config: BusboyConfig::default(),
+            etag: None,
+            auto_aliases: false,
+            camel_case_names: false,
+            fn_aliases: Vec::new(),
+            on_error: None,
             before: None,
             after: None,
             authenticate: None,
@@ -276,9 +306,39 @@ impl RouteConfig {
         }
     }
 
+    /// Sets the `ETag` option of this route.
+    pub fn etag(mut self, etag: Etag) -> Self {
+        self.etag = Some(etag);
+        self
+    }
+
     /// Adds an alias.
     pub fn alias(mut self, path: impl Into<String>, action: impl Into<String>) -> Self {
         self.aliases.push((path.into(), action.into()));
+        self
+    }
+
+    /// Adds a function alias, `"GET custom"`, handled by a closure in place of an action: it gets
+    /// the params an action would get and returns the response data, which is sent like an action
+    /// result. Rate limit, `onBeforeCall`, authentication and authorization run before it;
+    /// whitelist, blacklist and `onAfterCall` do not apply.
+    pub fn alias_fn<F, Fut>(mut self, path: impl Into<String>, handler: F) -> Self
+    where
+        F: Fn(Context, Arc<Request>, Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value>> + Send + 'static,
+    {
+        let at = self.aliases.len();
+        let handler: AliasFn = Arc::new(move |c, r, p| Box::pin(handler(c, r, p)));
+        self.fn_aliases.push((at, path.into(), handler));
+        self
+    }
+
+    /// Builds the error response of this route, over the settings' `on_error`.
+    pub fn on_error<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(&Request, &Error) -> Option<ErrorReply> + Send + Sync + 'static,
+    {
+        self.on_error = Some(Arc::new(hook));
         self
     }
 
@@ -344,6 +404,19 @@ pub struct Settings {
     pub log_request_params: Option<tracing::Level>,
     /// Static files, served when no route answers.
     pub assets: Option<Assets>,
+    /// Wait before the auto aliases are rebuilt after `$services.changed`. Default: 500 ms.
+    pub debounce_time: Duration,
+    /// Options of the root call that runs a request (moleculer-web's `rootCallOptions`).
+    pub root_call_options: Option<CallOptions>,
+    /// `ETag` of the responses. Default: off.
+    pub etag: Etag,
+    /// Certificate and key; serves HTTPS.
+    pub https: Option<Https>,
+    /// Serve HTTP/2: over TLS through ALPN, else as prior-knowledge h2c. Default: false.
+    pub http2: bool,
+    /// How long receiving a request may take; zero turns it off. Default: 300 s.
+    pub request_timeout: Duration,
+    pub(crate) on_error: Option<OnError>,
 }
 
 impl Default for Settings {
@@ -364,6 +437,13 @@ impl Default for Settings {
             rate_limit: None,
             log_request_params: Some(tracing::Level::DEBUG),
             assets: None,
+            debounce_time: Duration::from_millis(500),
+            root_call_options: None,
+            etag: Etag::Off,
+            https: None,
+            http2: false,
+            request_timeout: Duration::from_millis(300_000),
+            on_error: None,
         }
     }
 }
@@ -387,6 +467,12 @@ impl Settings {
         self
     }
 
+    /// Name of the gateway service; `api` by default.
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
+    }
+
     /// Adds a route.
     pub fn route(mut self, route: RouteConfig) -> Self {
         self.routes.push(route);
@@ -402,6 +488,39 @@ impl Settings {
     /// Sets the global rate limit.
     pub fn rate_limit(mut self, limit: RateLimit) -> Self {
         self.rate_limit = Some(limit);
+        self
+    }
+
+    /// Builds the error response of every route without its own `on_error`.
+    pub fn on_error<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(&Request, &Error) -> Option<ErrorReply> + Send + Sync + 'static,
+    {
+        self.on_error = Some(Arc::new(hook));
+        self
+    }
+
+    /// Sets the `ETag` option of all routes.
+    pub fn etag(mut self, etag: Etag) -> Self {
+        self.etag = etag;
+        self
+    }
+
+    /// Serves HTTPS with the given certificate and key.
+    pub fn https(mut self, https: Https) -> Self {
+        self.https = Some(https);
+        self
+    }
+
+    /// Serves HTTP/2.
+    pub fn http2(mut self, on: bool) -> Self {
+        self.http2 = on;
+        self
+    }
+
+    /// Sets the request timeout.
+    pub fn request_timeout(mut self, timeout: Duration) -> Self {
+        self.request_timeout = timeout;
         self
     }
 

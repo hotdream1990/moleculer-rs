@@ -9,7 +9,11 @@ use moleculer_rs_core::{Error, Map, Value};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Serialize, Serializer, ser::SerializeMap, ser::SerializeSeq};
 
-use crate::errors::{error_body, status_of};
+use crate::{
+    errors::{error_body, status_of},
+    etag::Etag,
+    static_http::is_fresh,
+};
 
 const JSON_TYPE: &str = "application/json; charset=utf-8";
 /// Characters `encodeURI` keeps.
@@ -149,14 +153,16 @@ fn apply_meta_headers(
     }
 }
 
-/// `sendResponse`.
+/// `sendResponse`; `req` is the request's headers, for `etag` and freshness.
 pub(crate) fn response(
     meta: Map<String, Value>,
     head: bool,
     mut headers: HeaderMap,
     data: &Value,
+    etag: &Etag,
+    req: &HeaderMap,
 ) -> Resp {
-    let status = match meta.get("$statusCode") {
+    let mut status = match meta.get("$statusCode") {
         Some(Value::Number(n)) => n.as_u64(),
         Some(Value::String(s)) => s.trim().parse().ok(),
         _ => None,
@@ -177,6 +183,7 @@ pub(crate) fn response(
     }
     let mut kind = meta_str(&meta, "$responseType");
     apply_meta_headers(&meta, &mut headers, &mut kind);
+    let mut buffer = false;
     let (ctype, body): (Option<String>, Vec<u8>) = match data {
         Value::Null => (None, Vec::new()),
         Value::Object(o)
@@ -189,6 +196,7 @@ pub(crate) fn response(
                 .flatten()
                 .map(|b| b.as_f64().unwrap_or(0.0) as i64 as u8)
                 .collect();
+            buffer = true;
             (
                 Some(kind.unwrap_or_else(|| "application/octet-stream".into())),
                 bytes,
@@ -206,6 +214,24 @@ pub(crate) fn response(
     };
     if let Some(ctype) = ctype.as_deref().and_then(header_value) {
         headers.insert(CONTENT_TYPE, ctype);
+    }
+    // Like JS, an empty string is no chunk, but an empty Buffer is.
+    if (buffer || !body.is_empty())
+        && !headers.contains_key("etag")
+        && let Some(tag) = etag.generate(&body)
+    {
+        set_header(&mut headers, "ETag", &Value::String(tag));
+    }
+    // `data == null` ends the response before the freshness check.
+    if !data.is_null()
+        && ((200..300).contains(&status) || status == 304)
+        && is_fresh(
+            req,
+            headers.get("etag").and_then(|v| v.to_str().ok()),
+            headers.get("last-modified").and_then(|v| v.to_str().ok()),
+        )
+    {
+        status = 304;
     }
     let mut body = Bytes::from(body);
     if status == 204 || status == 304 {

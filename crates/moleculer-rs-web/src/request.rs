@@ -1,0 +1,85 @@
+// Helpers of a request: the URL, the `Request` hooks see, the rate limit key and logging.
+
+use std::net::SocketAddr;
+
+use hyper::{HeaderMap, http::request::Parts};
+use moleculer_rs_core::{Map, Value};
+use tracing::Level;
+
+use crate::settings::Request;
+
+/// `X-Forwarded-For`, else the client address.
+pub(crate) fn default_key(req: &Request) -> Option<String> {
+    let forwarded = req
+        .headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.is_empty());
+    forwarded
+        .map(str::to_owned)
+        .or_else(|| req.remote_addr.map(|a| a.ip().to_string()))
+}
+
+pub(crate) fn log_at(level: Level, msg: &str) {
+    match level {
+        Level::ERROR => tracing::error!("{msg}"),
+        Level::WARN => tracing::warn!("{msg}"),
+        Level::INFO => tracing::info!("{msg}"),
+        Level::DEBUG => tracing::debug!("{msg}"),
+        Level::TRACE => tracing::trace!("{msg}"),
+    }
+}
+
+/// What a request has collected so far: headers for the response, and the route it matched.
+pub(crate) struct State {
+    pub out: HeaderMap,
+    pub route: Option<usize>,
+}
+
+/// The path without the trailing slash, and the query string.
+pub(crate) fn split_url(parts: &Parts) -> (&str, Option<&str>) {
+    let original = parts.uri.path_and_query().map_or("/", |p| p.as_str());
+    let (path, qs) = match original.get(1..).and_then(|r| r.find('?')) {
+        Some(i) => (&original[..i + 1], Some(&original[i + 2..])),
+        None => (original, None),
+    };
+    let path = if path.len() > 1 {
+        path.strip_suffix('/').unwrap_or(path)
+    } else {
+        path
+    };
+    (path, qs)
+}
+
+pub(crate) fn request_of(
+    parts: &Parts,
+    remote: Option<SocketAddr>,
+    path: &str,
+    query: Map<String, Value>,
+    route: Option<String>,
+) -> Request {
+    let original = parts.uri.path_and_query().map_or("/", |p| p.as_str());
+    // As moleculer-web: `req.url` drops the route path and always starts with `/`.
+    let url = match route.as_deref() {
+        Some(base) => {
+            let rest = original.get(base.len()..).unwrap_or_default();
+            if rest.starts_with('/') {
+                rest.to_owned()
+            } else {
+                format!("/{rest}")
+            }
+        }
+        None => original.to_owned(),
+    };
+    Request {
+        method: parts.method.as_str().to_owned(),
+        url,
+        original_url: original.to_owned(),
+        path: path.to_owned(),
+        query,
+        headers: parts.headers.clone(),
+        remote_addr: remote,
+        route: route.unwrap_or_default(),
+        action: None,
+    }
+}

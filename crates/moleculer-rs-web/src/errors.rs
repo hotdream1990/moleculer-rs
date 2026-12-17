@@ -2,7 +2,7 @@
 
 // Ported from moleculer-web src/errors.js and the error half of `sendError`.
 
-use moleculer_rs_core::{Error, Value};
+use moleculer_rs_core::{Error, Map, Value};
 
 use crate::response::to_json;
 
@@ -58,6 +58,23 @@ pub fn service_unavailable() -> Error {
 pub(crate) fn body_error(message: impl Into<String>, code: u16, kind: &str) -> Error {
     make("MoleculerError", message.into(), code, Some(kind), None)
 }
+
+/// A zlib error of a request body: shown as a 500 whose `code` is zlib's name (`Z_DATA_ERROR`).
+pub(crate) fn zlib_error(message: &str, zcode: &str) -> Error {
+    make(
+        "MoleculerError",
+        message,
+        0,
+        None,
+        Some(Value::Object(Map::from_iter([(
+            ZLIB_KEY.to_owned(),
+            Value::String(zcode.to_owned()),
+        )]))),
+    )
+}
+
+/// Marks the data of a zlib error.
+const ZLIB_KEY: &str = "$zlib";
 
 /// `PayloadTooLarge`: 413, `PAYLOAD_TOO_LARGE`.
 pub(crate) fn payload_too_large(data: Value) -> Error {
@@ -126,16 +143,24 @@ pub(crate) fn status_of(err: &Error) -> u16 {
 /// `reformatError`: `name`, `message`, `code`, `type` and `data`, in that order. `sendError`
 /// wraps errors without a code in a `MoleculerError`, so they show code 500.
 pub(crate) fn error_body(err: &Error) -> String {
+    let zlib = err
+        .data
+        .as_ref()
+        .and_then(|d| d.get(ZLIB_KEY))
+        .and_then(Value::as_str);
+    let code = match zlib {
+        Some(name) => to_json(&name.into()),
+        None => (if err.code == 0 { 500 } else { err.code }).to_string(),
+    };
     let mut out = format!(
-        "{{\"name\":{},\"message\":{},\"code\":{}",
+        "{{\"name\":{},\"message\":{},\"code\":{code}",
         to_json(&err.name.as_str().into()),
         to_json(&err.message.as_str().into()),
-        if err.code == 0 { 500 } else { err.code },
     );
     if !err.kind.is_empty() {
         out.push_str(&format!(",\"type\":{}", to_json(&err.kind.as_str().into())));
     }
-    if let Some(data) = &err.data {
+    if let Some(data) = err.data.as_ref().filter(|_| zlib.is_none()) {
         let mut data = data.clone();
         // A missing node ID is `undefined` in JS, so it never shows.
         if let Some(map) = data

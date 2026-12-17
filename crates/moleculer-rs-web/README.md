@@ -17,5 +17,11 @@ params, JSON and urlencoded body parsers, call options, CORS, rate limit, `befor
 authentication and authorization hooks, `$statusCode`, `$statusMessage`, `$responseType`,
 `$responseHeaders` and `$location` meta, uploads (`"PUT upload": "stream:svc.save"` sends the body to the action as a stream, `"POST upload": "multipart:svc.save"` one stream per file; limits in `RouteConfig::busboy_config`), and static files (`Settings::assets(Assets::new("public"))`).
 
-Not supported: HTTPS and HTTP/2, ETag, WebSockets, function
-aliases, auto aliases, `listAliases`, request body decompression.
+Also: `auto_aliases` (aliases from the `rest` property of actions, rebuilt on `$services.changed`, wait in `Settings::debounce_time`), the `listAliases` action, function aliases (`RouteConfig::alias_fn("GET custom", |ctx, req, params| async { Ok(value) })`; the returned value is sent like an action result, rate limit, `before`, authentication and authorization apply, whitelist, blacklist and `after` do not), `on_error` hooks on settings and routes (return an `ErrorReply`, or `None` for the default), `camel_case_names`, and `Settings::root_call_options`.
+
+Also: ETag and 304 answers (`Settings::etag`, `RouteConfig::etag`), gzip and deflate request
+bodies, HTTPS (`Settings::https(Https::new(cert, key))`), HTTP/2 (`Settings::http2`, over TLS
+through ALPN, or h2c) and `Settings::request_timeout`.
+
+Not supported: Brotli request bodies (415), WebSockets (moleculer-web has none either; that is
+moleculer-io).

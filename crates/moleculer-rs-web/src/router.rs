@@ -2,13 +2,15 @@
 
 use std::cmp::Ordering;
 
-use moleculer_rs_core::{CallOptions, Error, json};
+use moleculer_rs_core::{CallOptions, Error, Value, json};
 
 use crate::{
-    cors,
+    alias::{self, Alias, add_slashes, normalize_path},
+    auto_aliases, cors,
     errors::bad_request,
+    etag::Etag,
     multipart::BusboyConfig,
-    pattern::Pattern,
+    on_error::OnError,
     query::decode_strict,
     rate_limit::Limiter,
     settings::{
@@ -34,24 +36,9 @@ pub(crate) struct Route {
     pub authenticate: Option<Authenticate>,
     pub authorize: Option<Authorize>,
     pub busboy: BusboyConfig,
-}
-
-/// An alias: method and path to an action.
-pub(crate) struct Alias {
-    pub route: usize,
-    pub method: String,
-    pub path: String,
-    pub pattern: Pattern,
-    pub action: String,
-    pub kind: AliasKind,
-}
-
-/// How an alias passes the request: `svc.action`, `stream:svc.action` or `multipart:svc.action`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AliasKind {
-    Call,
-    Stream,
-    Multipart,
+    pub camel_case_names: bool,
+    pub etag: Etag,
+    pub on_error: Option<OnError>,
 }
 
 pub(crate) struct Router {
@@ -63,7 +50,8 @@ pub(crate) struct Router {
 pub(crate) type Params = Vec<(String, String)>;
 
 impl Router {
-    pub(crate) fn build(settings: &Settings) -> Self {
+    /// Compiles the routes; `services` is the `$node.services` list that auto aliases come from.
+    pub(crate) fn build(settings: &Settings, services: &Value) -> Self {
         let default = [RouteConfig::new("/")];
         let configs = if settings.routes.is_empty() {
             &default[..]
@@ -101,7 +89,10 @@ impl Router {
                     routes.len() - 1
                 }
             };
-            aliases.extend(aliases_of(idx, &routes[idx].path, &cfg.aliases));
+            aliases.extend(alias::of_config(idx, &routes[idx].path, cfg));
+            if cfg.auto_aliases {
+                aliases.extend(auto_aliases::generate(idx, &routes[idx], services));
+            }
         }
         // Optimized order: deeper paths first, then fewer params.
         let mut order: Vec<usize> = (0..routes.len()).collect();
@@ -150,7 +141,7 @@ impl Router {
 fn compile(cfg: &RouteConfig, settings: &Settings, path: &str) -> Route {
     let restrict = match cfg.mapping_policy {
         Some(policy) => policy == MappingPolicy::Restrict,
-        None => !cfg.aliases.is_empty(),
+        None => !cfg.aliases.is_empty() || !cfg.fn_aliases.is_empty() || cfg.auto_aliases,
     };
     let limit = cfg
         .rate_limit
@@ -172,91 +163,10 @@ fn compile(cfg: &RouteConfig, settings: &Settings, path: &str) -> Route {
         authenticate: cfg.authenticate.clone(),
         authorize: cfg.authorize.clone(),
         busboy: cfg.busboy_config.clone(),
+        camel_case_names: cfg.camel_case_names,
+        etag: cfg.etag.clone().unwrap_or_else(|| settings.etag.clone()),
+        on_error: cfg.on_error.clone(),
     }
-}
-
-fn aliases_of(route: usize, route_path: &str, list: &[(String, String)]) -> Vec<Alias> {
-    let mut out = Vec::new();
-    for (key, action) in list {
-        if key.starts_with("REST ") {
-            let name = key.split_whitespace().nth(1).unwrap_or_default();
-            let bare = name.strip_suffix('/').unwrap_or(name);
-            let rest = [
-                ("list", format!("GET {name}")),
-                ("get", format!("GET {bare}/:id")),
-                ("create", format!("POST {name}")),
-                ("update", format!("PUT {bare}/:id")),
-                ("patch", format!("PATCH {bare}/:id")),
-                ("remove", format!("DELETE {bare}/:id")),
-            ];
-            out.extend(
-                rest.iter()
-                    .map(|(op, path)| alias(route, route_path, path, &format!("{action}.{op}"))),
-            );
-        } else {
-            out.push(alias(route, route_path, key, action));
-        }
-    }
-    out
-}
-
-fn alias(route: usize, route_path: &str, spec: &str, action: &str) -> Alias {
-    let (method, path) = match spec.contains(' ') {
-        true => {
-            let mut p = spec.split_whitespace();
-            (p.next().unwrap_or("*"), p.next().unwrap_or_default())
-        }
-        false => ("*", spec),
-    };
-    let path = remove_trailing_slashes(path);
-    let mut full = format!("{}{path}", add_slashes(route_path));
-    if full != "/" && full.ends_with('/') {
-        full.pop();
-    }
-    // An action may carry a type prefix, `stream:` or `multipart:`; other types act as calls.
-    let (kind, action) = match action.find(':') {
-        Some(i) if i > 0 => {
-            let kind = match &action[..i] {
-                "stream" => AliasKind::Stream,
-                "multipart" => AliasKind::Multipart,
-                _ => AliasKind::Call,
-            };
-            (kind, action.split(':').nth(1).unwrap_or_default())
-        }
-        _ => (AliasKind::Call, action),
-    };
-    Alias {
-        route,
-        method: method.to_owned(),
-        path: path.to_owned(),
-        pattern: Pattern::new(&full),
-        action: action.to_owned(),
-        kind,
-    }
-}
-
-/// Removes one slash from each side.
-pub(crate) fn remove_trailing_slashes(s: &str) -> &str {
-    let s = s.strip_prefix('/').unwrap_or(s);
-    s.strip_suffix('/').unwrap_or(s)
-}
-
-pub(crate) fn add_slashes(s: &str) -> String {
-    format!(
-        "{}{s}{}",
-        if s.starts_with('/') { "" } else { "/" },
-        if s.ends_with('/') { "" } else { "/" }
-    )
-}
-
-fn normalize_path(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if !(c == '/' && out.ends_with('/')) {
-            out.push(c);
-        }
-    }
-    out
 }
 
 fn depth_order(a: &str, b: &str) -> Ordering {

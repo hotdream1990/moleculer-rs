@@ -147,3 +147,26 @@ fn go(atoms: &[Atom], s: &[u8], pos: usize, found: &mut Vec<(String, String)>) -
         }
     }
 }
+
+/// Moleculer's action name matching: `?` one char, `*` one segment, `**` anything.
+pub(crate) fn matches(text: &str, pattern: &str) -> bool {
+    if !pattern.contains(['*', '?']) {
+        return text == pattern;
+    }
+    glob(text.as_bytes(), pattern.as_bytes())
+}
+
+fn glob(t: &[u8], p: &[u8]) -> bool {
+    match p {
+        [] => t.is_empty(),
+        [b'*', b'*', rest @ ..] => (0..=t.len()).any(|i| glob(&t[i..], rest)),
+        [b'*', rest @ ..] => (0..=t.len()).any(|i| glob(&t[i..], rest) && !t[..i].contains(&b'.')),
+        [b'?', rest @ ..] => !t.is_empty() && glob(&t[1..], rest),
+        [c, rest @ ..] => t.first() == Some(c) && glob(&t[1..], rest),
+    }
+}
+
+/// Whether any mask of a whitelist or blacklist matches the action name.
+pub(crate) fn any_match(masks: &[String], action: &str) -> bool {
+    masks.iter().any(|mask| matches(action, mask))
+}
