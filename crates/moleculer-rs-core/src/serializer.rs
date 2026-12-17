@@ -69,7 +69,20 @@ impl Serializer {
 
     /// Decodes a value written by [`encode`](Self::encode).
     pub fn decode<T: DeserializeOwned>(self, data: &[u8]) -> Result<T> {
-        let res = match self {
+        let mut res = self.decode_once(data);
+        // `JSON.stringify` writes a lone surrogate (a cut emoji) as an escape that a Rust
+        // string cannot hold; JS reads it back, so only the surrogate is replaced.
+        if res.is_err()
+            && matches!(self, Self::Json | Self::JsonExt)
+            && let Some(fixed) = replace_lone_surrogates(data)
+        {
+            res = self.decode_once(&fixed);
+        }
+        res.map_err(invalid)
+    }
+
+    fn decode_once<T: DeserializeOwned>(self, data: &[u8]) -> std::result::Result<T, String> {
+        match self {
             #[cfg(all(
                 feature = "simd-json",
                 any(target_arch = "x86_64", target_arch = "aarch64")
@@ -99,9 +112,35 @@ impl Serializer {
                     let json = crate::wire::cbor_to_json(value);
                     serde_json::from_value(json).map_err(|err| err.to_string())
                 }),
-        };
-        res.map_err(invalid)
+        }
     }
+}
+
+/// `data` with every `\uD800`-`\uDFFF` escape that is not half of a pair written as `\ufffd`;
+/// `None` when it has no such escape.
+fn replace_lone_surrogates(data: &[u8]) -> Option<Vec<u8>> {
+    let hex = |at: usize| {
+        let digits = data.get(at..at + 6)?.strip_prefix(b"\\u")?;
+        u16::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+    };
+    let (mut out, mut changed, mut i) = (Vec::with_capacity(data.len()), false, 0);
+    while i < data.len() {
+        let step = match (data[i], hex(i)) {
+            (b'\\', Some(0xD800..=0xDBFF)) if matches!(hex(i + 6), Some(0xDC00..=0xDFFF)) => 12,
+            (b'\\', Some(0xD800..=0xDFFF)) => {
+                out.extend_from_slice(b"\\ufffd");
+                (changed, i) = (true, i + 6);
+                continue;
+            }
+            (b'\\', Some(_)) => 6,
+            // Any other escape: its second byte may be a backslash, which is not a new escape.
+            (b'\\', None) => 2,
+            _ => 1,
+        };
+        out.extend_from_slice(&data[i..(i + step).min(data.len())]);
+        i += step;
+    }
+    changed.then_some(out)
 }
 
 /// `InvalidPacketDataError` with the reason in `data` and in the message.

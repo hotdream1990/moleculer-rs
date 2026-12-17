@@ -141,12 +141,14 @@ async function main() {
 		await until("rust node", () => call("rs", "ident", {}, 2000));
 		launch("js");
 		await mutual();
-		const sample = { a: [1, 2.5, null, "é日😀"], b: { c: true, n: 9007199254740991 }, e: [] };
+		const sample = { a: [1, 2.5, null, "é日😀", ""], b: { c: true, n: 9007199254740991 }, e: [], f: [0.1, 1e21, 1.5e-7, -42, 2 ** 53, 123456789.123456789], o: {} };
 		const [r1, r2] = [await through("rs", "js-echo.echo", sample), await through("js", "rs-echo.echo", sample)];
 		check("either node first (Rust first), calls both ways", isDeepStrictEqual(r1.value, sample) && isDeepStrictEqual(r2.value, sample), { r1, r2 });
 	});
 
-	await step("date", async () => {
+	await step("odd values", async () => {
+		const lone = await through("js", "rs-echo.echo", { s: "cut \ud83d here" });
+		check("a lone surrogate (a cut emoji) reaches Rust as U+FFFD", lone.ok && lone.value.s === "cut \ufffd here", lone);
 		if (serializer === "MsgPack") return; // msgpack5 has no Date type
 		const when = new Date(Date.UTC(2026, 11, 17, 1, 2, 3, 456));
 		const r = await through("js", "rs-echo.echo", { when });
