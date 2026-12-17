@@ -28,11 +28,11 @@ moleculer-rs-transporter-nats = { path = "crates/moleculer-rs-transporter-nats",
 moleculer-rs-transporter-redis = { path = "crates/moleculer-rs-transporter-redis", version = "0.1.0" }
 moleculer-rs-transporter-tcp = { path = "crates/moleculer-rs-transporter-tcp", version = "0.1.0" }
 
-aes = "0.8"
+aes = "0.9"
 arc-swap = "1.9"
 async-nats = "0.53"
-base64 = "0.22"
-cbc = { version = "0.1", features = ["alloc"] }
+base64 = "0.23"
+cbc = { version = "0.2", features = ["alloc"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 fastrand = "2.5"
 flate2 = "1.1"
@@ -51,9 +51,9 @@ ciborium = "0.2"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 sonic-rs = "0.5"
-sha2 = "0.10"
+sha2 = "0.11"
 socket2 = { version = "0.6", features = ["all"] }
-syn = { version = "2.0", features = ["full"] }
+syn = { version = "3.0", features = ["full"] }
 tokio = { version = "1.54", features = ["macros", "rt", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
