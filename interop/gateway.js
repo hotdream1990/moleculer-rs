@@ -26,7 +26,14 @@ const routes = [
 	},
 	{ path: "/strict", mappingPolicy: "restrict", aliases: { "GET ping": "gw.hello" } },
 	{ path: "/limited", whitelist: ["gw.hello"], rateLimit: { window: 60000, limit: 2, headers: true } },
-	{ path: "/plain", mergeParams: false, bodyParsers: { json: true } }
+	{ path: "/plain", mergeParams: false, bodyParsers: { json: true } },
+	// No urlencoded body parser here, so busboy reads urlencoded forms itself.
+	{ path: "/form", aliases: { "POST upload": "multipart:gw.upload" }, busboyConfig: { empty: true } },
+	{
+		path: "/limits",
+		aliases: { "POST upload": "multipart:gw.upload" },
+		busboyConfig: { limits: { files: 1, fileSize: 5, fields: 1 } }
+	}
 ];
 
 const broker = new ServiceBroker({ nodeID: "js-gw", transporter: url, logLevel: "warn" });
@@ -119,6 +126,14 @@ const cases = [
 	["PUT", "/api/upload?name=x", { raw: "hello stream", type: "application/octet-stream" }],
 	["POST", "/api/upload?q=1", { multipart: [["title", "t"], ["a", "aaa", "a.txt"], ["b", "bbbb", "b.txt"]] }],
 	["POST", "/api/upload", { multipart: [["only", "field"]] }],
+	["POST", "/api/upload", { form: "a=1&b=2" }],
+	["POST", "/form/upload?q=1", { form: "a=1&b=x+y%21&a=2" }],
+	["POST", "/form/upload", { multipart: [["only", "field"]] }],
+	["POST", "/form/upload", { form: "" }],
+	["POST", "/form/upload", { form: `${"k".repeat(120)}=v&a[1]=x&a[0]=y` }],
+	["GET", "/api/gw/echo?a[1]=x&a[0]=y&b[2]=z"],
+	["POST", "/limits/upload", { multipart: [["f1", "x"], ["f2", "y"], ["a", "abc", "a.txt"], ["b", "bb", "b.txt"]] }],
+	["POST", "/limits/upload", { multipart: [["a", "toolongcontent", "a.txt"]] }],
 	["GET", "/"],
 	["GET", "/index.html"],
 	["GET", "/app.css"],

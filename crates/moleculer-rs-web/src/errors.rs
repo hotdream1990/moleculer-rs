@@ -80,6 +80,11 @@ pub(crate) fn plain_error(message: &str) -> Error {
     make("Error", message, 0, None, None)
 }
 
+/// A JS `TypeError`, as busboy throws for a request without Content-Type.
+pub(crate) fn type_error(message: &str) -> Error {
+    make("TypeError", message, 0, None, None)
+}
+
 /// A missing action behind a defined alias is a 503; any other error stays.
 pub(crate) fn call_error(err: Error, action: &str, defined: bool) -> Error {
     let missing = err.name == "ServiceNotFoundError"
@@ -118,16 +123,15 @@ pub(crate) fn status_of(err: &Error) -> u16 {
     }
 }
 
-/// `reformatError`: `name`, `message`, `code`, `type` and `data`, in that order.
+/// `reformatError`: `name`, `message`, `code`, `type` and `data`, in that order. `sendError`
+/// wraps errors without a code in a `MoleculerError`, so they show code 500.
 pub(crate) fn error_body(err: &Error) -> String {
     let mut out = format!(
-        "{{\"name\":{},\"message\":{}",
+        "{{\"name\":{},\"message\":{},\"code\":{}",
         to_json(&err.name.as_str().into()),
         to_json(&err.message.as_str().into()),
+        if err.code == 0 { 500 } else { err.code },
     );
-    if err.code != 0 {
-        out.push_str(&format!(",\"code\":{}", err.code));
-    }
     if !err.kind.is_empty() {
         out.push_str(&format!(",\"type\":{}", to_json(&err.kind.as_str().into())));
     }

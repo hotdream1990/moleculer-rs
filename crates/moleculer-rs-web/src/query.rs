@@ -95,6 +95,7 @@ pub(crate) fn parse(input: &str, depth: usize, strict: bool) -> Result<Map<Strin
         };
         merge(&mut out, build(&chain, val));
     }
+    compact(&mut out);
     Ok(match out {
         Value::Object(map) => map,
         _ => Map::new(),
@@ -185,13 +186,31 @@ fn build(chain: &[String], mut leaf: Value) -> Value {
                 .parse::<usize>()
                 .ok()
                 .filter(|i| i.to_string() == clean && clean != root);
+            // `null` marks the holes of a sparse array (qs values are never null), so items
+            // keep their index until `compact`.
             match index {
-                Some(i) if i < ARRAY_LIMIT => Value::Array(vec![leaf]),
+                Some(i) if i < ARRAY_LIMIT => {
+                    let mut items = vec![Value::Null; i];
+                    items.push(leaf);
+                    Value::Array(items)
+                }
                 _ => Value::Object(Map::from_iter([(clean.to_owned(), leaf)])),
             }
         };
     }
     leaf
+}
+
+/// `qs` utils.compact: drops the holes of sparse arrays, keeping index order.
+fn compact(value: &mut Value) {
+    match value {
+        Value::Array(items) => {
+            items.retain(|v| !v.is_null());
+            items.iter_mut().for_each(compact);
+        }
+        Value::Object(map) => map.values_mut().for_each(compact),
+        _ => {}
+    }
 }
 
 /// `qs` utils.merge: objects merge by key, arrays by index, scalars become arrays.
@@ -208,10 +227,16 @@ fn merge(target: &mut Value, source: Value) {
             }
         }
         (Value::Array(t), Value::Array(s)) => {
-            for (i, item) in s.into_iter().enumerate() {
+            // As qs: holes of the source are skipped, an index past the end is set there.
+            for (i, item) in s.into_iter().enumerate().filter(|(_, v)| !v.is_null()) {
                 match t.get_mut(i) {
+                    Some(old) if old.is_null() => *old = item,
                     Some(old) if old.is_object() && item.is_object() => merge(old, item),
-                    _ => t.push(item),
+                    Some(_) => t.push(item),
+                    None => {
+                        t.resize(i, Value::Null);
+                        t.push(item);
+                    }
                 }
             }
         }
@@ -219,6 +244,7 @@ fn merge(target: &mut Value, source: Value) {
             let mut obj = Value::Object(
                 t.drain(..)
                     .enumerate()
+                    .filter(|(_, v)| !v.is_null())
                     .map(|(i, v)| (i.to_string(), v))
                     .collect(),
             );

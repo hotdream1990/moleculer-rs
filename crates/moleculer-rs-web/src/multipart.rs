@@ -2,20 +2,23 @@
 // parts and limits. Each file goes to the action as a stream while it is read.
 
 use bytes::Bytes;
-use http_body_util::BodyDataStream;
+use http_body_util::{BodyDataStream, BodyExt, Limited};
 use hyper::{HeaderMap, body::Incoming, header::CONTENT_TYPE};
 use moleculer_rs_core::{
     CallOptions, Chunk, Context, Error, Map, Stream, StreamSender, Value, json,
 };
 use multer::{Field, Multipart};
+use percent_encoding::percent_decode_str;
 use tokio::task::{JoinError, JoinSet};
 
 use crate::{
-    errors::{call_error, client_error, payload_too_large, plain_error},
+    errors::{call_error, client_error, payload_too_large, plain_error, type_error},
     upload::STREAM_CAPACITY,
 };
 
 const FIELD_SIZE: usize = 1024 * 1024;
+/// busboy's default `fieldNameSize`, for urlencoded forms.
+const FIELD_NAME_SIZE: usize = 100;
 
 /// Limits of a multipart request, as busboy's `limits`; `None` is unlimited.
 #[derive(Debug, Clone, Default)]
@@ -30,6 +33,9 @@ pub struct BusboyLimits {
     pub file_size: Option<u64>,
     /// Bytes of one field value; more is cut off. Default 1 MiB.
     pub field_size: Option<usize>,
+    /// Bytes of a field name in an urlencoded form; more is cut off. Default 100. As in
+    /// busboy, multipart field names are not cut.
+    pub field_name_size: Option<usize>,
 }
 
 /// moleculer-web's `busboyConfig`.
@@ -53,18 +59,30 @@ pub(crate) struct Upload<'a> {
 
 type Done = Result<(usize, Result<Value, Error>), JoinError>;
 
+/// Largest urlencoded form read for a multipart alias; busboy cuts each value at `fieldSize`
+/// instead, so this only bounds memory.
+const FORM_LIMIT: usize = 16 * 1024 * 1024;
+
 /// Reads the form, calls the action for each file; the data to answer with.
 pub(crate) async fn handle(
     up: Upload<'_>,
     headers: &HeaderMap,
     body: Option<Incoming>,
 ) -> Result<Value, Error> {
-    let boundary = boundary(headers)?;
-    let body = body.ok_or_else(|| plain_error("Unexpected end of multipart data"))?;
-    let mut form = Multipart::new(BodyDataStream::new(body), boundary);
     let mut run = Run::default();
-    while let Some(field) = form.next_field().await.map_err(parse_error)? {
-        run.part(field, &up).await?;
+    if is_urlencoded(headers) {
+        // busboy reads urlencoded forms too; a route body parser may have read the body first.
+        if let Some(body) = body {
+            run.fields = url_fields(body, &up.config.limits).await?;
+            run.has_field = !run.fields.is_empty();
+        }
+    } else {
+        let boundary = boundary(headers)?;
+        let body = body.ok_or_else(|| plain_error("Unexpected end of multipart data"))?;
+        let mut form = Multipart::new(BodyDataStream::new(body), boundary);
+        while let Some(field) = form.next_field().await.map_err(parse_error)? {
+            run.part(field, &up).await?;
+        }
     }
     if !up.config.empty && run.files == 0 {
         return Err(client_error("File missing in the request"));
@@ -295,12 +313,53 @@ fn merged(
     out
 }
 
+fn is_urlencoded(headers: &HeaderMap) -> bool {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| {
+            t.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("application/x-www-form-urlencoded")
+        })
+}
+
+/// The fields of an urlencoded body as busboy reads them: names and values cut at
+/// `fieldNameSize` and `fieldSize` before decoding, `+` and `%XX` decoded, the last value of
+/// a repeated name kept, at most `fields` fields.
+async fn url_fields(body: Incoming, limits: &BusboyLimits) -> Result<Map<String, Value>, Error> {
+    let bytes = Limited::new(body, FORM_LIMIT)
+        .collect()
+        .await
+        .map_err(|e| plain_error(&e.to_string()))?
+        .to_bytes();
+    let decode = |s: &str| {
+        let s = s.replace('+', " ");
+        percent_decode_str(&s).decode_utf8_lossy().into_owned()
+    };
+    let (name_max, value_max) = (
+        limits.field_name_size.unwrap_or(FIELD_NAME_SIZE),
+        limits.field_size.unwrap_or(FIELD_SIZE),
+    );
+    let cut =
+        |raw: &[u8], max: usize| String::from_utf8_lossy(&raw[..raw.len().min(max)]).into_owned();
+    let pairs = bytes.split(|&b| b == b'&').filter(|p| !p.is_empty());
+    let mut fields = Map::new();
+    for pair in pairs.take(limits.fields.unwrap_or(usize::MAX)) {
+        let eq = pair.iter().position(|&b| b == b'=');
+        let (key, value) = eq.map_or((pair, &[][..]), |i| (&pair[..i], &pair[i + 1..]));
+        let value = Value::String(decode(&cut(value, value_max)));
+        fields.insert(decode(&cut(key, name_max)), value);
+    }
+    Ok(fields)
+}
+
 /// The multipart boundary, with busboy's errors for requests that are not multipart.
 fn boundary(headers: &HeaderMap) -> Result<String, Error> {
     let ctype = headers
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| plain_error("Missing Content-Type-header."))?;
+        .ok_or_else(|| type_error("Missing Content-Type-header."))?;
     if !ctype
         .trim_start()
         .to_ascii_lowercase()

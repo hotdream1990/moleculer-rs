@@ -8,7 +8,7 @@ use moleculer_rs::{
     nats::Nats,
     prelude::*,
     web::{
-        ApiGateway, Assets, Cors, MappingPolicy, RateLimit, RouteConfig, Settings,
+        ApiGateway, Assets, BusboyLimits, Cors, MappingPolicy, RateLimit, RouteConfig, Settings,
         UrlencodedOptions,
     },
 };
@@ -48,7 +48,16 @@ fn routes() -> Vec<RouteConfig> {
     });
     let mut plain = RouteConfig::new("/plain");
     plain.merge_params = false;
-    vec![api, strict, limited, plain]
+    let mut form = RouteConfig::new("/form").alias("POST upload", "multipart:gw.upload");
+    form.busboy_config.empty = true;
+    let mut limits = RouteConfig::new("/limits").alias("POST upload", "multipart:gw.upload");
+    limits.busboy_config.limits = BusboyLimits {
+        files: Some(1),
+        file_size: Some(5),
+        fields: Some(1),
+        ..Default::default()
+    };
+    vec![api, strict, limited, plain, form, limits]
 }
 
 #[tokio::main]
