@@ -340,17 +340,23 @@ fn key_at(spec: &str, params: &Value, meta: &Meta) -> Option<String> {
         }
         None => path_get(params, spec)?.clone(),
     };
+    (!value.is_null()).then(|| js_string(&value))
+}
+
+/// `String(value)` of JS: an array joins its items with commas, and `null` items are empty.
+fn js_string(value: &Value) -> String {
     match value {
-        Value::Null => None,
-        Value::String(s) => Some(s),
-        Value::Number(n) => Some(match n.as_f64() {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        Value::Number(n) => match n.as_f64() {
             Some(f) if !n.is_i64() && !n.is_u64() && f.fract() == 0.0 && f.abs() < 1e21 => {
                 format!("{f:.0}")
             }
             _ => n.to_string(),
-        }),
-        Value::Object(_) => Some("[object Object]".into()),
-        other => Some(other.to_string()),
+        },
+        Value::Object(_) => "[object Object]".into(),
+        Value::Array(items) => items.iter().map(js_string).collect::<Vec<_>>().join(","),
+        other => other.to_string(),
     }
 }
 
