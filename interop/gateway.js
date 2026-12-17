@@ -228,9 +228,14 @@ const canon = (v, ignore = []) =>
 (async () => {
 	await broker.start();
 	await broker.waitForServices(["rust-api", "autors"], 15000);
-	// autoAliases are rebuilt a debounce after the services change: wait until both have them.
-	for (let i = 0; i < 50; i++) {
-		const ready = await Promise.all([jsPort, rustPort].map(p => fetch(`http://127.0.0.1:${p}/auto/rs/hi`).then(r => r.status)));
+	// autoAliases are rebuilt a debounce after the services change, and the Rust gateway learns the
+	// Node.js services from their INFO: wait until both gateways answer 200 on a route of each kind
+	// (a Rust service, a Node.js action, the autoAliases of a Node.js service). Slow runners need it.
+	const probes = ["/auto/rs/hi", "/api/hi", "/auto/auto-svc"];
+	for (let i = 0; i < 150; i++) {
+		const ready = await Promise.all(
+			probes.flatMap(path => [jsPort, rustPort].map(p => fetch(`http://127.0.0.1:${p}${path}`).then(r => r.status).catch(() => 0)))
+		);
 		if (ready.every(s => s === 200)) break;
 		await new Promise(resolve => setTimeout(resolve, 100));
 	}
