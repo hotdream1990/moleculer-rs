@@ -33,9 +33,12 @@ impl Default for QueueConfig {
     }
 }
 
-/// Topics are `PREFIX.CMD` (broadcast) or `PREFIX.CMD.nodeID` (targeted).
-pub(crate) fn targeted(topic: &str) -> bool {
-    topic.splitn(3, '.').count() == 3
+/// Topics are `PREFIX.CMD` (broadcast) or `PREFIX.CMD.rest` (targeted or balanced); the prefix
+/// is `prefix_len` long and holds a dot when the namespace does.
+pub(crate) fn targeted(topic: &str, prefix_len: usize) -> bool {
+    topic
+        .get(prefix_len + 1..)
+        .is_some_and(|rest| rest.contains('.'))
 }
 
 pub(crate) async fn bind_exchange(

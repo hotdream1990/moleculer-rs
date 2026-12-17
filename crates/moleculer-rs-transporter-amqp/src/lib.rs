@@ -28,6 +28,7 @@ use tokio::task::JoinHandle;
 /// How often the connection is checked, and the wait between reconnect attempts.
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
+const DISCONNECT_WAIT: Duration = Duration::from_secs(2);
 
 /// AMQP transporter, wire-compatible with the Moleculer JS `AmqpTransporter`.
 ///
@@ -51,6 +52,7 @@ pub struct Amqp {
 struct State {
     connection: Connection,
     channel: Channel,
+    prefix_len: usize,
     incoming: Incoming,
     /// `(queue, exchange)` pairs to unbind on disconnect.
     bindings: Vec<(String, String)>,
@@ -65,6 +67,9 @@ struct State {
 #[derive(Clone)]
 struct Target {
     url: String,
+    /// Length of the topic prefix, `MOL` or `MOL-<namespace>`, which may contain dots itself.
+    prefix_len: usize,
+    node: String,
     prefetch: u16,
     queues: QueueConfig,
     #[cfg(feature = "tls")]
@@ -124,9 +129,16 @@ impl Amqp {
         self
     }
 
-    fn target(&self) -> Target {
+    fn target(&self, cluster: Option<&Cluster>) -> Target {
+        let namespace = cluster.map(Cluster::namespace).unwrap_or_default();
         Target {
             url: self.url.clone(),
+            prefix_len: if namespace.is_empty() {
+                "MOL".len()
+            } else {
+                "MOL-".len() + namespace.len()
+            },
+            node: cluster.map(Cluster::node_id).unwrap_or_default(),
             prefetch: self.prefetch,
             queues: self.queues,
             #[cfg(feature = "tls")]
@@ -177,7 +189,8 @@ impl Transporter for Amqp {
         let slot = self.state.clone();
         let cluster = self.cluster.clone();
         let watcher = self.watcher.clone();
-        let target = self.target();
+        let current = cluster.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let target = self.target(current.as_ref());
         Box::pin(async move {
             let state = establish(&target, subscriptions, Vec::new(), incoming).await?;
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
@@ -227,11 +240,14 @@ impl Transporter for Amqp {
     }
 
     fn publish(&self, topic: String, data: Vec<u8>) -> BoxFuture<Result<()>> {
-        let channel = self.state().as_ref().map(|s| s.channel.clone());
+        let sent = self
+            .state()
+            .as_ref()
+            .map(|s| (s.channel.clone(), s.prefix_len));
         Box::pin(async move {
-            let channel =
-                channel.ok_or_else(|| Error::server("AMQP transporter is not connected"))?;
-            let (exchange, key) = if targeted(&topic) {
+            let (channel, prefix_len) =
+                sent.ok_or_else(|| Error::server("AMQP transporter is not connected"))?;
+            let (exchange, key) = if targeted(&topic, prefix_len) {
                 ("", topic.as_str())
             } else {
                 (topic.as_str(), "")
@@ -318,71 +334,97 @@ async fn establish(
     incoming: Incoming,
 ) -> Result<State> {
     let connection = open(target).await?;
+    match consume_all(
+        &connection,
+        target,
+        &subscriptions,
+        &balanced_subs,
+        &incoming,
+    )
+    .await
+    {
+        Ok((channel, bindings, balanced)) => Ok(State {
+            connection,
+            channel,
+            prefix_len: target.prefix_len,
+            incoming,
+            bindings,
+            balanced,
+            subscriptions,
+            balanced_subs,
+        }),
+        Err(err) => {
+            // The consumers started so far must not keep a half built connection alive.
+            let _ = connection.close(200, "bye".into()).await;
+            Err(err)
+        }
+    }
+}
+
+type Consumed = (Channel, Vec<(String, String)>, Vec<String>);
+
+async fn consume_all(
+    connection: &Connection,
+    target: &Target,
+    subscriptions: &[Subscription],
+    balanced_subs: &[BalancedSubscription],
+    incoming: &Incoming,
+) -> Result<Consumed> {
     let channel = connection.create_channel().await.map_err(amqp_error)?;
     channel
         .basic_qos(target.prefetch, BasicQosOptions::default())
         .await
         .map_err(amqp_error)?;
-    // Own broadcast queues carry the node id: the tail of the REQ topic.
-    let node = subscriptions
-        .iter()
-        .find(|s| s.kind == PacketType::Request)
-        .and_then(|s| s.topic.splitn(3, '.').nth(2))
-        .unwrap_or_default()
-        .to_owned();
     let mut bindings = Vec::new();
-    for Subscription { topic, kind } in subscriptions.clone() {
-        let queue = if targeted(&topic) {
-            topic
+    for Subscription { topic, kind } in subscriptions {
+        let queue = if targeted(topic, target.prefix_len) {
+            topic.clone()
         } else {
-            let queue = format!("{topic}.{node}");
-            bind_exchange(&channel, &topic, &queue, kind, &target.queues).await?;
-            bindings.push((queue.clone(), topic));
+            // Own queue of a broadcast: the node id is the tail of the name.
+            let queue = format!("{topic}.{}", target.node);
+            bind_exchange(&channel, topic, &queue, *kind, &target.queues).await?;
+            bindings.push((queue.clone(), topic.clone()));
             queue
         };
-        declare_queue(&channel, &queue, kind, &target.queues).await?;
-        let ack = kind == PacketType::Request;
-        consume(&channel, &queue, kind, ack, incoming.clone()).await?;
+        declare_queue(&channel, &queue, *kind, &target.queues).await?;
+        let ack = *kind == PacketType::Request;
+        consume(&channel, &queue, *kind, ack, incoming.clone()).await?;
     }
     let mut balanced = Vec::with_capacity(balanced_subs.len());
-    for BalancedSubscription { topic, kind, .. } in balanced_subs.clone() {
-        declare_balanced_queue(&channel, &topic, kind, &target.queues).await?;
-        balanced.push(consume(&channel, &topic, kind, true, incoming.clone()).await?);
+    for BalancedSubscription { topic, kind, .. } in balanced_subs {
+        declare_balanced_queue(&channel, topic, *kind, &target.queues).await?;
+        balanced.push(consume(&channel, topic, *kind, true, incoming.clone()).await?);
     }
-    Ok(State {
-        connection,
-        channel,
-        incoming,
-        bindings,
-        balanced,
-        subscriptions,
-        balanced_subs,
-    })
+    Ok((channel, bindings, balanced))
 }
 
-/// Reports a closed connection and rebuilds it, consumers included, until it works.
+/// Reports a closed connection or channel and rebuilds the connection, consumers included,
+/// until it works. A broker closes the channel alone for a refused message, e.g. a too large one.
 async fn watch(
     target: Target,
     slot: Arc<Mutex<Option<State>>>,
     cluster: Arc<Mutex<Option<Cluster>>>,
 ) {
+    let lock = || slot.lock().unwrap_or_else(|e| e.into_inner());
     loop {
         tokio::time::sleep(WATCH_INTERVAL).await;
-        let lock = || slot.lock().unwrap_or_else(|e| e.into_inner());
-        if lock()
-            .as_ref()
-            .is_none_or(|s| s.connection.status().connected())
-        {
+        let broken = lock().as_ref().and_then(|s| {
+            let connection = s.connection.status();
+            match (connection.connected(), s.channel.status().connected()) {
+                (true, true) => None,
+                (true, false) => Some(("failedChannel", "AMQP channel closed")),
+                _ if connection.errored() => Some(("failedConnection", "AMQP connection error")),
+                _ => Some(("", "")),
+            }
+        });
+        let Some((kind, reason)) = broken else {
             continue;
-        }
-        let errored = lock()
-            .as_ref()
-            .is_some_and(|s| s.connection.status().errored());
+        };
         let cluster = cluster.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(cluster) = &cluster {
             cluster.connection_lost();
-            if errored {
-                cluster.transporter_error_of("failedConnection", &"AMQP connection error");
+            if !kind.is_empty() {
+                cluster.transporter_error_of(kind, &reason);
             }
         }
         loop {
@@ -398,7 +440,15 @@ async fn watch(
             };
             match establish(&target, subs, balanced, incoming).await {
                 Ok(state) => {
-                    *lock() = Some(state);
+                    let old = lock().replace(state);
+                    if let Some(old) = old {
+                        // A connection that is still up (channel lost) is closed with its consumers.
+                        let _ = tokio::time::timeout(
+                            DISCONNECT_WAIT,
+                            old.connection.close(200, "bye".into()),
+                        )
+                        .await;
+                    }
                     if let Some(cluster) = &cluster {
                         cluster.reconnected();
                     }
