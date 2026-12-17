@@ -13,10 +13,14 @@ use std::{
 };
 
 use bytes::Bytes;
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full, StreamBody, combinators::BoxBody};
 use hyper::{
-    HeaderMap, Response, StatusCode, body::Incoming, ext::ReasonPhrase, http::request::Parts,
-    server::conn::http1, service::service_fn,
+    HeaderMap, Response, StatusCode,
+    body::{Frame, Incoming},
+    ext::ReasonPhrase,
+    http::request::Parts,
+    server::conn::http1,
+    service::service_fn,
 };
 use hyper_util::rt::TokioIo;
 use moleculer_rs_core::{
@@ -30,7 +34,7 @@ use tokio::{
 
 use crate::{
     gateway::Gateway,
-    response::{Resp, error_response},
+    response::{Body, Resp, error_response},
     settings::Settings,
 };
 
@@ -182,7 +186,7 @@ async fn handle(
     broker: ServiceBroker,
     req: hyper::Request<Incoming>,
     peer: SocketAddr,
-) -> Result<Response<Full<Bytes>>, Infallible> {
+) -> Result<Response<Out>, Infallible> {
     let (parts, body) = req.into_parts();
     let id = server.next.fetch_add(1, Ordering::Relaxed);
     let (reply, wait) = oneshot::channel();
@@ -216,8 +220,17 @@ async fn handle(
     })))
 }
 
-fn build(resp: Resp) -> Response<Full<Bytes>> {
-    let mut out = Response::new(Full::new(resp.body));
+/// A response body: whole bytes, or a file read in chunks as the client takes them.
+type Out = BoxBody<Bytes, std::io::Error>;
+
+const FILE_CHUNK: usize = 64 * 1024;
+
+fn build(resp: Resp) -> Response<Out> {
+    let body = match resp.body {
+        Body::Bytes(bytes) => Full::new(bytes).map_err(|never| match never {}).boxed(),
+        Body::File(file, len) => StreamBody::new(file_frames(file, len)).boxed(),
+    };
+    let mut out = Response::new(body);
     *out.status_mut() =
         StatusCode::from_u16(resp.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     *out.headers_mut() = resp.headers;
@@ -225,4 +238,26 @@ fn build(resp: Resp) -> Response<Full<Bytes>> {
         out.extensions_mut().insert(reason);
     }
     out
+}
+
+/// `len` bytes of `file` as body frames, read one chunk at a time.
+fn file_frames(
+    file: tokio::fs::File,
+    len: u64,
+) -> impl futures_util::Stream<Item = std::io::Result<Frame<Bytes>>> + Send {
+    futures_util::stream::unfold((file, len), |(mut file, left)| async move {
+        if left == 0 {
+            return None;
+        }
+        let mut buf = vec![0; FILE_CHUNK.min(usize::try_from(left).unwrap_or(FILE_CHUNK))];
+        match tokio::io::AsyncReadExt::read(&mut file, &mut buf).await {
+            // The file shrank since its size was read: end the body there.
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok(Frame::data(Bytes::from(buf))), (file, left - n as u64)))
+            }
+            Err(err) => Some((Err(err), (file, 0))),
+        }
+    })
 }

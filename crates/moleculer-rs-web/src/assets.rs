@@ -10,11 +10,11 @@ use std::{
 use bytes::Bytes;
 use hyper::{HeaderMap, Method, header::HeaderValue, http::request::Parts};
 use percent_encoding::percent_decode_str;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::io::AsyncSeekExt;
 
 use crate::{
     mime::content_type,
-    response::{Resp, set_header},
+    response::{Body, Resp, set_header},
     static_http::{
         Ranges, encode_url, escape_html, http_date, is_fresh, parse_range, precondition_failed,
         range_fresh,
@@ -255,8 +255,13 @@ async fn send(
     if parts.method == Method::HEAD {
         return Some(resp(status, out, Bytes::new()));
     }
-    let body = read(&file.path, start, len).await.ok()?;
-    Some(resp(status, out, Bytes::from(body)))
+    let body = open(&file.path, start).await.ok()?;
+    Some(Resp {
+        status,
+        reason: None,
+        headers: out,
+        body: Body::File(body, len),
+    })
 }
 
 /// Sets a header.
@@ -269,18 +274,17 @@ fn resp(status: u16, headers: HeaderMap, body: Bytes) -> Resp {
         status,
         reason: None,
         headers,
-        body,
+        body: body.into(),
     }
 }
 
-async fn read(path: &Path, start: u64, len: u64) -> std::io::Result<Vec<u8>> {
+/// The file, at `start`; it is sent as it is read, not loaded first.
+async fn open(path: &Path, start: u64) -> std::io::Result<tokio::fs::File> {
     let mut file = tokio::fs::File::open(path).await?;
     if start > 0 {
         file.seek(SeekFrom::Start(start)).await?;
     }
-    let mut buf = vec![0; len as usize];
-    file.read_exact(&mut buf).await?;
-    Ok(buf)
+    Ok(file)
 }
 
 /// serve-static's directory listener: a 301 to the slash form, or a miss.

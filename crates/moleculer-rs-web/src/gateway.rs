@@ -223,7 +223,7 @@ impl Gateway {
             status: 204,
             reason: None,
             headers,
-            body: Bytes::new(),
+            body: Bytes::new().into(),
         }))
     }
 

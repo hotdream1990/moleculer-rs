@@ -40,7 +40,19 @@ pub(crate) struct Resp {
     pub status: u16,
     pub reason: Option<String>,
     pub headers: HeaderMap,
-    pub body: Bytes,
+    pub body: Body,
+}
+
+/// What a response carries: bytes, or a part of a file sent as it is read.
+pub(crate) enum Body {
+    Bytes(Bytes),
+    File(tokio::fs::File, u64),
+}
+
+impl From<Bytes> for Body {
+    fn from(bytes: Bytes) -> Self {
+        Self::Bytes(bytes)
+    }
 }
 
 /// `JSON.stringify`: whole floats print as integers.
@@ -209,7 +221,7 @@ pub(crate) fn response(
         status,
         reason: meta_str(&meta, "$statusMessage"),
         headers,
-        body,
+        body: body.into(),
     }
 }
 
@@ -231,6 +243,6 @@ pub(crate) fn error_response(
         status: status_of(err),
         reason: None,
         headers,
-        body: Bytes::from(error_body(err)),
+        body: Bytes::from(error_body(err)).into(),
     }
 }
