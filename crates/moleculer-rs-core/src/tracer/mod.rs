@@ -24,6 +24,9 @@ pub use console_exporter::ConsoleExporter;
 pub use event_exporter::{EventExporter, EventExporterOptions, SpanConverter};
 pub use exporter::{Exporter, flatten_tags};
 pub(crate) use middleware::TracingMiddleware;
+
+/// Call-local key of the `retries` call option, shown in the `options` tag.
+pub(crate) const RETRIES_KEY: &str = "$retries";
 pub use options::{Fields, HandlerTracing, Sampling, TagFields, Tracing};
 pub use span::{Span, SpanData, SpanLog, SpanOptions, SpanService};
 

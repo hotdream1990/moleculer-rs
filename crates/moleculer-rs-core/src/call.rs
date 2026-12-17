@@ -94,6 +94,7 @@ impl ServiceBroker {
         }
         ctx.apply_ids(&opts.request_id, &opts.caller);
         ctx.apply_tracking(opts.tracking);
+        ctx.apply_retries(opts.retries);
         let ep = match self.endpoint(action, opts.node_id.as_deref(), &ctx) {
             Ok(ep) => ep,
             Err(err) => return Either::Left(boxed(async { Err(err) })),
@@ -151,6 +152,7 @@ impl ServiceBroker {
             }
             ctx.apply_ids(&opts.request_id, &opts.caller);
             ctx.apply_tracking(opts.tracking);
+            ctx.apply_retries(opts.retries);
             let ep = match self.endpoint(action, opts.node_id.as_deref(), &ctx) {
                 Ok(ep) => ep,
                 Err(err) => break err,

@@ -44,6 +44,9 @@ impl Middleware for TracingMiddleware {
                     if let Some(t) = ctx.timeout {
                         options.insert("timeout".into(), (t.as_secs_f64() * 1000.0).into());
                     }
+                    if let Some(retries) = ctx.local(super::RETRIES_KEY) {
+                        options.insert("retries".into(), retries);
+                    }
                     tags.insert("options".into(), options.into());
                     format!("action '{}'", action.name)
                 },

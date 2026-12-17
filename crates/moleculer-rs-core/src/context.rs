@@ -175,6 +175,14 @@ impl Context {
         }
     }
 
+    /// The `retries` call option, kept for the `options` tag of the call's span.
+    pub(crate) fn apply_retries(&mut self, retries: Option<u32>) {
+        if let Some(retries) = retries {
+            self.meta
+                .set_local(crate::tracer::RETRIES_KEY.into(), retries.into());
+        }
+    }
+
     /// Answers the request with a stream instead of the handler's return value.
     pub fn reply_stream(&self, stream: Stream) {
         self.meta.set_reply(stream);
