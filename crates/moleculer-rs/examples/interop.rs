@@ -12,8 +12,8 @@ use std::{
 };
 
 use moleculer_rs::{
-    ActionLogger, BoxFuture, Bulkhead, CallHandler, CallRequest, Chunk, Middleware, RetryPolicy,
-    Serializer, Stream, TransitLogger,
+    ActionLogger, BoxFuture, Bulkhead, CallHandler, CallRequest, Chunk, EventExporter,
+    EventExporterOptions, Middleware, RetryPolicy, Serializer, Stream, TransitLogger, Tracing,
     amqp::Amqp,
     amqp10::Amqp10,
     etcd::EtcdDiscoverer,
@@ -270,6 +270,11 @@ async fn main() -> Result<()> {
         .max_call_level(4)
         .metadata(Map::from_iter([("region".to_owned(), json!("test"))]))
         .metrics_reporter(EventReporter::new().interval(Duration::from_millis(300)))
+        // The JS node reads these spans in its tracing check.
+        .tracing(Tracing::default().exporter(EventExporter::new(EventExporterOptions {
+            interval: Duration::from_millis(200),
+            ..Default::default()
+        })))
         .middleware(ActionLogger::new().whitelist(vec!["rust-greeter.*".into()]))
         .middleware(TagCalls)
         // Context, event and ping IDs `rs-1`, `rs-2`...: the JS node checks an event ID.
@@ -453,6 +458,15 @@ async fn main() -> Result<()> {
                 && err.node_id.as_deref() == Some("js-node")
                 && err.data == Some(json!({ "why": "test", "regenerated": true }));
             check("error from js", ok, &err);
+        }
+    }
+
+    // Moleculer lets a handler throw anything: the message of the error is the thrown value.
+    match broker.call("js-math.throwObject", ()).await {
+        Ok(res) => check("non-error thrown by js", false, res),
+        Err(err) => {
+            let ok = err.name == "MoleculerError" && err.message == r#"{"a":1}"# && err.code == 500;
+            check("non-error thrown by js", ok, &err);
         }
     }
 

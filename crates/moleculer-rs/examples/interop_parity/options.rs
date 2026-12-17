@@ -14,8 +14,11 @@ use moleculer_rs::{
 
 type Attempts = Arc<Mutex<HashMap<String, u64>>>;
 
-pub fn services() -> [Service; 2] {
-    [options_service(), equivalent_service()]
+pub fn services() -> [Service; 3] {
+    // `shared-eq` runs on the node.js node too, with an action of its own.
+    let shared =
+        Service::new("shared-eq").action(Action::new("fromRust", |_ctx: Context| async { Ok(1) }));
+    [options_service(), equivalent_service(), shared]
 }
 
 /// Fails the first `params.fails` attempts of a request, then answers the attempt number. A

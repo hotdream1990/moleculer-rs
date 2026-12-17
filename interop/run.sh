@@ -87,8 +87,10 @@ optional() { # transporter url-variable-name url
 optional MQTT MQTT_URL "${MQTT_URL:-}"
 optional AMQP AMQP_URL "${AMQP_URL:-}"
 [ -z "${AMQP_URL:-}" ] || run JSON AMQP "$AMQP_URL" "" 1 # disableBalancer over AMQP queues
+[ -z "${AMQP_URL:-}" ] || run JSON AMQP "$AMQP_URL" "ns.dot" # a dot in the namespace is part of the topic prefix
 optional AMQP10 AMQP10_URL "${AMQP10_URL:-}"
 [ -z "${AMQP10_URL:-}" ] || run JSON AMQP10 "$AMQP10_URL" "" 1 # disableBalancer over AMQP 1.0 queues
+[ -z "${AMQP10_URL:-}" ] || run JSON AMQP10 "$AMQP10_URL" "ns.dot" # a dot in the namespace is part of the topic prefix
 optional Kafka KAFKA_URL "${KAFKA_URL:-}"
 # TLS passes: TLS_CA is a PEM CA trusted by both sides; *_TLS_URL point to TLS-only servers.
 if [ -n "$tls_ca" ]; then

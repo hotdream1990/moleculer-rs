@@ -42,7 +42,9 @@ const broker = new ServiceBroker({
 		  ]
 		: [],
 	logLevel: "warn",
-	requestTimeout: 5000
+	requestTimeout: 5000,
+	// Sampling stays off but for the tracing check, which turns it on and reads the spans.
+	tracing: { enabled: true, sampling: { rate: 0 }, exporter: { type: "Event", options: { interval: 0.2 } } }
 });
 
 // With a namespace, a node in another namespace on the same server: both nodes must never see it.
@@ -53,6 +55,8 @@ if (decoy) decoy.createService({ name: "js-math", actions: { add: () => "wrong n
 
 let failures = 0;
 let metricsSeen = false;
+// The spans of both nodes while the tracing check runs.
+let spanLog = null;
 let quirkSeen = null;
 let flakyCalls = 0;
 function check(name, ok, detail) {
@@ -87,6 +91,9 @@ broker.createService({
 			ctx.meta.fromJs = true;
 			return ctx.meta.user;
 		},
+		throwObject() {
+			throw { a: 1 };
+		},
 		fail() {
 			throw new Errors.MoleculerClientError("JS says no", 418, "JS_NO", { why: "test" });
 		},
@@ -108,6 +115,10 @@ broker.createService({
 		}
 	},
 	events: {
+		"$tracing.spans"(ctx) {
+			// As another node gets them: the JS node's own spans come by reference, with `undefined` keys.
+			if (spanLog) spanLog.push(...wire(ctx.params).map(span => ({ ...span, from: ctx.nodeID })));
+		},
 		"$metrics.snapshot"(ctx) {
 			if (ctx.nodeID !== "rust-node" || metricsSeen) return;
 			metricsSeen = true;
@@ -204,6 +215,9 @@ broker.createService({
 		"js-eq.ev2"() {}
 	}
 });
+
+// `shared-eq` also runs on the Rust node, with another action: `$node.services` lists both.
+broker.createService({ name: "shared-eq", actions: { fromJs: () => 1 } });
 
 // A node with metrics on and no transporter: what `$node.metrics` answers there.
 const metricsNode = new ServiceBroker({ nodeID: "js-metrics", logLevel: "error", metrics: { enabled: true } });
@@ -319,9 +333,9 @@ async function chainChecks() {
 }
 
 // A request for an action that the node does not have, sent as a Moleculer node would send it.
-async function rawRequest(action, nodeID) {
+async function rawRequest(action, nodeID, options = {}) {
 	const endpoint = broker.registry.getActionEndpoints("rust-greeter.hello").endpoints[0];
-	const ctx = broker.ContextFactory.create(broker, endpoint, {}, {});
+	const ctx = broker.ContextFactory.create(broker, endpoint, {}, options);
 	ctx.action = { ...ctx.action, name: action };
 	ctx.nodeID = nodeID;
 	const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error("no answer")), 3000));
@@ -358,10 +372,14 @@ async function errorChecks() {
 
 	const start = Date.now();
 	await expectError("a panic in a Rust action answers an error, not a timeout", () => broker.call("rust-err.panic"), err =>
-		Date.now() - start < 2000 && err instanceof Errors.MoleculerServerError && err.code === 500 &&
+		Date.now() - start < 2000 && err.name === "MoleculerError" && err.retryable === false && err.code === 500 &&
 		err.nodeID === "rust-node" && /rust handler panics/.test(err.message)
 	);
 	check("Rust still answers after a panic", (await broker.call("rust-err.panic", { panic: false })) === true);
+
+	// A timeout beyond what a Duration holds must not stop the node.
+	const huge = await rawRequest("rust-greeter.hello", "rust-node", { timeout: 1e300 });
+	check("a request with a timeout of 1e300 is answered", typeof huge === "string", huge);
 }
 
 async function versionChecks() {
@@ -423,6 +441,19 @@ async function listChecks() {
 	await serviceListChecks();
 	await servedBackChecks();
 	await listFlagChecks();
+	await sharedServiceChecks();
+}
+
+async function sharedServiceChecks() {
+	for (const node of ["js-node", "rust-node"]) {
+		const list = await ask("$node.services", { skipInternal: true, withActions: true }, node);
+		const item = list.find(i => i.name === "shared-eq");
+		const ok = item && same(sorted(item.nodes), ["js-node", "rust-node"]) && same(sorted(Object.keys(item.actions)), ["shared-eq.fromJs", "shared-eq.fromRust"]);
+		check(`$node.services on ${node} lists the actions of every node that runs a service`, ok, item);
+	}
+	const options = await ask("$node.options", {}, "rust-node");
+	const wanted = ["logLevel", "errorRegenerator", "uidGenerator", "errorHandler", "maxSafeObjectSize", "skipProcessEventRegistration"];
+	check("$node.options on Rust has the unset options of Moleculer", wanted.every(k => k in options), options);
 }
 
 // `rust-eq` is defined like `js-eq`: a `$node.*` answer of Rust must have the keys of node.js's.
@@ -536,6 +567,73 @@ async function metricsShapeChecks() {
 		for (const v of b.values) if (v.key !== keyOf(b.labelNames, v.labels)) diffs.push(`${name} key ${JSON.stringify(v.key)} for labels ${JSON.stringify(v.labels)}`);
 	}
 	check("$node.metrics answered by Rust has the shape of a JS node", diffs.length === 0, diffs);
+}
+
+// One trace over both nodes, each way: the spans must name the same trace and parents.
+async function tracingChecks() {
+	spanLog = [];
+	broker.tracer.opts.sampling.rate = 1;
+	// JS root -> Rust: `js-feat.relay` calls `rust-chain.inspect`.
+	const down = await broker.call("js-feat.relay");
+	// Rust root -> JS: `rust-chain.relay` calls `js-feat.inspect`; this call itself makes no span here.
+	const p = broker.call("rust-chain.relay");
+	const up = await p;
+	// A failing action on each node: a Rust root span and a JS root span with an error.
+	const rsFail = broker.call("rust-greeter.fail");
+	await rsFail.catch(() => {});
+	const jsFail = broker.call("js-math.fail");
+	await jsFail.catch(() => {});
+	const find = (from, id) => spanLog.find(s => s.from === from && s.id === id);
+	const ids = [["js-node", down.js.id], ["rust-node", down.rust.id], ["rust-node", p.ctx.id], ["js-node", up.js.id], ["rust-node", rsFail.ctx.id], ["js-node", jsFail.ctx.id]];
+	for (let i = 0; i < 50 && !ids.every(([from, id]) => find(from, id)); i++) await delay(100);
+	broker.tracer.opts.sampling.rate = 0;
+	const log = spanLog;
+	spanLog = null;
+
+	const [jsRoot, rsChild, rsRoot, jsChild, rsErr, jsErr] = ids.map(([from, id]) => log.find(s => s.from === from && s.id === id));
+	check("spans of both traces arrived", jsRoot && rsChild && rsRoot && jsChild && rsErr && jsErr, log.map(s => `${s.from}:${s.name}`));
+	if (!(jsRoot && rsChild && rsRoot && jsChild && rsErr && jsErr)) return;
+
+	check(
+		"trace JS -> Rust: same trace ID, the JS span is the parent",
+		jsRoot.traceID === down.js.requestID && rsChild.traceID === down.js.requestID && rsChild.parentID === jsRoot.id && !jsRoot.parentID,
+		[jsRoot, rsChild].map(s => [s.name, s.id, s.traceID, s.parentID])
+	);
+	check(
+		"trace Rust -> JS: same trace ID, the Rust span is the parent",
+		rsRoot.traceID === p.ctx.requestID && jsChild.traceID === p.ctx.requestID && jsChild.parentID === rsRoot.id && !rsRoot.parentID,
+		[rsRoot, jsChild].map(s => [s.name, s.id, s.traceID, s.parentID])
+	);
+	check(
+		"span names, types and sampling",
+		rsChild.name === "action 'rust-chain.inspect'" && rsRoot.name === "action 'rust-chain.relay'" &&
+			jsChild.name === "action 'js-feat.inspect'" && [jsRoot, rsChild, rsRoot, jsChild].every(s => s.type === "action" && s.sampled === true && s.priority === 5),
+		log.map(s => [s.from, s.name, s.type, s.sampled, s.priority])
+	);
+	const diffs = [];
+	for (const [label, js, rs] of [["root", jsRoot, rsRoot], ["child", jsChild, rsChild]]) {
+		diffs.push(...keyDiff(`${label} span`, js, { ...rs, from: "x" }), ...keyDiff(`${label} service`, js.service, rs.service), ...keyDiff(`${label} tags`, js.tags, rs.tags));
+		diffs.push(...keyDiff(`${label} tags.action`, js.tags.action, rs.tags.action));
+		for (const field of ["callingLevel", "remoteCall", "callerNodeID", "nodeID"]) {
+			if (typeof js.tags[field] !== typeof rs.tags[field]) diffs.push(`${label} tags.${field}: js ${js.tags[field]}, rust ${rs.tags[field]}`);
+		}
+	}
+	for (const s of [jsRoot, rsChild, rsRoot, jsChild]) {
+		if (s.error !== null || !Array.isArray(s.logs) || !(s.duration >= 0) || Math.abs(s.finishTime - s.startTime - s.duration) > 1) diffs.push(`${s.from} ${s.name}: error ${s.error}, duration ${s.duration}, start ${s.startTime}, finish ${s.finishTime}`);
+	}
+	check("a Rust span has the shape of a JS span", diffs.length === 0, diffs);
+	const errorOk = e => e && typeof e.name === "string" && typeof e.message === "string" && typeof e.code === "number" && typeof e.type === "string";
+	check(
+		"a failed action's span has the error: name, message, code and type, as on a JS node",
+		errorOk(jsErr.error) && errorOk(rsErr.error) && rsErr.error.type === "RUST_NO" && rsErr.error.code === 400 && !("fromCache" in rsErr.tags) === !("fromCache" in jsErr.tags),
+		[jsErr.error, rsErr.error]
+	);
+	check(
+		"span tags: callers, levels, remote calls",
+		rsChild.tags.callingLevel === 2 && rsChild.tags.remoteCall === true && rsChild.tags.callerNodeID === "js-node" && rsChild.tags.nodeID === "rust-node" &&
+			jsChild.tags.callingLevel === 2 && jsChild.tags.remoteCall === true && jsChild.tags.callerNodeID === "rust-node" && jsChild.tags.nodeID === "js-node",
+		[rsChild.tags, jsChild.tags]
+	);
 }
 
 (async () => {
@@ -693,6 +791,7 @@ async function metricsShapeChecks() {
 	check("binary meta to rust", blob === 5, blob);
 
 	await parityChecks();
+	await tracingChecks();
 
 	await broker.emit("js.hello", { from: "js" });
 	await broker.emit("js.headers", {}, { headers: { h: "js" } });

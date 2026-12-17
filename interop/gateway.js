@@ -176,7 +176,24 @@ const cases = [
 	["POST", "/api/gw/echo", { raw: zlib.brotliCompressSync(JSON.stringify({ zipped: "br" })), type: "application/json", headers: { "Content-Encoding": "br" } }],
 	["POST", "/api/gw/echo", { raw: zlib.zstdCompressSync(JSON.stringify({ zipped: "zstd" })), type: "application/json", headers: { "Content-Encoding": "zstd" } }],
 	["POST", "/api/gw/echo", { raw: "not brotli", type: "application/json", headers: { "Content-Encoding": "br" } }],
-	["POST", "/api/gw/echo", { raw: "not zstd", type: "application/json", headers: { "Content-Encoding": "zstd" } }]
+	["POST", "/api/gw/echo", { raw: "not zstd", type: "application/json", headers: { "Content-Encoding": "zstd" } }],
+	// qs 6.17 as moleculer-web runs it on a query string and on a urlencoded body
+	["GET", "/api/gw/echo?a[][b]=1&a[0][c]=2&x[y]=1&x=2&[]=3"],
+	["GET", "/api/gw/echo?a[b]=1&a=2&c[]=1&c[]=2&c[3]=4&d[21]=1&d=2"],
+	["POST", "/api/gw/echo", { form: "a[][b]=1&a[][b]=2&c=%E4%B8%AD&constructor=1&e[__proto__]=1" }],
+	["POST", "/api/gw/echo", { raw: "a=%E4%B8%AD&b=%e9", type: "application/x-www-form-urlencoded; charset=iso-8859-1" }],
+	// `__proto__` of a body is not one of the params
+	["POST", "/api/gw/echo", { raw: '{"__proto__":{"x":1},"a":1}', type: "application/json" }],
+	// names in UTF-8, as browsers send them
+	["POST", "/api/upload", { multipart: [["フォト", "x", "写真.jpg"], ["t", "値"], ["__proto__", "p"]] }],
+	// a route that matched but did not answer hands the rest of the URL to the static files
+	["GET", "/api/"],
+	["GET", "/api"],
+	["GET", "/strict/app.css"],
+	// ranges as range-parser 1.3 reads them
+	["GET", "/app.css", { headers: { Range: "bytes=1--2" } }],
+	["GET", "/app.css", { headers: { Range: "bytes=" } }],
+	["GET", "/app.css", { headers: { Range: "bytes=2-3" } }]
 ];
 
 const kept = ["content-type", "location", "x-custom", "x-rate-limit-limit", "x-rate-limit-remaining", "etag"];
