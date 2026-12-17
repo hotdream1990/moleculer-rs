@@ -204,6 +204,17 @@ pub(crate) fn wrap_event(handler: EventHandler, def: &EventDef) -> EventHandler 
     }
 }
 
+impl Rule {
+    /// Whether the rule reads its parent object (`equal` with a `field`).
+    fn wants_parent(&self) -> bool {
+        match &self.kind {
+            Kind::Equal(r) => r.has_field(),
+            Kind::Multi(subs) => subs.iter().any(Rule::wants_parent),
+            _ => false,
+        }
+    }
+}
+
 /// A compiled `params` schema, with the action or event name for its errors.
 struct Check {
     rule: Rule,
@@ -312,6 +323,7 @@ fn check_at(
             Kind::Forbidden { remove: false } => {
                 fail(rule, errors, "forbidden", path, None, Some(value.clone()))
             }
+            Kind::Multi(subs) => composite::multi(subs, slot, path, parent, errors),
             _ => inner(rule, value, path, parent, errors),
         },
     }
@@ -343,6 +355,6 @@ fn inner(
         Kind::Arr(r) => r.run(rule, value, path, parent, errors),
         Kind::Tuple(r) => r.run(rule, value, path, parent, errors),
         Kind::Record(r) => r.run(rule, value, path, errors),
-        Kind::Multi(subs) => composite::multi(subs, value, path, parent, errors),
+        Kind::Multi(_) => {}
     }
 }

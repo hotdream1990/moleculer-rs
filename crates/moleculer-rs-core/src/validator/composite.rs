@@ -89,14 +89,24 @@ impl Record {
         let Value::Object(obj) = value else {
             return fail(rule, errors, "record", path, None, Some(value.clone()));
         };
+        // The rules of the keys and values see the record as their parent.
+        let wants = self.key.wants_parent() || self.value.wants_parent();
+        let parent = wants.then(|| obj.clone());
         let mut out = Map::new();
         for (k, v) in std::mem::take(obj) {
             let child = path.key(&k);
             let mut key = Some(Value::String(k.clone()));
-            check_at(&self.key, &mut key, &child, path, None, errors);
+            check_at(&self.key, &mut key, &child, path, parent.as_ref(), errors);
             let key = key.map_or_else(|| k.clone(), |v| js::to_string(&v));
             let mut slot = Some(v);
-            check_at(&self.value, &mut slot, &child, path, None, errors);
+            check_at(
+                &self.value,
+                &mut slot,
+                &child,
+                path,
+                parent.as_ref(),
+                errors,
+            );
             if let Some(v) = slot {
                 out.insert(key, v);
             }
@@ -105,10 +115,11 @@ impl Record {
     }
 }
 
-/// The first sub-rule that accepts the value wins; otherwise every sub-rule's errors are kept.
+/// The first sub-rule that accepts the value wins, with what it leaves in the slot (nothing,
+/// for a `forbidden` that removes); otherwise every sub-rule's errors are kept.
 pub(super) fn multi(
     subs: &[Rule],
-    value: &mut Value,
+    slot: &mut Option<Value>,
     path: &Path,
     parent: Option<&Map<String, Value>>,
     errors: &mut Vec<Value>,
@@ -117,12 +128,10 @@ pub(super) fn multi(
     // The sub-rules are not given the label.
     let path = &path.labelled(None);
     for sub in subs {
-        let (mut slot, mut found) = (Some(value.clone()), Vec::new());
-        check(sub, &mut slot, path, parent, &mut found);
+        let (mut tried, mut found) = (slot.clone(), Vec::new());
+        check(sub, &mut tried, path, parent, &mut found);
         if found.is_empty() {
-            if let Some(v) = slot {
-                *value = v;
-            }
+            *slot = tried;
             return;
         }
         all.extend(found);

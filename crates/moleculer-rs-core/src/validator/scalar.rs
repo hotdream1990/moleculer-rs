@@ -40,6 +40,10 @@ impl Num {
             _ => f64::NAN,
         };
         if !n.is_finite() {
+            // `Number(value)` that is not a number stays in the array or object as NaN.
+            if self.convert && orig.is_some() {
+                *value = Value::Null;
+            }
             return fail(rule, errors, "number", path, None, orig);
         }
         if orig.is_some() {
@@ -128,7 +132,13 @@ pub(super) fn date(
 ) {
     match convert.then(|| date::to_millis(value)).flatten() {
         Some(ms) => *value = Value::String(date::iso_string(ms)),
-        None => fail(rule, errors, "date", path, None, Some(value.clone())),
+        None => {
+            fail(rule, errors, "date", path, None, Some(value.clone()));
+            // An invalid Date is what `new Date(value)` leaves behind: null on the wire.
+            if convert {
+                *value = Value::Null;
+            }
+        }
     }
 }
 
@@ -171,6 +181,11 @@ pub(super) struct Equal {
 }
 
 impl Equal {
+    /// Whether it compares with a sibling field, so the parent object matters.
+    pub(super) fn has_field(&self) -> bool {
+        self.field.is_some()
+    }
+
     pub(super) fn new(spec: &Map<String, Value>) -> Compiled<Self> {
         // The name is pasted between quotes: `parent["name"]`.
         let field = match spec.get("field").filter(|v| js::truthy(v)) {

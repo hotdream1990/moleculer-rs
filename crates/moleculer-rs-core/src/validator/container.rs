@@ -5,7 +5,8 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 
 use super::compile::{Compiled, compile};
-use super::{Path, Rule, check, check_at, fail, js};
+use super::messages::error_of;
+use super::{Kind, Path, Rule, check, check_at, fail, js};
 
 type Limit = Option<(f64, Value)>;
 
@@ -121,6 +122,7 @@ impl Obj {
         let Value::Object(obj) = value else {
             return fail(rule, errors, "object", path, None, Some(value.clone()));
         };
+        let mut removed = 0;
         if let Some(props) = &self.props {
             for (key, sub) in props {
                 let mut slot = obj.get_mut(key.as_str()).map(std::mem::take);
@@ -130,7 +132,11 @@ impl Obj {
                 match (slot, existed) {
                     (Some(v), true) => obj.get_mut(key.as_str()).map(|s| *s = v).unwrap_or(()),
                     (Some(v), false) => drop(obj.insert(key.clone(), v)),
-                    (None, true) => drop(obj.remove(key.as_str())),
+                    (None, true) => {
+                        // `forbidden|remove` leaves the key, undefined, for `Object.keys`.
+                        removed += 1;
+                        obj.remove(key.as_str());
+                    }
                     (None, false) => {}
                 }
             }
@@ -144,7 +150,7 @@ impl Obj {
         if self.props.is_some() {
             self.strictness(rule, obj, path, errors);
         }
-        let count = obj.len();
+        let count = obj.len() + removed;
         let n = count as f64;
         let limits = [
             (
@@ -333,27 +339,40 @@ impl Arr {
                 err(kind, Some(expected.clone()), json!(len));
             }
         }
+        // Errors that show the array, or an array or object in it, show it as the items leave
+        // it: fastest-validator keeps that value, not a copy, in the error, and renders the
+        // message at the end. `late` holds the error, its `expected`, and the item if not all.
+        let mut late = Vec::new();
         if let Some(c) = &self.contains
             && !list.iter().any(|v| js::strict_eq(v, c))
         {
-            err("arrayContains", Some(c.clone()), Value::Array(list.clone()));
+            late.push((errors.len(), "arrayContains", Some(c.clone()), None));
+            fail(rule, errors, "arrayContains", path, None, None);
         }
         if self.unique {
             let dups = duplicates(list);
             if !dups.is_empty() {
-                err(
-                    "arrayUnique",
-                    Some(Value::Array(dups)),
-                    Value::Array(list.clone()),
-                );
+                late.push((errors.len(), "arrayUnique", Some(Value::Array(dups)), None));
+                fail(rule, errors, "arrayUnique", path, None, None);
             }
         }
         if let Some((allowed, joined)) = &self.enumv {
-            for item in list
-                .iter()
-                .filter(|i| !allowed.iter().any(|a| js::strict_eq(a, i)))
-            {
-                err("arrayEnum", Some(json!(joined)), item.clone());
+            for (at, item) in list.iter().enumerate() {
+                if allowed.iter().any(|a| js::strict_eq(a, item)) {
+                    continue;
+                }
+                if matches!(item, Value::Array(_) | Value::Object(_)) {
+                    let shown = Some((at, item.clone()));
+                    late.push((errors.len(), "arrayEnum", Some(json!(joined)), shown));
+                }
+                fail(
+                    rule,
+                    errors,
+                    "arrayEnum",
+                    path,
+                    Some(json!(joined)),
+                    Some(item.clone()),
+                );
             }
         }
         if let Some(items) = &self.items {
@@ -362,6 +381,19 @@ impl Arr {
                 check_at(items, &mut slot, &path.idx(i), path, parent, errors);
                 *item = slot.unwrap_or(Value::Null);
             }
+        }
+        // An item the rule changes in place shows its changes; one it replaces, as it was.
+        let in_place = self
+            .items
+            .as_deref()
+            .is_some_and(|r| matches!(r.kind, Kind::Obj(_) | Kind::Arr(_) | Kind::Tuple(_)));
+        for (at, kind, expected, item) in late {
+            let actual = match item {
+                None => Value::Array(list.clone()),
+                Some((i, _)) if in_place => list[i].clone(),
+                Some((_, original)) => original,
+            };
+            errors[at] = error_of(rule, kind, path, expected, Some(actual));
         }
     }
 }

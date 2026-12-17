@@ -134,6 +134,16 @@ pub(super) fn fail(
     expected: Option<Value>,
     actual: Option<Value>,
 ) {
+    errors.push(error_of(rule, kind, path, expected, actual));
+}
+
+pub(super) fn error_of(
+    rule: &Rule,
+    kind: &str,
+    path: &Path,
+    expected: Option<Value>,
+    actual: Option<Value>,
+) -> Value {
     let custom = rule.messages.as_ref().and_then(|m| m.get(kind));
     let template = custom.map_or_else(|| template(kind), String::as_str);
     let field = path.render();
@@ -156,5 +166,5 @@ pub(super) fn fail(
     if let Some(label) = path.label {
         e.insert("label".into(), json!(label));
     }
-    errors.push(Value::Object(e));
+    Value::Object(e)
 }
