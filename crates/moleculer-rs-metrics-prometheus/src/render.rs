@@ -48,6 +48,10 @@ pub(crate) fn render(registry: &MetricRegistry, opts: &Options) -> String {
         }
         render_metric(&mut out, opts, &defaults, &metric);
     }
+    // Moleculer ends the text after the last line, without another blank line
+    if out.ends_with("\n\n") {
+        out.pop();
+    }
     out
 }
 

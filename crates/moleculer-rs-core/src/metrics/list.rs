@@ -65,14 +65,20 @@ impl MetricRegistry {
 /// A metric as Moleculer's `toObject()`.
 fn to_object(m: &MetricSnapshot, now: u64) -> Value {
     let values = m.series.iter().map(|s| series_object(s, now));
-    json!({
+    let mut object = json!({
         "type": m.kind.as_str(),
         "name": m.name,
-        "description": m.description,
         "labelNames": m.label_names,
-        "unit": m.unit,
         "values": values.collect::<Vec<_>>(),
-    })
+    });
+    // Moleculer leaves out what a metric was registered without
+    if !m.description.is_empty() {
+        object["description"] = m.description.as_str().into();
+    }
+    if let Some(unit) = &m.unit {
+        object["unit"] = unit.as_str().into();
+    }
+    object
 }
 
 fn series_object(series: &SeriesSnapshot, now: u64) -> Value {

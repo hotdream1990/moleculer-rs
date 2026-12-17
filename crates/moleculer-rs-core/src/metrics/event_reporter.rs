@@ -55,7 +55,7 @@ impl EventReporter {
         self
     }
 
-    /// Time between two events.
+    /// Time between two events; zero sends none.
     pub fn interval(mut self, interval: Duration) -> Self {
         self.interval = interval;
         self
@@ -71,10 +71,10 @@ impl EventReporter {
 impl MetricsReporter for EventReporter {
     fn start(&self, registry: MetricRegistry, broker: ServiceBroker) -> BoxFuture<Result<()>> {
         let (event, broadcast, filter) = (self.event.clone(), self.broadcast, self.filter.clone());
-        let (groups, interval) = (
-            self.groups.clone(),
-            self.interval.max(Duration::from_millis(1)),
-        );
+        let (groups, interval) = (self.groups.clone(), self.interval);
+        if interval.is_zero() {
+            return Box::pin(async { Ok(()) });
+        }
         let task = tokio::spawn(async move {
             let mut ticks = tokio::time::interval(interval);
             ticks.tick().await;
