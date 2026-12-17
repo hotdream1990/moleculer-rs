@@ -19,9 +19,15 @@ const MAX_PACKET_SIZE: usize = 256 * 1024 * 1024;
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const DISCONNECT_WAIT: Duration = Duration::from_secs(2);
 
-/// MQTT transporter, wire-compatible with the Moleculer JS `MqttTransporter` (QoS 0).
+/// MQTT transporter, wire-compatible with the Moleculer JS `MqttTransporter`
+/// (QoS 0 and topic separator `.` unless set).
+///
+/// `user:pass@` in the URL authenticates; [`credentials`](Self::credentials) takes precedence.
 pub struct Mqtt {
     url: String,
+    qos: u8,
+    separator: String,
+    credentials: Option<(String, String)>,
     #[cfg(feature = "tls")]
     ca_file: Option<std::path::PathBuf>,
     state: Arc<Mutex<Option<State>>>,
@@ -31,6 +37,37 @@ pub struct Mqtt {
 struct State {
     client: AsyncClient,
     task: JoinHandle<()>,
+    qos: QoS,
+    separator: Option<Arc<Separator>>,
+}
+
+/// What JS `topicSeparator` changes: `PREFIX.CMD.node` becomes `PREFIX<text>CMD<text>node`.
+struct Separator {
+    prefix: String,
+    text: String,
+}
+
+impl Separator {
+    fn apply(&self, topic: &str) -> String {
+        let (prefix, text) = (&self.prefix, &self.text);
+        let Some(rest) = topic
+            .strip_prefix(prefix.as_str())
+            .and_then(|r| r.strip_prefix('.'))
+        else {
+            return topic.to_owned();
+        };
+        match rest.split_once('.') {
+            Some((cmd, node)) => format!("{prefix}{text}{cmd}{text}{node}"),
+            None => format!("{prefix}{text}{rest}"),
+        }
+    }
+}
+
+/// Everything `connect` needs, built before it goes async.
+struct Setup {
+    options: MqttOptions,
+    qos: QoS,
+    separator: Option<Arc<Separator>>,
 }
 
 impl Mqtt {
@@ -39,6 +76,9 @@ impl Mqtt {
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: url.into(),
+            qos: 0,
+            separator: ".".into(),
+            credentials: None,
             #[cfg(feature = "tls")]
             ca_file: None,
             state: Arc::default(),
@@ -54,8 +94,65 @@ impl Mqtt {
         self
     }
 
+    /// QoS of publishes and subscriptions: 0, 1 or 2 (JS `qos`, default 0).
+    #[must_use]
+    pub fn qos(mut self, qos: u8) -> Self {
+        self.qos = qos;
+        self
+    }
+
+    /// Separator of the topic parts (JS `topicSeparator`, default `.`), applied to every
+    /// topic the transporter builds.
+    #[must_use]
+    pub fn topic_separator(mut self, separator: impl Into<String>) -> Self {
+        self.separator = separator.into();
+        self
+    }
+
+    /// Authenticates with a user name and password.
+    #[must_use]
+    pub fn credentials(mut self, user: impl Into<String>, pass: impl Into<String>) -> Self {
+        self.credentials = Some((user.into(), pass.into()));
+        self
+    }
+
+    fn setup(&self, cluster: Option<&Cluster>) -> Result<Setup> {
+        let qos = match self.qos {
+            0 => QoS::AtMostOnce,
+            1 => QoS::AtLeastOnce,
+            2 => QoS::ExactlyOnce,
+            other => return Err(mqtt_error(format!("qos must be 0, 1 or 2, not {other}"))),
+        };
+        let separator = (self.separator != ".").then(|| {
+            let namespace = cluster.map(Cluster::namespace).unwrap_or_default();
+            let prefix = match namespace.as_str() {
+                "" => "MOL".to_owned(),
+                ns => format!("MOL-{ns}"),
+            };
+            Arc::new(Separator {
+                prefix,
+                text: self.separator.clone(),
+            })
+        });
+        Ok(Setup {
+            options: self.options()?,
+            qos,
+            separator,
+        })
+    }
+
     fn options(&self) -> Result<MqttOptions> {
         let mut options = MqttOptions::parse_url(client_url(&self.url)).map_err(mqtt_error)?;
+        // rumqttc keeps the user info percent-encoded.
+        if let Some(login) = options.credentials() {
+            options.set_credentials(
+                percent_decode(&login.username),
+                percent_decode(&login.password),
+            );
+        }
+        if let Some((user, pass)) = &self.credentials {
+            options.set_credentials(user.clone(), pass.clone());
+        }
         #[cfg(feature = "tls")]
         if let Some(path) = &self.ca_file {
             let ca = std::fs::read(path)
@@ -82,45 +179,80 @@ impl Transporter for Mqtt {
         incoming: Incoming,
     ) -> BoxFuture<Result<()>> {
         let slot = self.state.clone();
-        let options = self.options();
         let cluster = self
             .cluster
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let setup = self.setup(cluster.as_ref());
         Box::pin(async move {
-            let options = options?;
-            let (client, mut events) = AsyncClient::new(options, 256);
-            // The subscriptions are confirmed by the broker before the first DISCOVER.
-            wait_for(&mut events, |p| matches!(p, Packet::ConnAck(_))).await?;
-            subscribe_all(&client, &subscriptions).await?;
-            for _ in &subscriptions {
-                wait_for(&mut events, |p| matches!(p, Packet::SubAck(_))).await?;
+            let reporter = cluster.clone();
+            let result = async {
+                let Setup {
+                    options,
+                    qos,
+                    separator,
+                } = setup?;
+                let subscriptions: Vec<Subscription> = match &separator {
+                    Some(sep) => subscriptions
+                        .into_iter()
+                        .map(|s| Subscription {
+                            topic: sep.apply(&s.topic),
+                            kind: s.kind,
+                        })
+                        .collect(),
+                    None => subscriptions,
+                };
+                let (client, mut events) = AsyncClient::new(options, 256);
+                // The subscriptions are confirmed by the broker before the first DISCOVER.
+                wait_for(&mut events, |p| matches!(p, Packet::ConnAck(_))).await?;
+                subscribe_all(&client, &subscriptions, qos).await?;
+                for _ in &subscriptions {
+                    wait_for(&mut events, |p| matches!(p, Packet::SubAck(_))).await?;
+                }
+                let kinds: HashMap<_, _> = subscriptions
+                    .iter()
+                    .map(|s| (s.topic.clone(), s.kind))
+                    .collect();
+                let task = tokio::spawn(run(
+                    client.clone(),
+                    events,
+                    subscriptions,
+                    kinds,
+                    incoming,
+                    cluster,
+                    qos,
+                ));
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(State {
+                    client,
+                    task,
+                    qos,
+                    separator,
+                });
+                Ok(())
             }
-            let kinds: HashMap<_, _> = subscriptions
-                .iter()
-                .map(|s| (s.topic.clone(), s.kind))
-                .collect();
-            let task = tokio::spawn(run(
-                client.clone(),
-                events,
-                subscriptions,
-                kinds,
-                incoming,
-                cluster,
-            ));
-            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(State { client, task });
-            Ok(())
+            .await;
+            if let (Err(err), Some(cluster)) = (&result, &reporter) {
+                cluster.transporter_error(err);
+            }
+            result
         })
     }
 
     fn publish(&self, topic: String, data: Vec<u8>) -> BoxFuture<Result<()>> {
-        let client = self.state().as_ref().map(|s| s.client.clone());
+        let sent = self
+            .state()
+            .as_ref()
+            .map(|s| (s.client.clone(), s.qos, s.separator.clone()));
         Box::pin(async move {
-            let client =
-                client.ok_or_else(|| Error::server("MQTT transporter is not connected"))?;
+            let (client, qos, separator) =
+                sent.ok_or_else(|| Error::server("MQTT transporter is not connected"))?;
+            let topic = match separator {
+                Some(sep) => sep.apply(&topic),
+                None => topic,
+            };
             client
-                .publish(topic, QoS::AtMostOnce, false, data)
+                .publish(topic, qos, false, data)
                 .await
                 .map_err(mqtt_error)
         })
@@ -129,7 +261,10 @@ impl Transporter for Mqtt {
     fn disconnect(&self) -> BoxFuture<Result<()>> {
         let state = self.state().take();
         Box::pin(async move {
-            if let Some(State { client, mut task }) = state {
+            if let Some(State {
+                client, mut task, ..
+            }) = state
+            {
                 if client.disconnect().await.is_ok() {
                     let _ = tokio::time::timeout(DISCONNECT_WAIT, &mut task).await;
                 }
@@ -148,6 +283,7 @@ async fn run(
     kinds: HashMap<String, moleculer_rs_core::PacketType>,
     incoming: Incoming,
     cluster: Option<Cluster>,
+    qos: QoS,
 ) {
     let mut down = false;
     loop {
@@ -158,8 +294,11 @@ async fn run(
                 }
             }
             Ok(Event::Incoming(Packet::ConnAck(_))) => {
-                if let Err(err) = subscribe_all(&client, &subscriptions).await {
+                if let Err(err) = subscribe_all(&client, &subscriptions, qos).await {
                     tracing::warn!(%err, "MQTT resubscribe failed");
+                    if let Some(cluster) = &cluster {
+                        cluster.transporter_error(&err);
+                    }
                 }
                 if down {
                     down = false;
@@ -172,6 +311,9 @@ async fn run(
             Ok(_) => {}
             Err(err) => {
                 tracing::warn!(%err, "MQTT connection error");
+                if let Some(cluster) = &cluster {
+                    cluster.transporter_error(&err);
+                }
                 if !down {
                     down = true;
                     if let Some(cluster) = &cluster {
@@ -184,12 +326,13 @@ async fn run(
     }
 }
 
-async fn subscribe_all(client: &AsyncClient, subscriptions: &[Subscription]) -> Result<()> {
+async fn subscribe_all(
+    client: &AsyncClient,
+    subscriptions: &[Subscription],
+    qos: QoS,
+) -> Result<()> {
     for s in subscriptions {
-        client
-            .subscribe(&s.topic, QoS::AtMostOnce)
-            .await
-            .map_err(mqtt_error)?;
+        client.subscribe(&s.topic, qos).await.map_err(mqtt_error)?;
     }
     Ok(())
 }
@@ -215,4 +358,28 @@ fn client_url(url: &str) -> String {
 
 fn mqtt_error(err: impl fmt::Display) -> Error {
     Error::server(format!("MQTT: {err}"))
+}
+
+/// `%40` to `@`: user info of a URL is percent-encoded.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = bytes
+            .get(at + 1..at + 3)
+            .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        match (bytes[at], hex) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                at += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
