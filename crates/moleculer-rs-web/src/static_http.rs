@@ -1,0 +1,194 @@
+// HTTP validators and helpers of the static files: conditional requests, ranges, dates, URLs.
+
+use hyper::HeaderMap;
+
+pub(crate) fn precondition_failed(
+    if_match: Option<&str>,
+    unmodified_since: Option<&str>,
+    etag: Option<&str>,
+    modified: Option<&str>,
+) -> bool {
+    if let Some(m) = if_match {
+        return etag.is_none_or(|e| m != "*" && !tokens(m).any(|t| weak_eq(t, e)));
+    }
+    match unmodified_since.and_then(parse_http_date) {
+        Some(since) => modified.and_then(parse_http_date).is_none_or(|m| m > since),
+        None => false,
+    }
+}
+
+/// `fresh`: the client's copy is current.
+pub(crate) fn is_fresh(req: &HeaderMap, etag: Option<&str>, modified: Option<&str>) -> bool {
+    let get = |name: &str| req.get(name).and_then(|v| v.to_str().ok());
+    let (none_match, since) = (get("if-none-match"), get("if-modified-since"));
+    if none_match.is_none() && since.is_none() {
+        return false;
+    }
+    if get("cache-control").is_some_and(|c| c.split(',').any(|d| d.trim() == "no-cache")) {
+        return false;
+    }
+    if let Some(m) = none_match
+        && m != "*"
+        && !etag.is_some_and(|e| tokens(m).any(|t| weak_eq(t, e)))
+    {
+        return false;
+    }
+    match since {
+        Some(since) => matches!(
+            (modified.and_then(parse_http_date), parse_http_date(since)),
+            (Some(m), Some(s)) if m <= s
+        ),
+        None => true,
+    }
+}
+
+pub(crate) fn range_fresh(
+    if_range: Option<&str>,
+    etag: Option<&str>,
+    modified: Option<&str>,
+) -> bool {
+    match if_range {
+        None => true,
+        Some(v) if v.contains('"') => etag.is_some_and(|e| v.contains(e)),
+        Some(v) => matches!(
+            (modified.and_then(parse_http_date), parse_http_date(v)),
+            (Some(m), Some(s)) if m <= s
+        ),
+    }
+}
+
+pub(crate) fn tokens(list: &str) -> impl Iterator<Item = &str> {
+    list.split(',').map(str::trim).filter(|t| !t.is_empty())
+}
+
+pub(crate) fn weak_eq(a: &str, b: &str) -> bool {
+    a == b || a.strip_prefix("W/") == Some(b) || b.strip_prefix("W/") == Some(a)
+}
+
+pub(crate) enum Ranges {
+    One(u64, u64),
+    Other,
+    Unsatisfiable,
+}
+
+/// `range-parser` with `combine`: one range is a 206, several a full answer.
+pub(crate) fn parse_range(header: &str, size: u64) -> Ranges {
+    let Some((_, specs)) = header.split_once('=') else {
+        return Ranges::Other;
+    };
+    let mut ranges: Vec<(i64, i64)> = Vec::new();
+    for spec in specs.split(',') {
+        let mut p = spec.split('-');
+        let (a, b) = (p.next().unwrap_or_default(), p.next().unwrap_or_default());
+        let (mut start, mut end) = (parse_int(a), parse_int(b));
+        match (start, end) {
+            (None, Some(n)) => (start, end) = (Some(size as i64 - n), Some(size as i64 - 1)),
+            (Some(_), None) => end = Some(size as i64 - 1),
+            _ => {}
+        }
+        let end = end.map(|e| e.min(size as i64 - 1));
+        if let (Some(s), Some(e)) = (start, end)
+            && s <= e
+            && s >= 0
+        {
+            ranges.push((s, e));
+        }
+    }
+    ranges.sort();
+    let mut merged: Vec<(i64, i64)> = Vec::new();
+    for (s, e) in ranges {
+        match merged.last_mut() {
+            Some(last) if s - last.1 <= 1 => last.1 = last.1.max(e),
+            _ => merged.push((s, e)),
+        }
+    }
+    match merged.as_slice() {
+        [] => Ranges::Unsatisfiable,
+        [(s, e)] => Ranges::One(*s as u64, *e as u64),
+        _ => Ranges::Other,
+    }
+}
+
+/// `parseInt`: leading digits, or none.
+pub(crate) fn parse_int(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let end = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    text[..end].parse().ok()
+}
+
+/// `Date.prototype.toUTCString`.
+pub(crate) fn http_date(secs: u64) -> String {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    let (days, rest) = ((secs / 86400) as i64, secs % 86400);
+    let (year, month, day) = civil(days);
+    format!(
+        "{}, {day:02} {} {year} {:02}:{:02}:{:02} GMT",
+        DAYS[((days + 4) % 7) as usize],
+        MONTHS[month as usize - 1],
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// Days since 1970-01-01 to (year, month, day).
+pub(crate) fn civil(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(month <= 2), month, day)
+}
+
+/// An HTTP date as seconds since the epoch; only the `toUTCString` form.
+pub(crate) fn parse_http_date(text: &str) -> Option<u64> {
+    let p: Vec<&str> = text.split_whitespace().collect();
+    let [_, day, month, year, time, "GMT"] = p[..] else {
+        return None;
+    };
+    let month = MONTHS.iter().position(|m| *m == month)? as i64 + 1;
+    let (year, day): (i64, i64) = (year.parse().ok()?, day.parse().ok()?);
+    let mut t = time.split(':').map(|n| n.parse::<u64>().ok());
+    let (h, m, s) = (t.next()??, t.next()??, t.next()??);
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days)
+        .ok()
+        .map(|d| d * 86400 + h * 3600 + m * 60 + s)
+}
+
+/// `encodeurl`: percent-encodes what a URL may not hold, keeping existing escapes.
+pub(crate) fn encode_url(url: &str) -> String {
+    let mut out = String::new();
+    for b in url.bytes() {
+        match b {
+            b'!' | b'%' | 0x26..=0x3B | b'=' | 0x3F..=0x5B | b']' | b'_' | 0x61..=0x7A | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+pub(crate) fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}

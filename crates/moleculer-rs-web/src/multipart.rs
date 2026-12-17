@@ -1,0 +1,331 @@
+// Ported from moleculer-web src/alias.js `multipartHandler`, with @fastify/busboy's rules for
+// parts and limits. Each file goes to the action as a stream while it is read.
+
+use bytes::Bytes;
+use http_body_util::BodyDataStream;
+use hyper::{HeaderMap, body::Incoming, header::CONTENT_TYPE};
+use moleculer_rs_core::{
+    CallOptions, Chunk, Context, Error, Map, Stream, StreamSender, Value, json,
+};
+use multer::{Field, Multipart};
+use tokio::task::{JoinError, JoinSet};
+
+use crate::{
+    errors::{call_error, client_error, payload_too_large, plain_error},
+    upload::STREAM_CAPACITY,
+};
+
+const FIELD_SIZE: usize = 1024 * 1024;
+
+/// Limits of a multipart request, as busboy's `limits`; `None` is unlimited.
+#[derive(Debug, Clone, Default)]
+pub struct BusboyLimits {
+    /// Most files; more are skipped.
+    pub files: Option<usize>,
+    /// Most non-file fields; more are skipped.
+    pub fields: Option<usize>,
+    /// Most parts, files and fields together; more are skipped.
+    pub parts: Option<usize>,
+    /// Bytes of one file; more fails the request with 413.
+    pub file_size: Option<u64>,
+    /// Bytes of one field value; more is cut off. Default 1 MiB.
+    pub field_size: Option<usize>,
+}
+
+/// moleculer-web's `busboyConfig`.
+#[derive(Debug, Clone, Default)]
+pub struct BusboyConfig {
+    /// Limits.
+    pub limits: BusboyLimits,
+    /// Accept a request without files.
+    pub empty: bool,
+}
+
+/// What a multipart call needs from the route.
+pub(crate) struct Upload<'a> {
+    pub ctx: &'a Context,
+    pub action: &'a str,
+    pub defined: bool,
+    pub params: &'a Map<String, Value>,
+    pub opts: &'a CallOptions,
+    pub config: &'a BusboyConfig,
+}
+
+type Done = Result<(usize, Result<Value, Error>), JoinError>;
+
+/// Reads the form, calls the action for each file; the data to answer with.
+pub(crate) async fn handle(
+    up: Upload<'_>,
+    headers: &HeaderMap,
+    body: Option<Incoming>,
+) -> Result<Value, Error> {
+    let boundary = boundary(headers)?;
+    let body = body.ok_or_else(|| plain_error("Unexpected end of multipart data"))?;
+    let mut form = Multipart::new(BodyDataStream::new(body), boundary);
+    let mut run = Run::default();
+    while let Some(field) = form.next_field().await.map_err(parse_error)? {
+        run.part(field, &up).await?;
+    }
+    if !up.config.empty && run.files == 0 {
+        return Err(client_error("File missing in the request"));
+    }
+    if run.files == 0 && run.has_field {
+        run.spawn(&up, merged(&Map::new(), &run.fields, up.params), None);
+    }
+    while let Some(done) = run.calls.join_next().await {
+        run.record(Some(done), &up)?;
+    }
+    let mut data: Vec<Value> = run.results.into_iter().flatten().collect();
+    let single = run.files == 1 && up.config.limits.files == Some(1);
+    Ok(match data.len() {
+        1 if single => data.remove(0),
+        _ => Value::Array(data),
+    })
+}
+
+#[derive(Default)]
+struct Run {
+    calls: JoinSet<(usize, Result<Value, Error>)>,
+    results: Vec<Option<Value>>,
+    /// Non-file fields read so far.
+    fields: Map<String, Value>,
+    parts: usize,
+    files: usize,
+    field_count: usize,
+    has_field: bool,
+}
+
+/// What busboy reads from the headers of a part.
+struct Part {
+    name: Option<String>,
+    filename: Option<String>,
+    encoding: String,
+    mime: String,
+    charset: Option<String>,
+}
+
+impl Run {
+    async fn part(&mut self, mut field: Field<'_>, up: &Upload<'_>) -> Result<(), Error> {
+        let limits = &up.config.limits;
+        self.parts += 1;
+        if limits.parts.is_some_and(|n| self.parts > n) {
+            return Ok(());
+        }
+        let Some(part) = Part::of(&field) else {
+            return Ok(());
+        };
+        if part.mime == "application/octet-stream" || part.filename.is_some() {
+            if limits.files == Some(self.files) {
+                return Ok(());
+            }
+            self.files += 1;
+            return self.file(&mut field, part, up).await;
+        }
+        if limits.fields == Some(self.field_count) {
+            return Ok(());
+        }
+        self.field_count += 1;
+        let max = limits.field_size.unwrap_or(FIELD_SIZE);
+        let mut value = Vec::new();
+        while let Some(chunk) = field.chunk().await.map_err(parse_error)? {
+            value.extend_from_slice(&chunk[..chunk.len().min(max - value.len())]);
+            if value.len() >= max {
+                break;
+            }
+        }
+        let name = part.name.unwrap_or_else(|| "undefined".into());
+        self.fields
+            .insert(name, Value::String(decode(&value, part.charset.as_deref())));
+        self.has_field = true;
+        Ok(())
+    }
+
+    async fn file(
+        &mut self,
+        field: &mut Field<'_>,
+        part: Part,
+        up: &Upload<'_>,
+    ) -> Result<(), Error> {
+        let (tx, stream) = Stream::channel(STREAM_CAPACITY, false);
+        let mut head = Map::new();
+        let mut put = |key: &str, value: Option<&String>| {
+            if let Some(value) = value {
+                head.insert(key.into(), Value::String(value.clone()));
+            }
+        };
+        put("$fieldname", part.name.as_ref());
+        put("$filename", part.filename.as_ref());
+        put("$encoding", Some(&part.encoding));
+        put("$mimetype", Some(&part.mime));
+        self.spawn(up, merged(&head, &self.fields, up.params), Some(stream));
+        let max = up.config.limits.file_size;
+        let mut size = 0u64;
+        loop {
+            let chunk = tokio::select! {
+                chunk = field.chunk() => chunk,
+                done = self.calls.join_next(), if !self.calls.is_empty() => {
+                    self.record(done, up)?;
+                    continue;
+                }
+            };
+            let chunk = match chunk {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => return Ok(()),
+                Err(err) => {
+                    let err = parse_error(err);
+                    tx.clone().fail(err.clone()).await;
+                    return Err(err);
+                }
+            };
+            size += chunk.len() as u64;
+            let over = max.is_some_and(|max| size > max);
+            let keep = match max {
+                Some(max) if over => chunk.len() - (size - max) as usize,
+                _ => chunk.len(),
+            };
+            self.send(&tx, chunk.slice(..keep), up).await?;
+            if over {
+                let mut data = Map::new();
+                data.insert("fieldname".into(), json!(part.name));
+                data.insert("filename".into(), json!(part.filename));
+                data.insert("encoding".into(), json!(part.encoding));
+                data.insert("mimetype".into(), json!(part.mime));
+                data.retain(|_, v| !v.is_null());
+                let err = payload_too_large(Value::Object(data));
+                tx.fail(err.clone()).await;
+                return Err(err);
+            }
+        }
+    }
+
+    /// Sends a chunk; a reader that is gone just drops the rest of the file.
+    async fn send(
+        &mut self,
+        tx: &StreamSender,
+        chunk: Bytes,
+        up: &Upload<'_>,
+    ) -> Result<(), Error> {
+        let send = tx.send(Chunk::Bytes(chunk.to_vec()));
+        tokio::pin!(send);
+        loop {
+            tokio::select! {
+                _ = &mut send => return Ok(()),
+                done = self.calls.join_next(), if !self.calls.is_empty() => self.record(done, up)?,
+            }
+        }
+    }
+
+    fn spawn(&mut self, up: &Upload<'_>, params: Map<String, Value>, stream: Option<Stream>) {
+        let idx = self.results.len();
+        self.results.push(None);
+        let (ctx, action) = (up.ctx.clone(), up.action.to_owned());
+        let mut opts = up.opts.clone();
+        opts.stream = stream;
+        self.calls.spawn(async move {
+            let result = ctx.call_with(&action, Value::Object(params), opts).await;
+            (idx, result)
+        });
+    }
+
+    /// Keeps the answer of a call; the first failure ends the request.
+    fn record(&mut self, done: Option<Done>, up: &Upload<'_>) -> Result<(), Error> {
+        match done {
+            Some(Ok((idx, Ok(value)))) => self.results[idx] = Some(value),
+            Some(Ok((_, Err(err)))) => return Err(call_error(err, up.action, up.defined)),
+            Some(Err(err)) => return Err(Error::server(err.to_string())),
+            None => {}
+        }
+        Ok(())
+    }
+}
+
+impl Part {
+    fn of(field: &Field<'_>) -> Option<Self> {
+        let header = |name: &str| {
+            field
+                .headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        // Parts without a `form-data` disposition are skipped.
+        let disposition = header("content-disposition")?;
+        let kind = disposition.split(';').next().unwrap_or_default().trim();
+        if !kind.eq_ignore_ascii_case("form-data") {
+            return None;
+        }
+        let ctype = header("content-type").unwrap_or_default();
+        let mut parts = ctype.split(';');
+        let mime = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
+        let charset = parts.find_map(|p| {
+            let (k, v) = p.split_once('=')?;
+            k.trim()
+                .eq_ignore_ascii_case("charset")
+                .then(|| v.trim().trim_matches('"').to_ascii_lowercase())
+        });
+        let basename = |name: &str| match name.rsplit(['/', '\\']).next() {
+            Some("..") | Some(".") | None => String::new(),
+            Some(base) => base.to_owned(),
+        };
+        Some(Self {
+            name: field.name().map(str::to_owned),
+            filename: field.file_name().map(basename),
+            encoding: header("content-transfer-encoding")
+                .map_or_else(|| "7bit".into(), |e| e.to_ascii_lowercase()),
+            mime: if mime.is_empty() {
+                "text/plain".into()
+            } else {
+                mime
+            },
+            charset,
+        })
+    }
+}
+
+/// `_.defaultsDeep(head, fields, params)` for flat maps: the first one to have a key wins.
+fn merged(
+    head: &Map<String, Value>,
+    fields: &Map<String, Value>,
+    params: &Map<String, Value>,
+) -> Map<String, Value> {
+    let mut out = head.clone();
+    for (key, value) in fields.iter().chain(params) {
+        out.entry(key.clone()).or_insert_with(|| value.clone());
+    }
+    out
+}
+
+/// The multipart boundary, with busboy's errors for requests that are not multipart.
+fn boundary(headers: &HeaderMap) -> Result<String, Error> {
+    let ctype = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| plain_error("Missing Content-Type-header."))?;
+    if !ctype
+        .trim_start()
+        .to_ascii_lowercase()
+        .starts_with("multipart/form-data")
+    {
+        return Err(plain_error("Unsupported Content-Type."));
+    }
+    multer::parse_boundary(ctype).map_err(|_| plain_error("Multipart: Boundary not found"))
+}
+
+fn parse_error(err: multer::Error) -> Error {
+    plain_error(&match err {
+        multer::Error::IncompleteStream
+        | multer::Error::IncompleteHeaders
+        | multer::Error::IncompleteFieldData { .. } => "Unexpected end of multipart data".into(),
+        other => other.to_string(),
+    })
+}
+
+/// A field value in its charset: UTF-8, or Latin-1 when the part says so.
+fn decode(bytes: &[u8], charset: Option<&str>) -> String {
+    match charset {
+        Some("latin1" | "iso-8859-1" | "binary" | "ascii" | "us-ascii") => {
+            bytes.iter().map(|&b| char::from(b)).collect()
+        }
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}

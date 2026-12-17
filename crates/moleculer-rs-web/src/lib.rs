@@ -5,10 +5,13 @@
 
 // Ported from moleculerjs/moleculer-web src/index.js
 
+mod assets;
 mod body;
 mod cors;
 pub mod errors;
 mod gateway;
+mod mime;
+mod multipart;
 mod pattern;
 mod query;
 mod rate_limit;
@@ -16,6 +19,8 @@ mod response;
 mod router;
 mod server;
 mod settings;
+mod static_http;
+mod upload;
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -26,6 +31,8 @@ pub use settings::{
     Origin, RateLimit, RateLimitKey, Request, RouteConfig, Settings, UrlencodedOptions,
 };
 
+pub use assets::{Assets, AssetsOptions};
+pub use multipart::{BusboyConfig, BusboyLimits};
 use server::Server;
 
 /// The gateway service: starts the HTTP server when the broker starts, stops it with the broker.

@@ -7,6 +7,7 @@ use moleculer_rs_core::{CallOptions, Error, json};
 use crate::{
     cors,
     errors::bad_request,
+    multipart::BusboyConfig,
     pattern::Pattern,
     query::decode_strict,
     rate_limit::Limiter,
@@ -32,6 +33,7 @@ pub(crate) struct Route {
     pub after: Option<AfterCall>,
     pub authenticate: Option<Authenticate>,
     pub authorize: Option<Authorize>,
+    pub busboy: BusboyConfig,
 }
 
 /// An alias: method and path to an action.
@@ -41,6 +43,15 @@ pub(crate) struct Alias {
     pub path: String,
     pub pattern: Pattern,
     pub action: String,
+    pub kind: AliasKind,
+}
+
+/// How an alias passes the request: `svc.action`, `stream:svc.action` or `multipart:svc.action`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AliasKind {
+    Call,
+    Stream,
+    Multipart,
 }
 
 pub(crate) struct Router {
@@ -160,6 +171,7 @@ fn compile(cfg: &RouteConfig, settings: &Settings, path: &str) -> Route {
         after: cfg.after.clone(),
         authenticate: cfg.authenticate.clone(),
         authorize: cfg.authorize.clone(),
+        busboy: cfg.busboy_config.clone(),
     }
 }
 
@@ -201,10 +213,17 @@ fn alias(route: usize, route_path: &str, spec: &str, action: &str) -> Alias {
     if full != "/" && full.ends_with('/') {
         full.pop();
     }
-    // An action may carry a type prefix such as `stream:`; only plain calls are supported.
-    let action = match action.find(':') {
-        Some(i) if i > 0 => action.split(':').nth(1).unwrap_or_default(),
-        _ => action,
+    // An action may carry a type prefix, `stream:` or `multipart:`; other types act as calls.
+    let (kind, action) = match action.find(':') {
+        Some(i) if i > 0 => {
+            let kind = match &action[..i] {
+                "stream" => AliasKind::Stream,
+                "multipart" => AliasKind::Multipart,
+                _ => AliasKind::Call,
+            };
+            (kind, action.split(':').nth(1).unwrap_or_default())
+        }
+        _ => (AliasKind::Call, action),
     };
     Alias {
         route,
@@ -212,6 +231,7 @@ fn alias(route: usize, route_path: &str, spec: &str, action: &str) -> Alias {
         path: path.to_owned(),
         pattern: Pattern::new(&full),
         action: action.to_owned(),
+        kind,
     }
 }
 

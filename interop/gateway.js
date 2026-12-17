@@ -17,7 +17,9 @@ const routes = [
 			"GET hi": "gw.hello",
 			"POST add": "gw.add",
 			"REST items": "gw",
-			"GET items/:id/raw": "gw.echo"
+			"GET items/:id/raw": "gw.echo",
+			"PUT upload": "stream:gw.upload",
+			"POST upload": "multipart:gw.upload"
 		},
 		cors: { origin: "*", methods: ["GET", "POST"], exposedHeaders: ["X-Custom"], maxAge: 60 },
 		bodyParsers: { json: true, urlencoded: { extended: true } }
@@ -28,7 +30,9 @@ const routes = [
 ];
 
 const broker = new ServiceBroker({ nodeID: "js-gw", transporter: url, logLevel: "warn" });
-broker.createService({ name: "api", mixins: [ApiGateway], settings: { port: Number(jsPort), ip: "127.0.0.1", routes } });
+// Static files from the same folder for both gateways (run.sh runs both in interop/).
+const assets = { folder: "gateway-assets" };
+broker.createService({ name: "api", mixins: [ApiGateway], settings: { port: Number(jsPort), ip: "127.0.0.1", routes, assets } });
 broker.createService({
 	name: "gw",
 	actions: {
@@ -64,7 +68,13 @@ broker.createService({
 		crash() {
 			throw new Error("Boom");
 		},
-		checked: { params: { name: "string|min:3" }, handler: ctx => ctx.params.name }
+		checked: { params: { name: "string|min:3" }, handler: ctx => ctx.params.name },
+		// Reads the uploaded stream, if any, and answers with it and the params it got.
+		async upload(ctx) {
+			const chunks = [];
+			if (ctx.stream) for await (const chunk of ctx.stream) chunks.push(chunk);
+			return { text: Buffer.concat(chunks).toString(), params: ctx.params };
+		}
 	}
 });
 broker.createService({ name: "other", actions: { act: () => "hidden" } });
@@ -105,7 +115,18 @@ const cases = [
 	["GET", "/limited/gw/hello"],
 	["GET", "/limited/gw/hello"],
 	["GET", "/limited/gw/hello"],
-	["POST", "/plain/gw/echo?a=1", { json: { b: 2 } }]
+	["POST", "/plain/gw/echo?a=1", { json: { b: 2 } }],
+	["PUT", "/api/upload?name=x", { raw: "hello stream", type: "application/octet-stream" }],
+	["POST", "/api/upload?q=1", { multipart: [["title", "t"], ["a", "aaa", "a.txt"], ["b", "bbbb", "b.txt"]] }],
+	["POST", "/api/upload", { multipart: [["only", "field"]] }],
+	["GET", "/"],
+	["GET", "/index.html"],
+	["GET", "/app.css"],
+	["HEAD", "/app.css"],
+	["GET", "/sub/data.json"],
+	["GET", "/sub/"],
+	["GET", "/../package.json"],
+	["GET", "/missing.txt"]
 ];
 
 const kept = ["content-type", "location", "x-custom", "x-rate-limit-limit", "x-rate-limit-remaining"];
@@ -117,6 +138,13 @@ async function send(port, [method, path, opts = {}]) {
 	if (opts.json) [body, headers["Content-Type"]] = [JSON.stringify(opts.json), "application/json"];
 	if (opts.form) [body, headers["Content-Type"]] = [opts.form, "application/x-www-form-urlencoded"];
 	if (opts.raw) [body, headers["Content-Type"]] = [opts.raw, opts.type];
+	if (opts.multipart) {
+		body = new FormData();
+		for (const [name, value, file] of opts.multipart) {
+			if (file) body.append(name, new Blob([value], { type: "text/plain" }), file);
+			else body.append(name, value);
+		}
+	}
 	const res = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers, body, redirect: "manual" });
 	const picked = {};
 	for (const [k, v] of res.headers) if (kept.includes(k) || isCors(k)) picked[k] = v;
@@ -149,6 +177,8 @@ const canon = (v, ignore = []) =>
 		const same = canon(js, ignore) === canon(rust, ignore);
 		if (!same) failures++;
 		console.log(`${same ? "PASS" : "FAIL"} [gateway] ${c[0]} ${c[1]}${same ? "" : `\n  js:   ${canon(js)}\n  rust: ${canon(rust)}`}`);
+		// SHOW=1 prints each answer, to see what was compared.
+		if (process.env.SHOW && same) console.log(`  ${canon(rust).slice(0, 220)}`);
 	}
 	await broker.call("$node.health", {}, { nodeID: "rust-gw" }).catch(() => null);
 	await broker.broadcast("gateway.done");

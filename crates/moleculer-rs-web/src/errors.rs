@@ -59,6 +59,43 @@ pub(crate) fn body_error(message: impl Into<String>, code: u16, kind: &str) -> E
     make("MoleculerError", message.into(), code, Some(kind), None)
 }
 
+/// `PayloadTooLarge`: 413, `PAYLOAD_TOO_LARGE`.
+pub(crate) fn payload_too_large(data: Value) -> Error {
+    make(
+        "PayloadTooLarge",
+        "Payload too large",
+        413,
+        Some("PAYLOAD_TOO_LARGE"),
+        Some(data),
+    )
+}
+
+/// `MoleculerClientError`: 400.
+pub(crate) fn client_error(message: &str) -> Error {
+    make("MoleculerClientError", message, 400, None, None)
+}
+
+/// A plain JS `Error`, which has no `code`: code 0 here, left out of the body.
+pub(crate) fn plain_error(message: &str) -> Error {
+    make("Error", message, 0, None, None)
+}
+
+/// A missing action behind a defined alias is a 503; any other error stays.
+pub(crate) fn call_error(err: Error, action: &str, defined: bool) -> Error {
+    let missing = err.name == "ServiceNotFoundError"
+        && err
+            .data
+            .as_ref()
+            .and_then(|d| d.get("action"))
+            .and_then(Value::as_str)
+            == Some(action);
+    if defined && missing {
+        service_unavailable()
+    } else {
+        err
+    }
+}
+
 fn make(
     name: &str,
     message: impl Into<String>,
@@ -84,11 +121,13 @@ pub(crate) fn status_of(err: &Error) -> u16 {
 /// `reformatError`: `name`, `message`, `code`, `type` and `data`, in that order.
 pub(crate) fn error_body(err: &Error) -> String {
     let mut out = format!(
-        "{{\"name\":{},\"message\":{},\"code\":{}",
+        "{{\"name\":{},\"message\":{}",
         to_json(&err.name.as_str().into()),
         to_json(&err.message.as_str().into()),
-        err.code
     );
+    if err.code != 0 {
+        out.push_str(&format!(",\"code\":{}", err.code));
+    }
     if !err.kind.is_empty() {
         out.push_str(&format!(",\"type\":{}", to_json(&err.kind.as_str().into())));
     }

@@ -5,6 +5,8 @@ use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};
 use hyper::HeaderMap;
 use moleculer_rs_core::{BoxFuture, CallOptions, Context, Map, Result, Value};
 
+use crate::{assets::Assets, multipart::BusboyConfig};
+
 /// What a hook sees of the HTTP request being routed.
 #[derive(Debug, Clone)]
 pub struct Request {
@@ -243,6 +245,8 @@ pub struct RouteConfig {
     pub cors: Option<Cors>,
     /// Route rate limit, over the global one.
     pub rate_limit: Option<RateLimit>,
+    /// Limits of `multipart:` aliases (moleculer-web's `busboyConfig`).
+    pub busboy_config: BusboyConfig,
     pub(crate) before: Option<BeforeCall>,
     pub(crate) after: Option<AfterCall>,
     pub(crate) authenticate: Option<Authenticate>,
@@ -264,6 +268,7 @@ impl RouteConfig {
             call_options: None,
             cors: None,
             rate_limit: None,
+            busboy_config: BusboyConfig::default(),
             before: None,
             after: None,
             authenticate: None,
@@ -337,6 +342,8 @@ pub struct Settings {
     pub rate_limit: Option<RateLimit>,
     /// Level the request params are logged at; `None` turns it off.
     pub log_request_params: Option<tracing::Level>,
+    /// Static files, served when no route answers.
+    pub assets: Option<Assets>,
 }
 
 impl Default for Settings {
@@ -356,6 +363,7 @@ impl Default for Settings {
             cors: None,
             rate_limit: None,
             log_request_params: Some(tracing::Level::DEBUG),
+            assets: None,
         }
     }
 }
@@ -394,6 +402,12 @@ impl Settings {
     /// Sets the global rate limit.
     pub fn rate_limit(mut self, limit: RateLimit) -> Self {
         self.rate_limit = Some(limit);
+        self
+    }
+
+    /// Serves static files from a folder.
+    pub fn assets(mut self, assets: Assets) -> Self {
+        self.assets = Some(assets);
         self
     }
 }

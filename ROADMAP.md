@@ -39,7 +39,7 @@ Every release stays wire-compatible with Moleculer protocol v5.
 
 ## Later
 
-- [x] API gateway like moleculer-web (routes, aliases, CORS, rate limits; no uploads or static files yet)
+- [x] API gateway like moleculer-web (routes, aliases, uploads, static files, CORS, rate limits)
 - [x] CLI and REPL (`mol`), with `mol init` for a new project
 - [x] Benchmarks against Moleculer (Node.js)
 - Documentation site

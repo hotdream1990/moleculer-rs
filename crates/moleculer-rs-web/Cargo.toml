@@ -19,7 +19,8 @@ hyper = { version = "1", default-features = false, features = ["server", "http1"
 hyper-util = { version = "0.1", features = ["tokio"] }
 percent-encoding = "2"
 serde.workspace = true
-tokio = { workspace = true, features = ["net", "sync"] }
+multer = { version = "3", default-features = false }
+tokio = { workspace = true, features = ["fs", "io-util", "net", "sync"] }
 tracing.workspace = true
 
 [lints]

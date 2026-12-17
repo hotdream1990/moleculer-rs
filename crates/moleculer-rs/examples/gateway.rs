@@ -7,7 +7,10 @@ use std::{sync::Arc, time::Duration};
 use moleculer_rs::{
     nats::Nats,
     prelude::*,
-    web::{ApiGateway, Cors, MappingPolicy, RateLimit, RouteConfig, Settings, UrlencodedOptions},
+    web::{
+        ApiGateway, Assets, Cors, MappingPolicy, RateLimit, RouteConfig, Settings,
+        UrlencodedOptions,
+    },
 };
 use tokio::sync::Notify;
 
@@ -17,7 +20,9 @@ fn routes() -> Vec<RouteConfig> {
         .alias("GET hi", "gw.hello")
         .alias("POST add", "gw.add")
         .alias("REST items", "gw")
-        .alias("GET items/:id/raw", "gw.echo");
+        .alias("GET items/:id/raw", "gw.echo")
+        .alias("PUT upload", "stream:gw.upload")
+        .alias("POST upload", "multipart:gw.upload");
     api.mapping_policy = Some(MappingPolicy::All);
     api.whitelist = Some(vec!["gw.*".into()]);
     api.cors = Some(
@@ -62,7 +67,9 @@ async fn main() -> Result<()> {
         ..Settings::default()
     }
     .port(port)
-    .ip("127.0.0.1");
+    .ip("127.0.0.1")
+    // The same folder gateway.js serves; run.sh runs both in interop/.
+    .assets(Assets::new("gateway-assets"));
     // gateway.js broadcasts `gateway.done` once it has compared every answer.
     let done = Arc::new(Notify::new());
     let watch = Service::new("rust-gw-watch").event(Event::new("gateway.done", {

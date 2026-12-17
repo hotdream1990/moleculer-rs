@@ -9,18 +9,31 @@ use moleculer_rs_core::{Context, Error, Map, Value};
 use tracing::Level;
 
 use crate::{
+    assets::{self, Assets},
     body, cors,
-    errors::{not_found, rate_limit_exceeded, service_unavailable},
+    errors::{call_error, not_found, plain_error, rate_limit_exceeded},
+    multipart::{self, Upload},
     query::parse_query,
     response::{Resp, error_response, response, set_header},
-    router::{Route, Router},
+    router::{AliasKind, Route, Router},
     settings::{Cors, Request, Settings},
+    upload,
 };
 
 pub(crate) struct Gateway {
     router: Router,
     cors: Option<Cors>,
     log_params: Option<Level>,
+    assets: Option<Assets>,
+}
+
+/// Where a request goes: the action, how the body reaches it, and the body itself.
+struct Target<'a> {
+    action: &'a str,
+    defined: bool,
+    kind: AliasKind,
+    head: bool,
+    body: Option<Incoming>,
 }
 
 impl Gateway {
@@ -29,6 +42,7 @@ impl Gateway {
             router: Router::build(settings),
             cors: settings.cors.clone(),
             log_params: settings.log_request_params,
+            assets: settings.assets.clone(),
         }
     }
 
@@ -55,7 +69,15 @@ impl Gateway {
             Ok(Some(resp)) => resp,
             Ok(None) => match self.cors_step(self.cors.as_ref(), &parts, &mut out) {
                 Ok(Some(resp)) => resp,
-                Ok(None) => error_response(ctx.meta.to_map(), out, &not_found(None, None)),
+                Ok(None) => {
+                    let served = match &self.assets {
+                        Some(a) => assets::serve(a, &parts, out.clone()).await,
+                        None => None,
+                    };
+                    served.unwrap_or_else(|| {
+                        error_response(ctx.meta.to_map(), out, &not_found(None, None))
+                    })
+                }
                 Err(err) => error_response(ctx.meta.to_map(), out, &err),
             },
             Err(err) => error_response(ctx.meta.to_map(), out, &err),
@@ -100,7 +122,7 @@ impl Gateway {
         };
         let found = self.router.resolve(path, alias_method)?;
         let (route_idx, alias) = match found {
-            Some((alias, params)) => (alias.route, Some((alias.action.as_str(), params))),
+            Some((alias, params)) => (alias.route, Some((alias, params))),
             None => match self
                 .router
                 .routes
@@ -113,8 +135,9 @@ impl Gateway {
         };
         let route = &self.router.routes[route_idx];
         tracing::info!("=> {method} {original}");
+        let mut body = Some(body);
         let parsed = if route.parsers.json.is_some() || route.parsers.urlencoded.is_some() {
-            body::parse(&route.parsers, &parts.headers, body).await?
+            body::parse(&route.parsers, &parts.headers, &mut body).await?
         } else {
             None
         };
@@ -142,8 +165,8 @@ impl Gateway {
             params.extend(parsed.map(|b| ("body".to_owned(), b)));
             params.insert("query".into(), Value::Object(query.clone()));
         }
-        let (action, defined) = match alias {
-            Some((action, found)) => {
+        let (action, defined, kind) = match alias {
+            Some((alias, found)) => {
                 match route.merge_params {
                     true => params.extend(found.into_iter().map(|(k, v)| (k, Value::String(v)))),
                     false => {
@@ -154,10 +177,10 @@ impl Gateway {
                         params.insert("params".into(), Value::Object(found));
                     }
                 }
-                (action.to_owned(), true)
+                (alias.action.clone(), true, alias.kind)
             }
             None if route.restrict || name.is_empty() => return Ok(None),
-            None => (name.replace('/', "."), false),
+            None => (name.replace('/', "."), false, AliasKind::Call),
         };
         let req = Arc::new(Request {
             method: method.to_owned(),
@@ -170,7 +193,14 @@ impl Gateway {
             action: Some(action.clone()),
         });
         let head = parts.method == hyper::Method::HEAD;
-        self.call(ctx, route, req, params, (&action, defined), head, out)
+        let target = Target {
+            action: &action,
+            defined,
+            kind,
+            head,
+            body,
+        };
+        self.call(ctx, route, req, params, target, out)
             .await
             .map(Some)
     }
@@ -197,18 +227,22 @@ impl Gateway {
         }))
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn call(
         &self,
         ctx: &Context,
         route: &Route,
         req: Arc<Request>,
         params: Map<String, Value>,
-        action: (&str, bool),
-        head: bool,
+        target: Target<'_>,
         out: &mut HeaderMap,
     ) -> Result<Resp, Error> {
-        let (action, defined) = action;
+        let Target {
+            action,
+            defined,
+            kind,
+            head,
+            body,
+        } = target;
         let hidden = |masks: &Option<Vec<String>>| {
             masks
                 .as_ref()
@@ -253,20 +287,25 @@ impl Gateway {
             );
         }
         let opts = route.call_options.clone().unwrap_or_default();
-        let mut data = ctx.call_with(action, params, opts).await.map_err(|err| {
-            let missing = err.name == "ServiceNotFoundError"
-                && err
-                    .data
-                    .as_ref()
-                    .and_then(|d| d.get("action"))
-                    .and_then(Value::as_str)
-                    == Some(action);
-            if defined && missing {
-                service_unavailable()
-            } else {
-                err
+        let result = match (kind, params) {
+            (AliasKind::Multipart, Value::Object(map)) => {
+                let up = Upload {
+                    ctx,
+                    action,
+                    defined,
+                    params: &map,
+                    opts: &opts,
+                    config: &route.busboy,
+                };
+                multipart::handle(up, &req.headers, body).await
             }
-        })?;
+            (AliasKind::Multipart, _) => Err(plain_error("Multipart params must be an object")),
+            (AliasKind::Stream, params) => {
+                upload::call_stream(ctx, action, params, opts, body).await
+            }
+            (AliasKind::Call, params) => ctx.call_with(action, params, opts).await,
+        };
+        let mut data = result.map_err(|err| call_error(err, action, defined))?;
         if let Some(after) = &route.after {
             data = after(ctx.clone(), req, data).await?;
         }

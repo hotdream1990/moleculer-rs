@@ -21,14 +21,14 @@ Rust and Node.js services can share one cluster: they discover each other, call 
 
 - **Services**: actions, events (wildcards, groups), versions, action visibility, settings, metadata, mixins, dependencies, lifecycle and action hooks (`before`, `after`, `error`), request and response headers, `ctx.locals`, `$noVersionPrefix` and `$noServiceNamePrefix`, params validation for actions and events with Moleculer's schemas (the common fastest-validator rules); services can be added and removed at run time.
 - **Middlewares**: wrap local and remote actions, local events, outgoing calls, emits and broadcasts (local ones too), and run on broker start and stop, as Moleculer's middleware hooks.
-- **Transporters**: NATS, TCP (gossip, UDP discovery), Redis, MQTT, AMQP, AMQP 1.0 (ActiveMQ, Artemis), Kafka and an in-process `Fake`; TLS; compression and encryption compatible with Moleculer's transmit middlewares.
+- **Transporters**: NATS, TCP (gossip, UDP discovery), Redis, MQTT, AMQP, AMQP 1.0 (ActiveMQ, Artemis; TLS too), Kafka and an in-process `Fake`; TLS; compression and encryption compatible with Moleculer's transmit middlewares.
 - **Serializers**: JSON, Moleculer's JSONExt (JS dates, buffers, maps, sets and big integers arrive as plain JSON), MessagePack (also Moleculer's Notepack) and CBOR.
 - **Balancing**: round-robin, random, CPU usage, latency and shard strategies, or the transporter's own queues (`disable_balancer`, NATS and AMQP).
 - **Namespaces**: several projects can share one transporter without seeing each other.
 - **Discovery**: through the transporter, or through Redis or etcd3 keys like Moleculer's discoverers (`RedisDiscoverer`, `EtcdDiscoverer` with the `etcd` feature).
 - **Fault tolerance**: timeouts, retries, circuit breaker, bulkhead, fallbacks, a limit on waiting requests, graceful stop; per broker or per action (bulkhead also per event handler), and published so Moleculer callers follow an action's retry policy and circuit breaker.
 - **Caching**: memory, LRU and Redis cachers with Moleculer's cache keys and locks.
-- **API gateway** (`web` feature): routes, aliases (`REST` too), whitelists, params from query, body and path, CORS, rate limits and call hooks, answering as moleculer-web does.
+- **API gateway** (`web` feature): routes, aliases (`REST` too), whitelists, params from query, body and path, file uploads (`stream:` and `multipart:` aliases), static files, CORS, rate limits and call hooks, answering as moleculer-web does.
 - **CLI** (`mol`, crate `moleculer-rs-cli`): joins any cluster to `call`, `emit`, `broadcast`, `ping`, `bench` and list nodes, services, actions and events, one command at a time or at a prompt, like moleculer-repl; `mol init` starts a project.
 - **Streams**, `mcall`, `ping`, internal events and the `$node` service (`list`, `services`, `actions`, `events`, `health`, `options`, `metrics`).
 - **Observability**: metrics with Prometheus, Event (`$metrics.snapshot`), Console, CSV, StatsD and Datadog reporters; `ActionLogger` and `TransitLogger` for debugging; tracing with an OpenTelemetry bridge whose trace and span IDs match the Moleculer Jaeger exporter, so mixed traces join, with span tags set per broker or per action and event. Logs go through `tracing`: set levels per module with `RUST_LOG`, as Moleculer's `logLevel` per module.

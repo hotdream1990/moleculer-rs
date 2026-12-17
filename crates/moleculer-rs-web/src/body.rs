@@ -21,7 +21,7 @@ const CONTEXT: usize = 10;
 pub(crate) async fn parse(
     parsers: &BodyParsers,
     headers: &HeaderMap,
-    body: Incoming,
+    body: &mut Option<Incoming>,
 ) -> Result<Option<Value>, Error> {
     let has_body = headers.contains_key("transfer-encoding")
         || headers
@@ -87,7 +87,10 @@ pub(crate) async fn parse(
     if declared.is_some_and(|n| n > limit) {
         return Err(body_error(TOO_LARGE, 413, "entity.too.large"));
     }
-    let bytes = Limited::new(body, limit).collect().await.map_err(|e| {
+    let Some(incoming) = body.take() else {
+        return Ok(None);
+    };
+    let bytes = Limited::new(incoming, limit).collect().await.map_err(|e| {
         if e.downcast_ref::<http_body_util::LengthLimitError>()
             .is_some()
         {

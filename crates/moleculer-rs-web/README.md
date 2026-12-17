@@ -15,7 +15,7 @@ broker.add_service(ApiGateway::new(settings)).await?;
 Supported: routes, aliases (`REST`, `:param`), whitelist and blacklist, mapping policy, merged
 params, JSON and urlencoded body parsers, call options, CORS, rate limit, `before`, `after`,
 authentication and authorization hooks, `$statusCode`, `$statusMessage`, `$responseType`,
-`$responseHeaders` and `$location` meta.
+`$responseHeaders` and `$location` meta, uploads (`"PUT upload": "stream:svc.save"` sends the body to the action as a stream, `"POST upload": "multipart:svc.save"` one stream per file; limits in `RouteConfig::busboy_config`), and static files (`Settings::assets(Assets::new("public"))`).
 
-Not supported: multipart uploads, static files, HTTPS and HTTP/2, ETag, WebSockets, function
+Not supported: urlencoded forms on `multipart:` aliases, HTTPS and HTTP/2, ETag, WebSockets, function
 aliases, auto aliases, `listAliases`, request body decompression.
