@@ -1,6 +1,36 @@
 #![doc = include_str!("../README.md")]
 
+//!
+//! # Running a service binary
+//!
+//! What `moleculer-runner` does for a Node.js project takes three calls here. [`init_logging`]
+//! (feature `logging`) prints logs at the level of `LOGLEVEL` or `RUST_LOG`.
+//! [`BrokerBuilderEnv::from_env`] reads the runner's variables (`NODEID`, `NAMESPACE`,
+//! `TRANSPORTER`, `SERIALIZER`, `REQUESTTIMEOUT`, `CIRCUITBREAKER_ENABLED`, ..., or
+//! `MOL_<PATH>` for any option) into a broker builder, and [`transporter_from_url`] makes the
+//! transporter that a URL such as `nats://localhost:4222` names. Add the services, then
+//! [`ServiceBroker::run`] starts the broker and stops it on Ctrl+C or SIGTERM.
+//!
+//! ```no_run
+//! # async fn run() -> moleculer_rs::Result<()> {
+//! use moleculer_rs::{BrokerBuilderEnv, BrokerBuilder};
+//!
+//! # #[cfg(feature = "logging")]
+//! moleculer_rs::init_logging()?;
+//! BrokerBuilder::from_env()?.build().run().await
+//! # }
+//! ```
+
+mod env;
+#[cfg(feature = "logging")]
+mod logging;
+mod transporter;
+
+pub use env::BrokerBuilderEnv;
+#[cfg(feature = "logging")]
+pub use logging::init_logging;
 pub use moleculer_rs_core::*;
+pub use transporter::{AnyTransporter, transporter_from_url};
 
 #[cfg(feature = "macros")]
 pub use moleculer_rs_macros::service;

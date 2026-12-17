@@ -46,6 +46,8 @@ cbor = ["moleculer-rs-core/cbor"]
 # Faster JSON packet reading with SIMD (see moleculer-rs-core); turn off for the smallest binary.
 simd-json = ["moleculer-rs-core/simd-json"]
 preserve-order = ["moleculer-rs-core/preserve-order"]
+# `init_logging`: console logs with the level of `LOGLEVEL` or `RUST_LOG`.
+logging = ["dep:tracing-subscriber"]
 
 [dependencies]
 moleculer-rs-core.workspace = true
@@ -65,6 +67,8 @@ moleculer-rs-web = { workspace = true, optional = true }
 moleculer-rs-transporter-kafka = { workspace = true, optional = true }
 moleculer-rs-transporter-redis = { workspace = true, optional = true }
 moleculer-rs-transporter-tcp = { workspace = true, optional = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde.workspace = true
