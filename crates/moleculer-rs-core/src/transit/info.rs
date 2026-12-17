@@ -134,6 +134,7 @@ impl ServiceBroker {
                     retry_policy: RetryPolicy::from_info(info.get("retryPolicy"), retry),
                     circuit_breaker: CircuitBreaker::from_info(info.get("circuitBreaker"), breaker),
                     tracing: None,
+                    rest: info.get("rest").filter(|r| !r.is_null()).cloned(),
                 };
                 let handler = self
                     .middlewares()
@@ -220,6 +221,9 @@ pub(crate) fn describe(s: ServiceEntry) -> ServiceInfo {
         }
         if let Some(breaker) = a.def.circuit_breaker {
             info["circuitBreaker"] = breaker.to_info();
+        }
+        if let Some(rest) = &a.def.rest {
+            info["rest"] = rest.clone();
         }
         (a.def.name.to_string(), info)
     });

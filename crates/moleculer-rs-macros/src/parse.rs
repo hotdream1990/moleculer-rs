@@ -134,7 +134,7 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
             } else {
                 return Err(meta.error(
                     "expected `name`, `timeout` (ms), `fallback`, `cache`, `params` (JSON), `visibility`, \
-                     `retry_policy`, `bulkhead`, `circuit_breaker` or `tracing`",
+                     `retry_policy`, `bulkhead`, `circuit_breaker`, `tracing` or `rest`",
                 ));
             }
             Ok(())
@@ -151,7 +151,13 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
     }))
 }
 
-const ACTION_OPTIONS: &[&str] = &["retry_policy", "bulkhead", "circuit_breaker", "tracing"];
+const ACTION_OPTIONS: &[&str] = &[
+    "retry_policy",
+    "bulkhead",
+    "circuit_breaker",
+    "tracing",
+    "rest",
+];
 const EVENT_OPTIONS: &[&str] = &["bulkhead", "tracing"];
 
 fn is_option(path: &syn::Path, allowed: &[&str]) -> bool {

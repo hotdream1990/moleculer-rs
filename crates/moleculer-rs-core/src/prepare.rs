@@ -56,6 +56,7 @@ pub(crate) fn prepare(
                 retry_policy: action.retry_policy,
                 circuit_breaker: action.circuit_breaker,
                 tracing: action.tracing,
+                rest: action.rest,
             };
             let handler = inner
                 .iter()

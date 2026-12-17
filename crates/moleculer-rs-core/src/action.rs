@@ -32,6 +32,7 @@ pub struct Action {
     pub(crate) retry_policy: Option<RetryPolicy>,
     pub(crate) circuit_breaker: Option<CircuitBreaker>,
     pub(crate) tracing: Option<HandlerTracing>,
+    pub(crate) rest: Option<Value>,
 }
 
 impl Action {
@@ -59,6 +60,7 @@ impl Action {
             retry_policy: None,
             circuit_breaker: None,
             tracing: None,
+            rest: None,
         }
     }
 
@@ -111,6 +113,14 @@ impl Action {
     /// Span of this action: [`HandlerTracing::Off`] for none, or other tags than the broker's.
     pub fn tracing(mut self, tracing: HandlerTracing) -> Self {
         self.tracing = Some(tracing);
+        self
+    }
+
+    /// The action's `rest` property, e.g. `"GET /users/:id"`, a list of them or an object, as
+    /// in Moleculer. Published, so API gateways with `autoAliases` (moleculer-web's too) route
+    /// to it.
+    pub fn rest(mut self, rest: impl Into<Value>) -> Self {
+        self.rest = Some(rest.into());
         self
     }
 

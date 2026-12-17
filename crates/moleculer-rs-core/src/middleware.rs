@@ -66,6 +66,8 @@ pub struct ActionDef {
     pub circuit_breaker: Option<CircuitBreaker>,
     /// Tracing of this action, replacing the broker's tags.
     pub tracing: Option<HandlerTracing>,
+    /// The action's `rest` property, for API gateways' `autoAliases`.
+    pub rest: Option<Value>,
 }
 
 /// Who may call an action, as Moleculer's `visibility`.
