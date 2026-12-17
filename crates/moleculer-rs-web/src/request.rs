@@ -8,16 +8,19 @@ use tracing::Level;
 
 use crate::settings::Request;
 
-/// `X-Forwarded-For`, else the client address.
+/// `X-Forwarded-For`, else the client address. Repeated headers join with a comma, as in Node.
 pub(crate) fn default_key(req: &Request) -> Option<String> {
-    let forwarded = req
+    let forwarded: Vec<&str> = req
         .headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty());
-    forwarded
-        .map(str::to_owned)
-        .or_else(|| req.remote_addr.map(|a| a.ip().to_string()))
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    let forwarded = forwarded.join(", ");
+    match forwarded.is_empty() {
+        false => Some(forwarded),
+        true => req.remote_addr.map(|a| a.ip().to_string()),
+    }
 }
 
 pub(crate) fn log_at(level: Level, msg: &str) {

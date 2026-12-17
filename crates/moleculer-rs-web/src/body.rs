@@ -309,8 +309,18 @@ fn charset_known(charset: &str) -> bool {
             | "utf16be"
             | "utf-16"
             | "utf16"
+            | "windows-1252"
+            | "windows1252"
+            | "cp1252"
     )
 }
+
+/// Windows-1252 bytes 0x80 to 0x9F, which differ from ISO-8859-1 (the unused ones are U+FFFD, as iconv-lite has them).
+const WINDOWS_1252: [char; 32] = [
+    '€', '\u{fffd}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{fffd}', 'Ž',
+    '\u{fffd}', '\u{fffd}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{fffd}',
+    'ž', 'Ÿ',
+];
 
 /// Decodes the body as iconv-lite does: a BOM is dropped, bad bytes become U+FFFD.
 fn decode(bytes: &[u8], charset: &str) -> String {
@@ -327,6 +337,13 @@ fn decode(bytes: &[u8], charset: &str) -> String {
         "latin1" | "iso-8859-1" | "binary" | "ascii" | "us-ascii" => {
             bytes.iter().map(|&b| char::from(b)).collect()
         }
+        "windows-1252" | "windows1252" | "cp1252" => bytes
+            .iter()
+            .map(|&b| match b {
+                0x80..=0x9f => WINDOWS_1252[usize::from(b - 0x80)],
+                _ => char::from(b),
+            })
+            .collect(),
         "utf-16le" | "utf16le" | "ucs2" | "ucs-2" => units(false, bytes),
         "utf-16be" | "utf16be" => units(true, bytes),
         "utf-16" | "utf16" => match bytes {

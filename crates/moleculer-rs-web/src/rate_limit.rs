@@ -10,6 +10,7 @@ use std::{
 
 use hyper::HeaderMap;
 use moleculer_rs_core::Error;
+use sha1::{Digest, Sha1};
 
 use crate::{
     errors::rate_limit_exceeded,
@@ -17,6 +18,9 @@ use crate::{
     response::set_header,
     settings::{RateLimit, Request},
 };
+
+/// Longest key a [`MemoryStore`] keeps as it is.
+const MAX_KEY: usize = 128;
 
 /// The future of a [`RateLimitStore`] call.
 pub type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -84,7 +88,12 @@ impl RateLimitStore for MemoryStore {
     fn inc<'a>(&'a self, key: &'a str) -> StoreFuture<'a, Result<u64, Error>> {
         let mut s = self.lock();
         self.roll(&mut s);
-        let count = s.hits.entry(key.to_owned()).or_insert(0);
+        // The key can be a header of the client: a long one is kept as its hash.
+        let key = match key.len() > MAX_KEY {
+            true => format!("{:x}", Sha1::digest(key.as_bytes())),
+            false => key.to_owned(),
+        };
+        let count = s.hits.entry(key).or_insert(0);
         *count += 1;
         let count = *count;
         Box::pin(std::future::ready(Ok(count)))
