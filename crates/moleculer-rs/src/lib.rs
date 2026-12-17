@@ -45,6 +45,10 @@ pub use moleculer_rs_cacher_redis as redis_cacher;
 #[cfg(feature = "prometheus")]
 pub use moleculer_rs_metrics_prometheus as prometheus;
 
+/// Console, CSV and StatsD metrics reporters.
+#[cfg(feature = "metrics-reporters")]
+pub use moleculer_rs_metrics_reporters as reporters;
+
 /// Common imports.
 pub mod prelude {
     pub use moleculer_rs_core::{

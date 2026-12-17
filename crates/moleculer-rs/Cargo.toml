@@ -26,6 +26,7 @@ kafka-tls = ["kafka", "moleculer-rs-transporter-kafka/tls"]
 tcp = ["dep:moleculer-rs-transporter-tcp"]
 redis-cacher = ["dep:moleculer-rs-cacher-redis"]
 prometheus = ["dep:moleculer-rs-metrics-prometheus"]
+metrics-reporters = ["dep:moleculer-rs-metrics-reporters"]
 otel = ["dep:moleculer-rs-otel"]
 compression = ["dep:moleculer-rs-transmit", "moleculer-rs-transmit/compression"]
 encryption = ["dep:moleculer-rs-transmit", "moleculer-rs-transmit/encryption"]
@@ -40,6 +41,7 @@ moleculer-rs-core.workspace = true
 moleculer-rs-macros = { workspace = true, optional = true }
 moleculer-rs-cacher-redis = { workspace = true, optional = true }
 moleculer-rs-metrics-prometheus = { workspace = true, optional = true }
+moleculer-rs-metrics-reporters = { path = "../moleculer-rs-metrics-reporters", version = "0.1.0", optional = true }
 moleculer-rs-otel = { workspace = true, optional = true }
 moleculer-rs-transmit = { workspace = true, optional = true, default-features = false }
 moleculer-rs-transporter-nats = { workspace = true, optional = true }

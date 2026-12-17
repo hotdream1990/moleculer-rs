@@ -1,0 +1,77 @@
+// Header and fields of one CSV row.
+
+use serde_json::{Map, Value};
+
+use crate::common::js_text;
+
+/// `Some((headers, data))`, or `None` when the item has no value to write.
+pub(crate) fn row(name: &str, metric: &Value, item: &Value) -> Option<(Vec<String>, Vec<String>)> {
+    let mut headers = vec!["Timestamp".to_owned(), "Metric".to_owned()];
+    let mut data = vec![js_text(&item["timestamp"]), name.to_owned()];
+    for label in metric["labelNames"].as_array().into_iter().flatten() {
+        headers.push(format!("Label {}", js_text(label)));
+        data.push(js_text(&item["labels"][js_text(label)]));
+    }
+    if metric["type"] != "histogram" {
+        if item["value"].is_null() {
+            return None;
+        }
+        headers.push("Value".into());
+        data.push(js_text(&item["value"]));
+        return Some((headers, data));
+    }
+    let mut add = |h: String, v: &Value| {
+        headers.push(h);
+        data.push(js_text(v));
+    };
+    add("Count".into(), &item["count"]);
+    add("Sum".into(), &item["sum"]);
+    for (b, v) in item["buckets"].as_object().into_iter().flatten() {
+        add(format!("Bucket_{b}"), v);
+    }
+    if item.get("min").is_some() {
+        for (h, k) in [
+            ("Min", "min"),
+            ("Mean", "mean"),
+            ("Var", "variance"),
+            ("StdDev", "stdDev"),
+            ("Max", "max"),
+        ] {
+            add(h.into(), &item[k]);
+        }
+        let mut qs: Vec<(f64, &str, &Value)> = quantile_entries(item.as_object());
+        qs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, k, v) in qs {
+            add(format!("Quantile_{k}"), v);
+        }
+    }
+    Some((headers, data))
+}
+
+/// `k=v--k=v` with spaces as `_` and the characters `|&:;$%@"<>()+,/?` removed.
+pub(crate) fn labels_text(labels: &Value) -> String {
+    let Some(map) = labels.as_object() else {
+        return String::new();
+    };
+    let text = map
+        .iter()
+        .map(|(k, v)| format!("{k}={}", js_text(v)))
+        .collect::<Vec<_>>()
+        .join("--");
+    text.chars()
+        .filter_map(|c| match c {
+            c if c.is_whitespace() => Some('_'),
+            '|' | '&' | ':' | ';' | '$' | '%' | '@' | '"' | '<' | '>' | '(' | ')' | '+' | ','
+            | '/' | '?' => None,
+            c => Some(c),
+        })
+        .collect()
+}
+
+/// The entries of a histogram item named by a number: the quantiles.
+fn quantile_entries(item: Option<&Map<String, Value>>) -> Vec<(f64, &str, &Value)> {
+    item.into_iter()
+        .flatten()
+        .filter_map(|(k, v)| k.parse::<f64>().ok().map(|q| (q, k.as_str(), v)))
+        .collect()
+}

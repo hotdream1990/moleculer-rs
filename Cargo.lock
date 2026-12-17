@@ -1525,6 +1525,7 @@ dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-macros",
  "moleculer-rs-metrics-prometheus",
+ "moleculer-rs-metrics-reporters",
  "moleculer-rs-otel",
  "moleculer-rs-transmit",
  "moleculer-rs-transporter-amqp",
@@ -1593,6 +1594,16 @@ name = "moleculer-rs-metrics-prometheus"
 version = "0.1.0"
 dependencies = [
  "moleculer-rs-core",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "moleculer-rs-metrics-reporters"
+version = "0.1.0"
+dependencies = [
+ "moleculer-rs-core",
+ "serde_json",
  "tokio",
  "tracing",
 ]
