@@ -271,12 +271,14 @@ impl Service {
             }
         }
         self.actions.splice(0..0, inherited);
+        let mut inherited = Vec::new();
         for event in mixin.events {
             match self.events.iter_mut().find(|e| e.name == event.name) {
                 Some(own) => own.inherit(event),
-                None => self.events.push(event),
+                None => inherited.push(event),
             }
         }
+        self.events.splice(0..0, inherited);
         self.hooks.merge(mixin.hooks);
         self.started.splice(0..0, mixin.started);
         self.stopped.splice(0..0, mixin.stopped);

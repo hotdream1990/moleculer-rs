@@ -13,12 +13,23 @@ pub type AfterHook = Arc<dyn Fn(Context, Value) -> BoxFuture<Result<Value>> + Se
 /// Runs when the handler or a hook fails: return a response to recover, or an error.
 pub type ErrorHook = Arc<dyn Fn(Context, Error) -> BoxFuture<Result<Value>> + Send + Sync>;
 
-/// Action hooks, each with the action name pattern it applies to (`*`, `add`, `add|sub`).
+/// Hooks of one name pattern: the pattern, and its hooks in the order they run.
+type Group<T> = Vec<(String, Vec<T>)>;
+
+/// Action hooks grouped by the action name pattern they apply to (`*`, `add`, `add|sub`), in
+/// the order of the keys of Moleculer's `hooks` object.
 #[derive(Clone, Default)]
 pub(crate) struct Hooks {
-    pub before: Vec<(String, BeforeHook)>,
-    pub after: Vec<(String, AfterHook)>,
-    pub error: Vec<(String, ErrorHook)>,
+    before: Group<BeforeHook>,
+    after: Group<AfterHook>,
+    error: Group<ErrorHook>,
+}
+
+fn push<T>(group: &mut Group<T>, pattern: &str, hook: T) {
+    match group.iter_mut().find(|(p, _)| p == pattern) {
+        Some((_, hooks)) => hooks.push(hook),
+        None => group.push((pattern.into(), vec![hook])),
+    }
 }
 
 impl Hooks {
@@ -28,7 +39,7 @@ impl Hooks {
         Fut: Future<Output = Result<Context>> + Send + 'static,
     {
         let hook: BeforeHook = Arc::new(move |ctx| Box::pin(hook(ctx)));
-        self.before.push((pattern.into(), hook));
+        push(&mut self.before, pattern, hook);
     }
 
     pub fn add_after<F, Fut, R>(&mut self, pattern: &str, hook: F)
@@ -41,7 +52,7 @@ impl Hooks {
             let fut = hook(ctx, res);
             Box::pin(async move { fut.await.map(Into::into) })
         });
-        self.after.push((pattern.into(), hook));
+        push(&mut self.after, pattern, hook);
     }
 
     pub fn add_error<F, Fut, R>(&mut self, pattern: &str, hook: F)
@@ -54,15 +65,30 @@ impl Hooks {
             let fut = hook(ctx, err);
             Box::pin(async move { fut.await.map(Into::into) })
         });
-        self.error.push((pattern.into(), hook));
+        push(&mut self.error, pattern, hook);
     }
 
-    /// Mixin merge: `before` runs the mixin's first, `after` and `error` run them last.
+    /// Mixin merge as Moleculer's `mergeSchemaHooks`: the keys of the mixin come first, and in
+    /// a key the mixin's `before` hooks run first, its `after` and `error` hooks last.
     pub fn merge(&mut self, mixin: Hooks) {
-        let own_before = std::mem::replace(&mut self.before, mixin.before);
-        self.before.extend(own_before);
-        self.after.extend(mixin.after);
-        self.error.extend(mixin.error);
+        let own = std::mem::replace(self, mixin);
+        merge_group(&mut self.before, own.before, true);
+        merge_group(&mut self.after, own.after, false);
+        merge_group(&mut self.error, own.error, false);
+    }
+}
+
+/// Adds the keys of `own` to `base`; in a shared key `base` runs first if `base_first`.
+fn merge_group<T>(base: &mut Group<T>, own: Group<T>, base_first: bool) {
+    for (pattern, mut hooks) in own {
+        match base.iter_mut().find(|(p, _)| *p == pattern) {
+            Some((_, list)) if base_first => list.append(&mut hooks),
+            Some((_, list)) => {
+                hooks.append(list);
+                *list = hooks;
+            }
+            None => base.push((pattern, hooks)),
+        }
     }
 }
 
@@ -73,6 +99,12 @@ struct Chain {
     error: Vec<ErrorHook>,
 }
 
+/// The hooks of the keys that `hit`, in key order.
+fn picked<T: Clone>(group: &Group<T>, hit: impl Fn(&str) -> bool) -> Vec<T> {
+    let keys = group.iter().filter(|(pattern, _)| hit(pattern));
+    keys.flat_map(|(_, hooks)| hooks.iter().cloned()).collect()
+}
+
 /// Wraps a handler with the service hooks matching `raw_name` and the action's own hooks.
 pub(crate) fn wrap(
     handler: ActionHandler,
@@ -80,54 +112,35 @@ pub(crate) fn wrap(
     service: &Hooks,
     action: &Hooks,
 ) -> ActionHandler {
-    let pick = |patterns: Vec<&str>, all: bool| -> Vec<usize> {
-        let hit = |p: &str| match all {
-            true => p == "*",
-            false => p != "*" && p.split('|').any(|p| matches(raw_name, p)),
-        };
-        (0..patterns.len()).filter(|i| hit(patterns[*i])).collect()
+    let all = |p: &str| p == "*";
+    let named = |p: &str| p != "*" && p.split('|').any(|p| matches(raw_name, p));
+    // The hooks of an action have no pattern: all of them apply.
+    let own = |_: &str| true;
+    let chain = Chain {
+        before: [
+            picked(&service.before, all),
+            picked(&service.before, named),
+            picked(&action.before, own),
+        ]
+        .concat(),
+        after: [
+            picked(&action.after, own),
+            picked(&service.after, named),
+            picked(&service.after, all),
+        ]
+        .concat(),
+        error: [
+            picked(&action.error, own),
+            picked(&service.error, named),
+            picked(&service.error, all),
+        ]
+        .concat(),
     };
-    let mut chain = Chain {
-        before: Vec::new(),
-        after: Vec::new(),
-        error: Vec::new(),
-    };
-    for i in pick(names(&service.before), true)
-        .into_iter()
-        .chain(pick(names(&service.before), false))
-    {
-        chain.before.push(service.before[i].1.clone());
-    }
-    chain
-        .before
-        .extend(action.before.iter().map(|(_, h)| h.clone()));
-    chain
-        .after
-        .extend(action.after.iter().map(|(_, h)| h.clone()));
-    for i in pick(names(&service.after), false)
-        .into_iter()
-        .chain(pick(names(&service.after), true))
-    {
-        chain.after.push(service.after[i].1.clone());
-    }
-    chain
-        .error
-        .extend(action.error.iter().map(|(_, h)| h.clone()));
-    for i in pick(names(&service.error), false)
-        .into_iter()
-        .chain(pick(names(&service.error), true))
-    {
-        chain.error.push(service.error[i].1.clone());
-    }
     if chain.before.is_empty() && chain.after.is_empty() && chain.error.is_empty() {
         return handler;
     }
     let chain = Arc::new(chain);
     Arc::new(move |ctx| Box::pin(run(chain.clone(), handler.clone(), ctx)))
-}
-
-fn names<T>(list: &[(String, T)]) -> Vec<&str> {
-    list.iter().map(|(p, _)| p.as_str()).collect()
 }
 
 async fn run(chain: Arc<Chain>, handler: ActionHandler, ctx: Context) -> Result<Value> {
