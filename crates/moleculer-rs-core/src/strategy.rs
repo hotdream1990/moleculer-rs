@@ -161,9 +161,9 @@ impl Hint<'_> {
         }
     }
 
-    /// CPU usage or latency of a node.
-    fn load(&self, node_id: &str) -> Option<f64> {
-        self.broker?.node_load(node_id)
+    /// CPU usage, or the latency of the node's host when `latency`.
+    fn load(&self, node_id: &str, latency: bool) -> Option<f64> {
+        self.broker?.node_load(node_id, latency)
     }
 }
 
@@ -301,10 +301,10 @@ impl Strategy {
         match self {
             Self::RoundRobin => counter.fetch_add(1, Ordering::Relaxed) % len,
             Self::Random => fastrand::usize(..len),
-            Self::CpuUsage(o) => lowest(len, &node, o.sample_count, o.low_cpu_usage, hint),
+            Self::CpuUsage(o) => lowest(len, &node, o.sample_count, o.low_cpu_usage, hint, false),
             Self::Latency(o) => {
                 let low = o.low_latency.as_secs_f64() * 1000.0;
-                lowest(len, &node, o.sample_count, low, hint)
+                lowest(len, &node, o.sample_count, low, hint, true)
             }
             Self::Shard(o) => hint
                 .key
@@ -371,6 +371,7 @@ fn lowest<'a>(
     sample_count: usize,
     low: f64,
     hint: &Hint,
+    latency: bool,
 ) -> usize {
     let count = if sample_count == 0 || sample_count > len {
         len
@@ -384,7 +385,7 @@ fn lowest<'a>(
         } else {
             fastrand::usize(..len)
         };
-        let Some(value) = hint.load(node(i)) else {
+        let Some(value) = hint.load(node(i), latency) else {
             continue;
         };
         if value < low {
@@ -402,7 +403,7 @@ impl ShardOptions {
     fn pick<'a>(&self, len: usize, node: &impl Fn(usize) -> &'a str, key: &str) -> Option<usize> {
         let mut ids: Vec<&str> = (0..len).map(node).collect();
         ids.sort_unstable();
-        let total = ids.len() * self.vnodes.max(1);
+        let total = ids.len().saturating_mul(self.vnodes.max(1));
         let ring_size = self.ring_size.filter(|&size| size > 0);
         let digest = md5::compute(key);
         let hash = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);

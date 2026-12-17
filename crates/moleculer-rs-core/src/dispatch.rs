@@ -512,14 +512,15 @@ impl<F: Future + Unpin> Future for CatchPanic<F> {
     }
 }
 
-/// The error a panicking handler answers with.
+/// The error a panicking handler answers with: not retryable, like the plain error a Moleculer
+/// handler throws for a bug, so callers do not retry a failure that will come again.
 pub(crate) fn panicked(payload: Box<dyn Any + Send>) -> Error {
     let text = payload.downcast_ref::<String>().map(String::as_str);
     let reason = text
         .or_else(|| payload.downcast_ref::<&str>().copied())
         .unwrap_or("unknown reason");
     tracing::error!(reason, "handler panicked");
-    Error::server(format!("The handler panicked: {reason}"))
+    Error::new(format!("The handler panicked: {reason}"), 500, "")
 }
 
 /// Results of calls started as tasks, or the first error; the other tasks keep running.
@@ -528,7 +529,7 @@ pub(crate) async fn all_or_first_error(
 ) -> Result<Vec<Value>> {
     let joined = tasks.into_iter().map(|task| async move {
         task.await
-            .unwrap_or_else(|err| Err(Error::server(format!("call panicked: {err}"))))
+            .unwrap_or_else(|err| Err(Error::new(format!("call panicked: {err}"), 500, "")))
     });
     try_join_all(joined).await
 }

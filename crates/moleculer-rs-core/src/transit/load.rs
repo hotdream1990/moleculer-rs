@@ -27,20 +27,20 @@ pub(super) struct Load {
 }
 
 impl ServiceBroker {
-    /// CPU usage or latency of a node, for the balancing strategy.
-    pub(crate) fn node_load(&self, node_id: &str) -> Option<f64> {
+    /// CPU usage of a node, or the latency of its host, for a balancing strategy. A strategy of
+    /// one action or event asks too, so this does not depend on the broker's own strategy.
+    pub(crate) fn node_load(&self, node_id: &str, latency: bool) -> Option<f64> {
         let transit = self.transit()?;
-        match &self.options().strategy {
-            Strategy::CpuUsage(_) if node_id == self.node_id() => lock(&transit.load.cpu).0,
-            Strategy::CpuUsage(_) => lock(&transit.nodes).get(node_id)?.cpu,
-            Strategy::Latency(_) => {
-                let host = lock(&transit.nodes).get(node_id)?.hostname.clone();
-                let latency = lock(&transit.load.latency);
-                let samples = latency.get(&host).filter(|s| !s.is_empty())?;
-                Some(samples.iter().sum::<f64>() / samples.len() as f64)
-            }
-            _ => None,
+        if !latency {
+            return match node_id == self.node_id() {
+                true => lock(&transit.load.cpu).0,
+                false => lock(&transit.nodes).get(node_id)?.cpu,
+            };
         }
+        let host = lock(&transit.nodes).get(node_id)?.hostname.clone();
+        let latency = lock(&transit.load.latency);
+        let samples = latency.get(&host).filter(|s| !s.is_empty())?;
+        Some(samples.iter().sum::<f64>() / samples.len() as f64)
     }
 
     /// Measures the CPU usage; a new value bumps its sequence.
@@ -111,7 +111,7 @@ impl ServiceBroker {
         if samples.len() >= opts.collect_count.max(1) {
             samples.pop_front();
         }
-        samples.push_back((now_ms() - pong.time) as f64);
+        samples.push_back(now_ms().saturating_sub(pong.time) as f64);
     }
 }
 
