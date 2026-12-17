@@ -44,7 +44,12 @@ impl Pattern {
     pub(crate) fn matches(&self, url: &str) -> Option<Vec<(String, String)>> {
         self.0.iter().find_map(|atoms| {
             let mut found = Vec::new();
-            go(atoms, url.as_bytes(), 0, &mut found).then_some(found)
+            go(atoms, url, 0, &mut found).then(|| {
+                found
+                    .into_iter()
+                    .map(|(name, from, to)| (name.to_owned(), url[from..to].to_owned()))
+                    .collect()
+            })
         })
     }
 }
@@ -194,35 +199,39 @@ fn check_text(atoms: &[Atom]) -> Result<(), String> {
     Ok(())
 }
 
-fn go(atoms: &[Atom], s: &[u8], pos: usize, found: &mut Vec<(String, String)>) -> bool {
+/// Matches `atoms` from `pos`; `found` collects the byte range of each param.
+fn go<'a>(
+    atoms: &'a [Atom],
+    url: &str,
+    pos: usize,
+    found: &mut Vec<(&'a str, usize, usize)>,
+) -> bool {
+    let s = url.as_bytes();
     let Some((atom, rest)) = atoms.split_first() else {
         return s[pos..].is_empty() || &s[pos..] == b"/";
     };
     match atom {
         Atom::Lit(lit) => {
             let end = pos + lit.len();
-            s.get(pos..end).is_some_and(|t| t.eq_ignore_ascii_case(lit)) && go(rest, s, end, found)
+            s.get(pos..end).is_some_and(|t| t.eq_ignore_ascii_case(lit))
+                && go(rest, url, end, found)
         }
         Atom::Param(name) | Atom::Wild(name) => {
-            let wild = matches!(atom, Atom::Wild(_));
-            let limit = if wild {
-                s.len()
-            } else {
-                s[pos..]
+            let limit = match atom {
+                Atom::Wild(_) => s.len(),
+                _ => s[pos..]
                     .iter()
                     .position(|&c| c == b'/')
-                    .map_or(s.len(), |p| pos + p)
+                    .map_or(s.len(), |p| pos + p),
             };
+            // Only char boundaries give valid text; checking the boundary keeps this linear.
             (pos + 1..=limit)
                 .rev()
-                .filter(|&e| std::str::from_utf8(&s[pos..e]).is_ok())
+                .filter(|&e| url.is_char_boundary(e))
                 .any(|e| {
                     let mark = found.len();
-                    found.push((
-                        name.clone(),
-                        String::from_utf8_lossy(&s[pos..e]).into_owned(),
-                    ));
-                    go(rest, s, e, found) || {
+                    found.push((name, pos, e));
+                    go(rest, url, e, found) || {
                         found.truncate(mark);
                         false
                     }
