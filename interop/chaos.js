@@ -96,13 +96,13 @@ async function main() {
 		await until("nats-server", () => new Promise(ok => net.connect(port, "127.0.0.1").on("connect", function () { this.end(), ok(true); }).on("error", () => ok(false))), 5000);
 	};
 	const procs = {};
-	const launch = kind => {
-		const id = `${kind}-chaos`;
+	const spawnNode = (kind, id) => {
 		const env = { ...process.env, NODE_ID: id, HB_INTERVAL: String(hb.heartbeatInterval), HB_TIMEOUT: String(hb.heartbeatTimeout) };
 		const p = kind === "rs" ? spawn(rustBin, [url], { env, stdio: "inherit" }) : spawn(process.execPath, [__filename, "node", url], { env, stdio: "inherit" });
 		p.done = new Promise(r => p.on("exit", r));
-		return (procs[kind] = p);
+		return p;
 	};
+	const launch = kind => (procs[kind] = spawnNode(kind, `${kind}-chaos`));
 	const alive = kind => procs[kind] && procs[kind].exitCode === null && procs[kind].signalCode === null;
 	const end = async (kind, signal) => alive(kind) && (procs[kind].kill(signal), await procs[kind].done);
 
@@ -262,6 +262,19 @@ async function main() {
 			await sleep(1500);
 			const updates = (await events(seer, from)).filter(e => e === `$node.updated:${kind}-chaos:`).length;
 			check(`30 services added in a burst on ${kind} make few INFO packets (${updates})`, updates >= 1 && updates <= 5, updates);
+		}
+	});
+
+	// As in Moleculer, the newcomer does not hear of the clash (nobody answers a DISCOVER from its
+	// own ID); the node that was there first gets the newcomer's INFO and stops.
+	await step("duplicate nodeID", async () => {
+		for (const [kind, twinKind] of [["js", "rs"], ["rs", "js"]]) {
+			await ensure();
+			const twin = spawnNode(twinKind, `${kind}-chaos`);
+			const code = await Promise.race([procs[kind].done, sleep(10000).then(() => "alive")]);
+			check(`a ${twinKind} node started with the nodeID of the ${kind} node stops the ${kind} node`, code !== "alive" && code !== 0, code);
+			twin.kill("SIGKILL");
+			await twin.done;
 		}
 	});
 
