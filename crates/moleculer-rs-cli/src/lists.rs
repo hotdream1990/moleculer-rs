@@ -26,7 +26,7 @@ pub struct ListArgs {
     /// Print the raw JSON.
     #[arg(long, alias = "raw")]
     json: bool,
-    /// Write the raw JSON to a file [default: <list>.json].
+    /// Write the raw JSON to a file [default: LIST.json].
     #[arg(long, num_args = 0..=1)]
     save: Option<Option<String>>,
 }

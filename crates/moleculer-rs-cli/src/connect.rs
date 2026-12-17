@@ -53,7 +53,7 @@ pub struct ConnectOpts {
         default_value = "json"
     )]
     pub serializer: SerializerName,
-    /// Node ID of the CLI node [default: cli-<hostname>-<pid>].
+    /// Node ID of the CLI node [default: cli-HOSTNAME-PID].
     #[arg(long, global = true, env = "NODEID")]
     pub node_id: Option<String>,
     /// Milliseconds to discover the cluster before running.
