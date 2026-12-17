@@ -59,7 +59,10 @@ pub enum Kind {
         cache: Option<CacheSpec>,
         params: Option<LitStr>,
         visibility: Option<syn::Ident>,
-        /// Builder calls for `retry_policy`, `bulkhead`, `circuit_breaker` and `tracing`.
+        /// `before`, `after` and `error` hooks of the action: which one, and the method.
+        hooks: Vec<(syn::Ident, LitStr)>,
+        /// Builder calls for `retry_policy`, `bulkhead`, `circuit_breaker`, `strategy` and
+        /// `tracing`.
         options: Vec<Tokens>,
     },
     Event {
@@ -67,7 +70,7 @@ pub enum Kind {
         group: Option<LitStr>,
         debounce: Option<LitInt>,
         throttle: Option<LitInt>,
-        /// Builder calls for `params`, `bulkhead` and `tracing`.
+        /// Builder calls for `params`, `bulkhead`, `strategy` and `tracing`.
         options: Vec<Tokens>,
     },
     /// `#[before("pattern")]`, `#[after(..)]` or `#[error(..)]`.
@@ -107,6 +110,7 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
     }
     let (mut name, mut timeout, mut fallback, mut cache) = (None, None, None, None);
     let (mut params, mut visibility, mut options) = (None, None, Vec::new());
+    let mut hooks = Vec::new();
     if !matches!(attr.meta, syn::Meta::Path(_)) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("name") {
@@ -119,6 +123,9 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
                 cache = cache_spec(&meta)?;
             } else if meta.path.is_ident("params") {
                 params = Some(meta.value()?.parse()?);
+            } else if let Some(which) = HOOKS.iter().find(|h| meta.path.is_ident(h)) {
+                let method: LitStr = meta.value()?.parse()?;
+                hooks.push((syn::Ident::new(which, method.span()), method));
             } else if is_option(&meta.path, ACTION_OPTIONS) {
                 options.extend(option_call(&meta.path, meta.value()?)?);
             } else if meta.path.is_ident("visibility") {
@@ -133,8 +140,9 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
                 visibility = Some(syn::Ident::new(variant, value.span()));
             } else {
                 return Err(meta.error(
-                    "expected `name`, `timeout` (ms), `fallback`, `cache`, `params` (JSON), `visibility`, \
-                     `retry_policy`, `bulkhead`, `circuit_breaker`, `tracing` or `rest`",
+                    "expected `name`, `timeout` (ms), `fallback`, `before`, `after`, `error`, `cache`, \
+                     `params` (JSON), `visibility`, `retry_policy`, `bulkhead`, `circuit_breaker`, \
+                     `strategy`, `tracing` or `rest`",
                 ));
             }
             Ok(())
@@ -147,18 +155,21 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
         cache,
         params,
         visibility,
+        hooks,
         options,
     }))
 }
 
+const HOOKS: &[&str] = &["before", "after", "error"];
 const ACTION_OPTIONS: &[&str] = &[
     "retry_policy",
     "bulkhead",
     "circuit_breaker",
+    "strategy",
     "tracing",
     "rest",
 ];
-const EVENT_OPTIONS: &[&str] = &["bulkhead", "tracing"];
+const EVENT_OPTIONS: &[&str] = &["bulkhead", "strategy", "tracing"];
 
 fn is_option(path: &syn::Path, allowed: &[&str]) -> bool {
     path.get_ident()
@@ -230,7 +241,7 @@ fn event_args(input: ParseStream) -> syn::Result<Kind> {
             throttle = Some(input.parse()?);
         } else {
             let message = "expected `group`, `debounce` (ms), `throttle` (ms), `params` (JSON), \
-                           `bulkhead` or `tracing`";
+                           `bulkhead`, `strategy` or `tracing`";
             return Err(syn::Error::new(key.span(), message));
         }
     }

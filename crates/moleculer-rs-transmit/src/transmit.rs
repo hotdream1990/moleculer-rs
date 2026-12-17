@@ -21,7 +21,9 @@ pub struct Transmit<T, C> {
 }
 
 impl<T, C> Transmit<T, C> {
-    pub(crate) fn wrap(inner: T, codec: C) -> Self {
+    /// Wraps a transporter so that every packet goes through `codec`, e.g. a [`Codec`] of
+    /// your own.
+    pub fn wrap(inner: T, codec: C) -> Self {
         Self {
             inner,
             codec: Arc::new(codec),

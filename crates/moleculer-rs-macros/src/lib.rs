@@ -17,13 +17,17 @@ use parse::{CacheSpec, Kind, handler_shape, service_args, take_kind};
 /// `#[before("*")]`, `#[after("add|sub")]` and `#[error("*")]` become
 /// handlers. Handlers take `&self`, a `Context` and optionally typed params.
 /// `#[action(fallback = "method")]` answers with `async fn method(&self, ctx, err)` when a call fails.
+/// `#[action(before = "m", after = "m", error = "m")]` are the hooks of that action, as the
+/// `hooks` of an action schema in Moleculer: `async fn before(&self, ctx) -> Result<Context>`,
+/// `async fn after(&self, ctx, res: Value) -> Result<Value>` and
+/// `async fn error(&self, ctx, err: Error) -> Result<Value>`.
 /// `#[action(cache = true)]` caches results by all params, `#[action(cache(keys = ["id", "#user"], ttl = 30))]`
 /// by those params (and `#meta` paths) with a TTL in seconds. Both need a broker cacher.
 /// `#[action(visibility = "protected")]` sets who may call it: `published` (default), `public`,
 /// `protected` (this node only) or `private` (not registered).
-/// `retry_policy`, `bulkhead`, `circuit_breaker` and `tracing` take an expression, as the
-/// `Action` methods of the same names; `tracing = false` records no span. `#[event]` takes
-/// `params` (JSON), `bulkhead` and `tracing` the same way.
+/// `retry_policy`, `bulkhead`, `circuit_breaker`, `strategy` and `tracing` take an expression, as
+/// the `Action` methods of the same names; `tracing = false` records no span. `#[event]` takes
+/// `params` (JSON), `bulkhead`, `strategy` and `tracing` the same way.
 ///
 /// ```ignore
 /// #[service(name = "math", version = 1)]
@@ -80,7 +84,7 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
         parts.push(match kind {
             Kind::Started => hook(quote!(on_started), ident),
             Kind::Stopped => hook(quote!(on_stopped), ident),
-            Kind::Hook { which, pattern } => action_hook(&which, &pattern, ident),
+            Kind::Hook { which, pattern } => action_hook(&which, Some(&pattern), ident),
             Kind::Action {
                 name,
                 timeout,
@@ -88,6 +92,7 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                 cache,
                 params,
                 visibility,
+                hooks,
                 options,
             } => {
                 let call = invoke(ident, handler_shape(method)?);
@@ -103,6 +108,13 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                     .transpose()?;
                 let visibility =
                     visibility.map(|v| quote!(.visibility(::moleculer_rs::Visibility::#v)));
+                let hooks = hooks
+                    .iter()
+                    .map(|(which, method)| {
+                        let method: syn::Ident = method.parse()?;
+                        Ok(action_hook(which, None, &method))
+                    })
+                    .collect::<syn::Result<Vec<_>>>()?;
                 quote!(.action(::moleculer_rs::Action::new(#name, {
                     let this = this.clone();
                     move |ctx: ::moleculer_rs::Context| {
@@ -112,7 +124,7 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                             ::moleculer_rs::serde_json::to_value(res).map_err(::moleculer_rs::Error::from)
                         }
                     }
-                }) #timeout #fallback #cache #params #visibility #(#options)*))
+                }) #timeout #fallback #(#hooks)* #cache #params #visibility #(#options)*))
             }
             Kind::Event {
                 name,
@@ -163,8 +175,10 @@ fn hook(method: Tokens, ident: &syn::Ident) -> Tokens {
     }))
 }
 
-/// `.before(pattern, ..)`, `.after(..)` or `.error(..)` calling the method.
-fn action_hook(which: &syn::Ident, pattern: &syn::LitStr, ident: &syn::Ident) -> Tokens {
+/// `.before(pattern, ..)`, `.after(..)` or `.error(..)` calling the method; without a pattern
+/// it is the hook of one action.
+fn action_hook(which: &syn::Ident, pattern: Option<&syn::LitStr>, ident: &syn::Ident) -> Tokens {
+    let pattern = pattern.map(|p| quote!(#p,));
     let args = match which.to_string().as_str() {
         "before" => quote!(ctx: ::moleculer_rs::Context),
         "after" => quote!(ctx: ::moleculer_rs::Context, res: ::moleculer_rs::Value),
@@ -175,7 +189,7 @@ fn action_hook(which: &syn::Ident, pattern: &syn::LitStr, ident: &syn::Ident) ->
         "after" => quote!(this.#ident(ctx, res).await),
         _ => quote!(this.#ident(ctx, err).await),
     };
-    quote!(.#which(#pattern, {
+    quote!(.#which(#pattern {
         let this = this.clone();
         move |#args| {
             let this = this.clone();
