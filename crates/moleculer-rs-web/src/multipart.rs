@@ -1,6 +1,8 @@
 // Ported from moleculer-web src/alias.js `multipartHandler`, with @fastify/busboy's rules for
 // parts and limits. Each file goes to the action as a stream while it is read.
 
+use std::time::Instant;
+
 use bytes::Bytes;
 use http_body_util::{BodyDataStream, BodyExt, Limited};
 use hyper::{HeaderMap, body::Incoming, header::CONTENT_TYPE};
@@ -12,7 +14,8 @@ use percent_encoding::percent_decode_str;
 use tokio::task::{JoinError, JoinSet};
 
 use crate::{
-    errors::{call_error, client_error, payload_too_large, plain_error, type_error},
+    callback::Callback,
+    errors::{body_error, call_error, client_error, payload_too_large, plain_error, type_error},
     upload::STREAM_CAPACITY,
 };
 
@@ -42,9 +45,25 @@ pub struct BusboyLimits {
     pub header_pairs: Option<usize>,
 }
 
+/// `onPartsLimit`, `onFilesLimit`, `onFieldsLimit`: called once, when the limit is first
+/// exceeded. Returning an error fails the request with it, as `busboy.emit("error", err)` does.
+pub type LimitHook = Callback<dyn Fn() -> Option<Error> + Send + Sync>;
+
+/// `onFileSizeLimit`: called with `fieldname`, `filename`, `encoding` and `mimetype` of the file
+/// that went over `fileSize`. Returning an error fails the request with it instead of the 413.
+pub type FileSizeHook = Callback<dyn Fn(&Map<String, Value>) -> Option<Error> + Send + Sync>;
+
 /// moleculer-web's `busboyConfig`.
 #[derive(Debug, Clone, Default)]
 pub struct BusboyConfig {
+    /// `onPartsLimit`.
+    pub on_parts_limit: Option<LimitHook>,
+    /// `onFilesLimit`.
+    pub on_files_limit: Option<LimitHook>,
+    /// `onFieldsLimit`.
+    pub on_fields_limit: Option<LimitHook>,
+    /// `onFileSizeLimit`.
+    pub on_file_size_limit: Option<FileSizeHook>,
     /// Limits.
     pub limits: BusboyLimits,
     /// Accept a request without files.
@@ -67,23 +86,57 @@ type Done = Result<(usize, Result<Value, Error>), JoinError>;
 /// instead, so this only bounds memory.
 const FORM_LIMIT: usize = 16 * 1024 * 1024;
 
-/// Reads the form, calls the action for each file; the data to answer with.
+/// The error of a body that is not fully received by `requestTimeout`.
+#[derive(Debug)]
+struct TimedOut;
+
+impl std::fmt::Display for TimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Request Timeout")
+    }
+}
+
+impl std::error::Error for TimedOut {}
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// The body's data, failing with `TimedOut` once `deadline` passes.
+fn data_stream(
+    body: Incoming,
+    deadline: Option<Instant>,
+) -> impl futures_util::Stream<Item = Result<Bytes, BoxError>> {
+    use futures_util::StreamExt;
+    futures_util::stream::unfold(BodyDataStream::new(body), move |mut data| async move {
+        let next = match deadline {
+            Some(at) => match tokio::time::timeout_at(at.into(), data.next()).await {
+                Ok(next) => next,
+                Err(_) => return Some((Err(Box::new(TimedOut) as BoxError), data)),
+            },
+            None => data.next().await,
+        };
+        next.map(|item| (item.map_err(|e| Box::new(e) as BoxError), data))
+    })
+}
+
+/// Reads the form, calls the action for each file; the data to answer with. The whole request
+/// must be received by `deadline` (`requestTimeout`).
 pub(crate) async fn handle(
     up: Upload<'_>,
     headers: &HeaderMap,
     body: Option<Incoming>,
+    deadline: Option<Instant>,
 ) -> Result<Value, Error> {
     let mut run = Run::default();
     if is_urlencoded(headers) {
         // busboy reads urlencoded forms too; a route body parser may have read the body first.
         if let Some(body) = body {
-            run.fields = url_fields(body, &up.config.limits).await?;
+            run.fields = url_fields(body, up.config, deadline).await?;
             run.has_field = !run.fields.is_empty();
         }
     } else {
         let boundary = boundary(headers)?;
         let body = body.ok_or_else(|| plain_error("Unexpected end of multipart data"))?;
-        let mut form = Multipart::new(BodyDataStream::new(body), boundary);
+        let mut form = Multipart::new(data_stream(body, deadline), boundary);
         while let Some(field) = form.next_field().await.map_err(parse_error)? {
             run.part(field, &up).await?;
         }
@@ -115,6 +168,9 @@ struct Run {
     files: usize,
     field_count: usize,
     has_field: bool,
+    hit_parts: bool,
+    hit_files: bool,
+    hit_fields: bool,
 }
 
 /// What busboy reads from the headers of a part.
@@ -131,7 +187,7 @@ impl Run {
         let limits = &up.config.limits;
         self.parts += 1;
         if limits.parts.is_some_and(|n| self.parts > n) {
-            return Ok(());
+            return notify(&mut self.hit_parts, &up.config.on_parts_limit);
         }
         let pairs = limits.header_pairs.unwrap_or(HEADER_PAIRS);
         let Some(part) = Part::of(&field, pairs) else {
@@ -139,13 +195,13 @@ impl Run {
         };
         if part.mime == "application/octet-stream" || part.filename.is_some() {
             if limits.files == Some(self.files) {
-                return Ok(());
+                return notify(&mut self.hit_files, &up.config.on_files_limit);
             }
             self.files += 1;
             return self.file(&mut field, part, up).await;
         }
         if limits.fields == Some(self.field_count) {
-            return Ok(());
+            return notify(&mut self.hit_fields, &up.config.on_fields_limit);
         }
         self.field_count += 1;
         let max = limits.field_size.unwrap_or(FIELD_SIZE);
@@ -214,7 +270,12 @@ impl Run {
                 data.insert("encoding".into(), json!(part.encoding));
                 data.insert("mimetype".into(), json!(part.mime));
                 data.retain(|_, v| !v.is_null());
-                let err = payload_too_large(Value::Object(data));
+                let hooked = up
+                    .config
+                    .on_file_size_limit
+                    .as_ref()
+                    .and_then(|h| (h.0)(&data));
+                let err = hooked.unwrap_or_else(|| payload_too_large(Value::Object(data)));
                 tx.fail(err.clone()).await;
                 return Err(err);
             }
@@ -332,12 +393,20 @@ fn is_urlencoded(headers: &HeaderMap) -> bool {
 /// The fields of an urlencoded body as busboy reads them: names and values cut at
 /// `fieldNameSize` and `fieldSize` before decoding, `+` and `%XX` decoded, the last value of
 /// a repeated name kept, at most `fields` fields.
-async fn url_fields(body: Incoming, limits: &BusboyLimits) -> Result<Map<String, Value>, Error> {
-    let bytes = Limited::new(body, FORM_LIMIT)
-        .collect()
-        .await
-        .map_err(|e| plain_error(&e.to_string()))?
-        .to_bytes();
+async fn url_fields(
+    body: Incoming,
+    config: &BusboyConfig,
+    deadline: Option<Instant>,
+) -> Result<Map<String, Value>, Error> {
+    let limits = &config.limits;
+    let read = Limited::new(body, FORM_LIMIT).collect();
+    let read = match deadline {
+        Some(at) => tokio::time::timeout_at(at.into(), read)
+            .await
+            .map_err(|_| body_error("Request Timeout", 408, "request.timeout"))?,
+        None => read.await,
+    };
+    let bytes = read.map_err(|e| plain_error(&e.to_string()))?.to_bytes();
     let decode = |s: &str| {
         let s = s.replace('+', " ");
         percent_decode_str(&s).decode_utf8_lossy().into_owned()
@@ -349,8 +418,12 @@ async fn url_fields(body: Incoming, limits: &BusboyLimits) -> Result<Map<String,
     let cut =
         |raw: &[u8], max: usize| String::from_utf8_lossy(&raw[..raw.len().min(max)]).into_owned();
     let pairs = bytes.split(|&b| b == b'&').filter(|p| !p.is_empty());
+    let max_fields = limits.fields.unwrap_or(usize::MAX);
+    if pairs.clone().nth(max_fields).is_some() {
+        notify(&mut false, &config.on_fields_limit)?;
+    }
     let mut fields = Map::new();
-    for pair in pairs.take(limits.fields.unwrap_or(usize::MAX)) {
+    for pair in pairs.take(max_fields) {
         let eq = pair.iter().position(|&b| b == b'=');
         let (key, value) = eq.map_or((pair, &[][..]), |i| (&pair[..i], &pair[i + 1..]));
         let value = Value::String(decode(&cut(value, value_max)));
@@ -375,7 +448,23 @@ fn boundary(headers: &HeaderMap) -> Result<String, Error> {
     multer::parse_boundary(ctype).map_err(|_| plain_error("Multipart: Boundary not found"))
 }
 
+/// Calls a limit hook the first time a limit is hit; its error fails the request.
+fn notify(hit: &mut bool, hook: &Option<LimitHook>) -> Result<(), Error> {
+    if std::mem::replace(hit, true) {
+        return Ok(());
+    }
+    match hook.as_ref().and_then(|h| (h.0)()) {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
 fn parse_error(err: multer::Error) -> Error {
+    if let multer::Error::StreamReadFailed(source) = &err
+        && source.is::<TimedOut>()
+    {
+        return body_error("Request Timeout", 408, "request.timeout");
+    }
     plain_error(&match err {
         multer::Error::IncompleteStream
         | multer::Error::IncompleteHeaders

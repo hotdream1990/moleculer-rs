@@ -9,6 +9,7 @@ mod alias;
 mod assets;
 mod auto_aliases;
 mod body;
+mod callback;
 mod camel;
 mod cors;
 pub mod errors;
@@ -38,14 +39,16 @@ use moleculer_rs_core::Service;
 
 pub use settings::{
     AfterCall, AliasFn, Authenticate, Authorize, BeforeCall, BodyParsers, Cors, JsonOptions,
-    MappingPolicy, Origin, RateLimit, RateLimitKey, Request, RouteConfig, Settings,
-    UrlencodedOptions,
+    MappingPolicy, Origin, RateLimit, RateLimitKey, RawOptions, Request, RouteConfig, Settings,
+    TextOptions, UrlencodedOptions,
 };
 
-pub use assets::{Assets, AssetsOptions};
+pub use assets::{Assets, AssetsOptions, Dotfiles, SetHeaders};
+pub use callback::Callback;
 pub use etag::{Etag, EtagFn};
-pub use multipart::{BusboyConfig, BusboyLimits};
+pub use multipart::{BusboyConfig, BusboyLimits, FileSizeHook, LimitHook};
 pub use on_error::{ErrorReply, OnError};
+pub use pattern::Mask;
 use server::Server;
 pub use tls::Https;
 

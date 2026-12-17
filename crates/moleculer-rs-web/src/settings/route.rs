@@ -21,9 +21,9 @@ pub struct RouteConfig {
     /// `("GET users/:id", "users.get")`, `("users", "users.list")` or `("REST users", "users")`.
     pub aliases: Vec<(String, String)>,
     /// Allowed action names, with `*` and `**` wildcards.
-    pub whitelist: Option<Vec<String>>,
+    pub whitelist: Option<Vec<Mask>>,
     /// Blocked action names, with `*` and `**` wildcards.
-    pub blacklist: Option<Vec<String>>,
+    pub blacklist: Option<Vec<Mask>>,
     /// Defaults to `Restrict` when the route has aliases, else `All`.
     pub mapping_policy: Option<MappingPolicy>,
     /// Merge body, query and path params into one object. Default: true.

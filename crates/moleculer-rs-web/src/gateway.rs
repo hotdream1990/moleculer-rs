@@ -13,11 +13,11 @@ use moleculer_rs_core::{CallOptions, Context, Error, Map, Stream, Value, Visibil
 
 use crate::{
     alias::AliasKind,
-    assets::{self, Assets},
+    assets::{self, Assets, Served},
     body, camel, cors,
     errors::{call_error, not_found, plain_error},
     multipart::{self, Upload},
-    pattern::any_match,
+    pattern::{Mask, any_match},
     query::parse_query,
     request::{State, log_at, log_opt, request_of, split_url},
     response::{Reply, Resp, Schema, error_response, response, set_header},
@@ -47,6 +47,8 @@ struct Target<'a> {
     /// The matched alias as moleculer-web prints it.
     alias: Option<String>,
     body: Option<Incoming>,
+    /// When the body must be fully received (`requestTimeout`).
+    deadline: Option<Instant>,
 }
 
 impl Gateway {
@@ -173,11 +175,12 @@ impl Gateway {
                 Ok(None) => {
                     let served = match &self.assets {
                         Some(a) => assets::serve(a, &parts, st.out.clone()).await,
-                        None => None,
+                        None => Served::Miss(st.out.clone()),
                     };
                     match served {
-                        Some(resp) => resp,
-                        None => {
+                        Served::Hit(resp) => resp,
+                        Served::Miss(out) => {
+                            st.out = out;
                             self.fail(&router, ctx, (&parts, remote), st, not_found(None, None))
                         }
                     }
@@ -281,7 +284,7 @@ impl Gateway {
             );
         }
         let mut body = Some(body);
-        let parsed = if route.parsers.json.is_some() || route.parsers.urlencoded.is_some() {
+        let parsed = if route.parsers.any() {
             body::parse(
                 &route.parsers,
                 &parts.headers,
@@ -358,6 +361,7 @@ impl Gateway {
             head,
             alias: label,
             body,
+            deadline: body::deadline(parts),
         };
         self.call(ctx, route, req, params, target, &mut st.out)
             .await
@@ -403,9 +407,10 @@ impl Gateway {
             head,
             alias,
             body,
+            deadline,
         } = target;
         // Function aliases have no action to check.
-        let blocked = |masks: &Option<Vec<String>>, want: bool| {
+        let blocked = |masks: &Option<Vec<Mask>>, want: bool| {
             !action.is_empty() && masks.as_ref().is_some_and(|m| any_match(m, action) == want)
         };
         if blocked(&route.whitelist, false) || blocked(&route.blacklist, true) {
@@ -470,7 +475,7 @@ impl Gateway {
                     opts: &opts,
                     config: &route.busboy,
                 };
-                multipart::handle(up, &req.headers, body)
+                multipart::handle(up, &req.headers, body, deadline)
                     .await
                     .map(|v| (v, None))
             }
@@ -478,9 +483,7 @@ impl Gateway {
                 Err(plain_error("Multipart params must be an object"))
             }
             (None, AliasKind::Stream, params) => {
-                upload::call_stream(ctx, action, params, opts, body)
-                    .await
-                    .map(|v| (v, None))
+                upload::call_stream(ctx, action, params, opts, body, deadline).await
             }
             (None, AliasKind::Call, params) => ctx.call_with_stream(action, params, opts).await,
         };

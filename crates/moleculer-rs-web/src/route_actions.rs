@@ -6,6 +6,7 @@ use moleculer_rs_core::{Action, Context, Error, Map, Value, Visibility, json};
 
 use crate::{
     auto_aliases,
+    pattern::Mask,
     server::Server,
     settings::{MappingPolicy, RouteConfig},
 };
@@ -73,7 +74,7 @@ fn route_config(opts: &Map<String, Value>) -> RouteConfig {
         opts.get(key).and_then(Value::as_array).map(|items| {
             items
                 .iter()
-                .filter_map(|i| i.as_str().map(str::to_owned))
+                .filter_map(|i| i.as_str().map(Mask::from))
                 .collect()
         })
     };

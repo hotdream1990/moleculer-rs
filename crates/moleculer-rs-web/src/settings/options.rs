@@ -156,6 +156,8 @@ pub struct JsonOptions {
     pub strict: bool,
     /// Decompress `gzip` and `deflate` bodies. Default: true.
     pub inflate: bool,
+    /// Content types to parse, as body-parser's `type` (`type-is` syntax). Default: `application/json`.
+    pub types: Option<Vec<String>>,
 }
 
 impl Default for JsonOptions {
@@ -164,6 +166,7 @@ impl Default for JsonOptions {
             limit: 100 * 1024,
             strict: true,
             inflate: true,
+            types: None,
         }
     }
 }
@@ -177,6 +180,8 @@ pub struct UrlencodedOptions {
     pub extended: bool,
     /// Decompress `gzip` and `deflate` bodies. Default: true.
     pub inflate: bool,
+    /// Content types to parse. Default: `application/x-www-form-urlencoded`.
+    pub types: Option<Vec<String>>,
 }
 
 impl Default for UrlencodedOptions {
@@ -185,6 +190,52 @@ impl Default for UrlencodedOptions {
             limit: 100 * 1024,
             extended: false,
             inflate: true,
+            types: None,
+        }
+    }
+}
+
+/// Options of the raw body parser: the body as bytes, an array of numbers in the params.
+#[derive(Debug, Clone)]
+pub struct RawOptions {
+    /// Largest body in bytes.
+    pub limit: usize,
+    /// Decompress `gzip`, `deflate`, `br` and `zstd` bodies. Default: true.
+    pub inflate: bool,
+    /// Content types to parse. Default: `application/octet-stream`.
+    pub types: Option<Vec<String>>,
+}
+
+impl Default for RawOptions {
+    fn default() -> Self {
+        Self {
+            limit: 100 * 1024,
+            inflate: true,
+            types: None,
+        }
+    }
+}
+
+/// Options of the text body parser: the body as a string.
+#[derive(Debug, Clone)]
+pub struct TextOptions {
+    /// Largest body in bytes.
+    pub limit: usize,
+    /// Decompress `gzip`, `deflate`, `br` and `zstd` bodies. Default: true.
+    pub inflate: bool,
+    /// Content types to parse. Default: `text/plain`.
+    pub types: Option<Vec<String>>,
+    /// Charset when the request names none. Default: `utf-8`.
+    pub default_charset: String,
+}
+
+impl Default for TextOptions {
+    fn default() -> Self {
+        Self {
+            limit: 100 * 1024,
+            inflate: true,
+            types: None,
+            default_charset: "utf-8".into(),
         }
     }
 }
@@ -196,13 +247,17 @@ pub struct BodyParsers {
     pub json: Option<JsonOptions>,
     /// `application/x-www-form-urlencoded`.
     pub urlencoded: Option<UrlencodedOptions>,
+    /// `application/octet-stream`.
+    pub raw: Option<RawOptions>,
+    /// `text/plain`.
+    pub text: Option<TextOptions>,
 }
 
 impl Default for BodyParsers {
     fn default() -> Self {
         Self {
             json: Some(JsonOptions::default()),
-            urlencoded: None,
+            ..Self::none()
         }
     }
 }
@@ -213,6 +268,16 @@ impl BodyParsers {
         Self {
             json: None,
             urlencoded: None,
+            raw: None,
+            text: None,
         }
+    }
+
+    /// Whether any parser is on.
+    pub(crate) fn any(&self) -> bool {
+        self.json.is_some()
+            || self.urlencoded.is_some()
+            || self.raw.is_some()
+            || self.text.is_some()
     }
 }

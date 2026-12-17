@@ -2,9 +2,10 @@
 // Any failure is a miss, so the request goes on to the 404 answer like serve-static's `next`.
 
 use std::{
+    fs::Metadata,
     io::SeekFrom,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, UNIX_EPOCH},
 };
 
 use bytes::Bytes;
@@ -21,6 +22,23 @@ use crate::{
     },
 };
 
+use crate::callback::Callback;
+
+/// serve-static's `setHeaders(res, path, stat)`: sets headers before the defaults are added.
+pub type SetHeaders = Callback<dyn Fn(&mut HeaderMap, &Path, &Metadata) + Send + Sync>;
+
+/// What send does with a file or folder that starts with a dot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Dotfiles {
+    /// Serve it.
+    Allow,
+    /// Answer 403, which moleculer-web turns into its 404.
+    Deny,
+    /// Pretend it does not exist. Default.
+    #[default]
+    Ignore,
+}
+
 const MAX_AGE_LIMIT: Duration = Duration::from_secs(60 * 60 * 24 * 365);
 
 /// Options of serve-static and send.
@@ -32,8 +50,8 @@ pub struct AssetsOptions {
     pub index: Vec<String>,
     /// Extensions to try when the file is not found.
     pub extensions: Vec<String>,
-    /// Serve files and folders that start with a dot. Default: false.
-    pub dotfiles: bool,
+    /// Files and folders that start with a dot. Default: `Ignore`.
+    pub dotfiles: Dotfiles,
     /// Send `ETag`. Default: true.
     pub etag: bool,
     /// Send `Last-Modified`. Default: true.
@@ -46,6 +64,11 @@ pub struct AssetsOptions {
     pub accept_ranges: bool,
     /// Redirect a folder to its slash form. Default: true.
     pub redirect: bool,
+    /// On a miss, go on to the 404 answer (default). When false, a method other than GET and
+    /// HEAD gets a 405.
+    pub fallthrough: bool,
+    /// Called for each file before the default headers are added.
+    pub set_headers: Option<SetHeaders>,
 }
 
 impl Default for AssetsOptions {
@@ -54,13 +77,15 @@ impl Default for AssetsOptions {
             max_age: Duration::ZERO,
             index: vec!["index.html".into()],
             extensions: Vec::new(),
-            dotfiles: false,
+            dotfiles: Dotfiles::Ignore,
             etag: true,
             last_modified: true,
             cache_control: true,
             immutable: false,
             accept_ranges: true,
             redirect: true,
+            fallthrough: true,
+            set_headers: None,
         }
     }
 }
@@ -86,15 +111,51 @@ impl Assets {
 
 struct Found {
     path: PathBuf,
-    len: u64,
-    modified: SystemTime,
+    meta: Metadata,
 }
 
-/// Serves the request from the folder; `None` when there is no such file.
-pub(crate) async fn serve(assets: &Assets, parts: &Parts, headers: HeaderMap) -> Option<Resp> {
+/// The result of looking a request up in the folder.
+pub(crate) enum Served {
+    /// The answer.
+    Hit(Resp),
+    /// No answer; the headers to keep on the 404, as send had already set them.
+    Miss(HeaderMap),
+}
+
+/// Serves the request from the folder. A miss gives back the headers: moleculer-web sends its
+/// 404 with the headers send had set (`Accept-Ranges`, `ETag`, ... and `Content-Range` of a 416).
+pub(crate) async fn serve(assets: &Assets, parts: &Parts, headers: HeaderMap) -> Served {
+    let opts = &assets.options;
     if parts.method != Method::GET && parts.method != Method::HEAD {
-        return None;
+        if opts.fallthrough {
+            return Served::Miss(headers);
+        }
+        let mut out = headers;
+        put(&mut out, "Allow", "GET, HEAD");
+        out.insert("content-length", HeaderValue::from(0));
+        return Served::Hit(resp(405, out, Bytes::new()));
     }
+    let slash = parts.uri.path().ends_with('/');
+    match locate(assets, parts).await {
+        Some(Located::File(found)) => match send(opts, parts, headers, found).await {
+            Ok(resp) => Served::Hit(resp),
+            Err(out) => Served::Miss(out),
+        },
+        Some(Located::Dir) => match redirect(assets, parts, slash, headers) {
+            Ok(resp) => Served::Hit(resp),
+            Err(out) => Served::Miss(out),
+        },
+        None => Served::Miss(headers),
+    }
+}
+
+enum Located {
+    File(Found),
+    Dir,
+}
+
+/// Finds the file of the request, as send does; `None` is a miss.
+async fn locate(assets: &Assets, parts: &Parts) -> Option<Located> {
     let raw = parts.uri.path();
     let decoded = percent_decode_str(raw).decode_utf8().ok()?;
     if decoded.contains('\0') {
@@ -113,116 +174,125 @@ pub(crate) async fn serve(assets: &Assets, parts: &Parts, headers: HeaderMap) ->
     }
     let opts = &assets.options;
     let climbs = |n: &&str| n.split('\\').any(|s| s == "..");
-    if names.iter().any(climbs) || (!opts.dotfiles && names.iter().any(|n| is_dotfile(n))) {
+    // `deny` answers 403 and `ignore` 404; moleculer-web sends its 404 for both.
+    if names.iter().any(climbs)
+        || (opts.dotfiles != Dotfiles::Allow && names.iter().any(|n| is_dotfile(n)))
+    {
         return None;
     }
     let root = std::path::absolute(&assets.folder).ok()?;
     let path = names.iter().fold(root, |p, n| p.join(n));
     let slash = raw.ends_with('/');
-    let found = if slash && !opts.index.is_empty() {
-        let mut found = None;
+    if slash && !opts.index.is_empty() {
         for index in &opts.index {
-            found = stat_file(&path.join(index)).await;
-            if found.is_some() {
-                break;
+            if let Some(found) = stat_file(&path.join(index)).await {
+                return Some(Located::File(found));
             }
         }
-        found?
-    } else {
-        match tokio::fs::metadata(&path).await {
-            Ok(meta) if meta.is_dir() => return redirect(assets, parts, slash, headers),
-            Ok(_) if slash => return None,
-            Ok(meta) => Found::of(path, &meta)?,
-            Err(_) if slash || has_ext(&path) => return None,
-            Err(_) => {
-                let mut found = None;
-                for ext in &opts.extensions {
-                    let mut with = path.clone().into_os_string();
-                    with.push(format!(".{ext}"));
-                    found = stat_file(Path::new(&with)).await;
-                    if found.is_some() {
-                        break;
-                    }
+        return None;
+    }
+    match tokio::fs::metadata(&path).await {
+        Ok(meta) if meta.is_dir() => Some(Located::Dir),
+        Ok(_) if slash => None,
+        Ok(meta) => Found::of(path, meta).map(Located::File),
+        Err(_) if slash || has_ext(&path) => None,
+        Err(_) => {
+            for ext in &opts.extensions {
+                let mut with = path.clone().into_os_string();
+                with.push(format!(".{ext}"));
+                if let Some(found) = stat_file(Path::new(&with)).await {
+                    return Some(Located::File(found));
                 }
-                found?
             }
+            None
         }
-    };
-    send(opts, parts, headers, found).await
+    }
 }
 
 async fn stat_file(path: &Path) -> Option<Found> {
     let meta = tokio::fs::metadata(path).await.ok()?;
-    Found::of(path.to_owned(), &meta)
+    Found::of(path.to_owned(), meta)
 }
 
 impl Found {
-    fn of(path: PathBuf, meta: &std::fs::Metadata) -> Option<Self> {
-        meta.is_file().then(|| Self {
-            path,
-            len: meta.len(),
-            modified: meta.modified().unwrap_or(UNIX_EPOCH),
-        })
+    fn of(path: PathBuf, meta: Metadata) -> Option<Self> {
+        meta.is_file().then_some(Self { path, meta })
     }
 }
 
-/// `send`: headers, conditional and range handling, then the bytes.
+/// `send`: headers, conditional and range handling, then the bytes. An `Err` is a miss that
+/// keeps the headers set so far (a 412 or 416 in send, a 404 in moleculer-web).
 async fn send(
     opts: &AssetsOptions,
     parts: &Parts,
     mut out: HeaderMap,
     file: Found,
-) -> Option<Resp> {
+) -> Result<Resp, HeaderMap> {
     let req = &parts.headers;
     let get = |name: &str| req.get(name).and_then(|v| v.to_str().ok());
+    let len = file.meta.len();
     // Node rounds file times to the nearest millisecond (`fs.Stats.mtime`).
     let nanos = file
-        .modified
+        .meta
+        .modified()
+        .unwrap_or(UNIX_EPOCH)
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let millis = (nanos + 500_000) / 1_000_000;
-    let etag = format!("W/\"{:x}-{:x}\"", file.len, millis);
+    let etag = format!("W/\"{len:x}-{millis:x}\"");
     let modified = http_date(millis as u64 / 1000);
+    if let Some(set) = &opts.set_headers {
+        (set.0)(&mut out, &file.path, &file.meta);
+    }
     if opts.accept_ranges {
-        put(&mut out, "Accept-Ranges", "bytes");
+        put_default(&mut out, "Accept-Ranges", "bytes");
     }
     if opts.cache_control {
         let max_age = opts.max_age.min(MAX_AGE_LIMIT).as_secs();
         let immutable = if opts.immutable { ", immutable" } else { "" };
-        put(
+        put_default(
             &mut out,
             "Cache-Control",
             &format!("public, max-age={max_age}{immutable}"),
         );
     }
     if opts.last_modified {
-        put(&mut out, "Last-Modified", &modified);
+        put_default(&mut out, "Last-Modified", &modified);
     }
     if opts.etag {
-        put(&mut out, "ETag", &etag);
+        put_default(&mut out, "ETag", &etag);
     }
     let ext = file
         .path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or_default();
-    put(
+    put_default(
         &mut out,
         "Content-Type",
         content_type(&ext.to_ascii_lowercase()),
     );
-    let (has_etag, has_modified) = (
-        opts.etag.then_some(&*etag),
-        opts.last_modified.then_some(&*modified),
-    );
+    // The validators are what the response carries, `setHeaders` included.
+    let sent = |name: &str| {
+        out.get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    };
+    let (has_etag, has_modified) = (sent("etag"), sent("last-modified"));
+    let (has_etag, has_modified) = (has_etag.as_deref(), has_modified.as_deref());
+    // moleculer-web's 404 replaces the Content-Type.
+    let miss = |mut out: HeaderMap| {
+        out.remove("content-type");
+        Err(out)
+    };
     if precondition_failed(
         get("if-match"),
         get("if-unmodified-since"),
         has_etag,
         has_modified,
     ) {
-        return None;
+        return miss(out);
     }
     if is_fresh(req, has_etag, has_modified) {
         for name in [
@@ -234,41 +304,49 @@ async fn send(
         ] {
             out.remove(name);
         }
-        return Some(resp(304, out, Bytes::new()));
+        return Ok(resp(304, out, Bytes::new()));
     }
-    let (mut status, mut start, mut len) = (200, 0, file.len);
+    let (mut status, mut start, mut size) = (200, 0, len);
     let ranged = get("range").is_some_and(|r| r.trim_start_matches(' ').starts_with("bytes="));
     if opts.accept_ranges && ranged && range_fresh(get("if-range"), has_etag, has_modified) {
-        match parse_range(get("range").unwrap_or_default(), file.len) {
-            Ranges::Unsatisfiable => return None,
+        match parse_range(get("range").unwrap_or_default(), len) {
+            Ranges::Unsatisfiable => {
+                put(&mut out, "Content-Range", &format!("bytes */{len}"));
+                return miss(out);
+            }
             Ranges::One(s, e) => {
                 status = 206;
-                put(
-                    &mut out,
-                    "Content-Range",
-                    &format!("bytes {s}-{e}/{}", file.len),
-                );
-                (start, len) = (s, e - s + 1);
+                put(&mut out, "Content-Range", &format!("bytes {s}-{e}/{len}"));
+                (start, size) = (s, e - s + 1);
             }
             Ranges::Other => {}
         }
     }
-    out.insert("content-length", HeaderValue::from(len));
+    out.insert("content-length", HeaderValue::from(size));
     if parts.method == Method::HEAD {
-        return Some(resp(status, out, Bytes::new()));
+        return Ok(resp(status, out, Bytes::new()));
     }
-    let body = open(&file.path, start).await.ok()?;
-    Some(Resp {
-        status,
-        reason: None,
-        headers: out,
-        body: Body::File(body, len),
-    })
+    match open(&file.path, start).await {
+        Ok(body) => Ok(Resp {
+            status,
+            reason: None,
+            headers: out,
+            body: Body::File(body, size),
+        }),
+        Err(_) => miss(out),
+    }
 }
 
 /// Sets a header.
 fn put(headers: &mut HeaderMap, name: &str, value: &str) {
     set_header(headers, name, &value.into());
+}
+
+/// Sets a header unless the response has it already, as send does.
+fn put_default(headers: &mut HeaderMap, name: &str, value: &str) {
+    if !headers.contains_key(name) {
+        put(headers, name, value);
+    }
 }
 
 fn resp(status: u16, headers: HeaderMap, body: Bytes) -> Resp {
@@ -290,9 +368,14 @@ async fn open(path: &Path, start: u64) -> std::io::Result<tokio::fs::File> {
 }
 
 /// serve-static's directory listener: a 301 to the slash form, or a miss.
-fn redirect(assets: &Assets, parts: &Parts, slash: bool, headers: HeaderMap) -> Option<Resp> {
+fn redirect(
+    assets: &Assets,
+    parts: &Parts,
+    slash: bool,
+    headers: HeaderMap,
+) -> Result<Resp, HeaderMap> {
     if slash || !assets.options.redirect {
-        return None;
+        return Err(headers);
     }
     let path = parts.uri.path();
     let query = parts.uri.query().map_or(String::new(), |q| format!("?{q}"));
@@ -309,7 +392,7 @@ fn redirect(assets: &Assets, parts: &Parts, slash: bool, headers: HeaderMap) -> 
     put(&mut out, "Location", &location);
     out.insert("content-length", HeaderValue::from(doc.len()));
     let head = parts.method == Method::HEAD;
-    Some(resp(301, out, if head { Bytes::new() } else { doc.into() }))
+    Ok(resp(301, out, if head { Bytes::new() } else { doc.into() }))
 }
 
 fn is_dotfile(name: &str) -> bool {

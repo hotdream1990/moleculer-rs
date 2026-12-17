@@ -12,10 +12,12 @@ use hyper::{
 };
 use moleculer_rs_core::{Error, Value};
 
-use crate::{errors::body_error, inflate, query, settings::BodyParsers};
+use crate::{errors::body_error, inflate, mime, query, settings::BodyParsers};
 
 const JSON_TYPE: &str = "application/json";
 const FORM_TYPE: &str = "application/x-www-form-urlencoded";
+const RAW_TYPE: &str = "application/octet-stream";
+const TEXT_TYPE: &str = "text/plain";
 const TOO_LARGE: &str = "request entity too large";
 const PARAMETER_LIMIT: usize = 1000;
 const FORM_DEPTH: usize = 32;
@@ -55,11 +57,10 @@ pub(crate) async fn parse(
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    let (json, limit, allow_inflate) = match (&parsers.json, &parsers.urlencoded) {
-        (Some(j), _) if media == JSON_TYPE => (true, j.limit, j.inflate),
-        (_, Some(u)) if media == FORM_TYPE => (false, u.limit, u.inflate),
-        _ => return Ok(None),
+    let Some(pick) = pick(parsers, &media) else {
+        return Ok(None);
     };
+    let (kind, limit) = (pick.kind, pick.limit);
     let charset = ctype
         .split(';')
         .skip(1)
@@ -68,24 +69,20 @@ pub(crate) async fn parse(
                 .filter(|(k, _)| k.trim().eq_ignore_ascii_case("charset"))
         })
         .map_or_else(
-            || "utf-8".to_owned(),
+            || pick.default_charset.to_ascii_lowercase(),
             |(_, v)| v.trim().trim_matches('"').to_ascii_lowercase(),
         );
-    let supported = if json {
-        charset.starts_with("utf-")
-    } else {
-        charset == "utf-8" || charset == "iso-8859-1"
+    let supported = match kind {
+        Kind::Json => charset.starts_with("utf-"),
+        Kind::Form => charset == "utf-8" || charset == "iso-8859-1",
+        Kind::Raw | Kind::Text => true,
     };
     if !supported {
-        return Err(body_error(
-            format!("unsupported charset \"{}\"", charset.to_uppercase()),
-            415,
-            "charset.unsupported",
-        ));
+        return Err(unsupported_charset(&charset));
     }
     let encoding = content_encoding(headers);
     let identity = encoding == "identity";
-    if !identity && !allow_inflate {
+    if !identity && !pick.inflate {
         return Err(body_error(
             "content encoding unsupported",
             415,
@@ -98,6 +95,10 @@ pub(crate) async fn parse(
             415,
             "encoding.unsupported",
         ));
+    }
+    // raw-body refuses a charset iconv does not know before it reads anything.
+    if kind != Kind::Raw && !charset_known(&charset) {
+        return Err(unsupported_charset(&charset));
     }
     // The declared length is of the compressed body, which raw-body does not check.
     let declared = headers
@@ -122,13 +123,159 @@ pub(crate) async fn parse(
     } else {
         inflate::inflate(&encoding, &raw, limit)?
     };
-    let text = String::from_utf8_lossy(&raw).into_owned();
-    if json {
-        let strict = parsers.json.as_ref().is_some_and(|j| j.strict);
-        return parse_json(&text, strict).map(Some);
+    if kind == Kind::Raw {
+        return Ok(Some(Value::Array(
+            raw.into_iter().map(Value::from).collect(),
+        )));
     }
-    let extended = parsers.urlencoded.as_ref().is_some_and(|u| u.extended);
-    parse_form(&text, extended).map(Some)
+    let text = decode(&raw, &charset);
+    match kind {
+        Kind::Json => parse_json(&text, parsers.json.as_ref().is_some_and(|j| j.strict)),
+        Kind::Form => parse_form(
+            &text,
+            parsers.urlencoded.as_ref().is_some_and(|u| u.extended),
+        ),
+        _ => Ok(Value::String(text)),
+    }
+    .map(Some)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Json,
+    Form,
+    Raw,
+    Text,
+}
+
+/// The parser that takes the request, in the order json, urlencoded, raw, text.
+struct Pick<'a> {
+    kind: Kind,
+    limit: usize,
+    inflate: bool,
+    default_charset: &'a str,
+}
+
+fn pick<'a>(parsers: &'a BodyParsers, media: &str) -> Option<Pick<'a>> {
+    let accepts = |types: &Option<Vec<String>>, default: &str| match types {
+        Some(list) => list.iter().any(|t| type_is(media, t)),
+        None => type_is(media, default),
+    };
+    let make = |kind, limit, inflate, default_charset| Pick {
+        kind,
+        limit,
+        inflate,
+        default_charset,
+    };
+    if let Some(o) = parsers
+        .json
+        .as_ref()
+        .filter(|o| accepts(&o.types, JSON_TYPE))
+    {
+        return Some(make(Kind::Json, o.limit, o.inflate, "utf-8"));
+    }
+    if let Some(o) = parsers
+        .urlencoded
+        .as_ref()
+        .filter(|o| accepts(&o.types, FORM_TYPE))
+    {
+        return Some(make(Kind::Form, o.limit, o.inflate, "utf-8"));
+    }
+    if let Some(o) = parsers.raw.as_ref().filter(|o| accepts(&o.types, RAW_TYPE)) {
+        return Some(make(Kind::Raw, o.limit, o.inflate, "utf-8"));
+    }
+    let o = parsers
+        .text
+        .as_ref()
+        .filter(|o| accepts(&o.types, TEXT_TYPE))?;
+    Some(make(Kind::Text, o.limit, o.inflate, &o.default_charset))
+}
+
+fn unsupported_charset(charset: &str) -> Error {
+    body_error(
+        format!("unsupported charset \"{}\"", charset.to_uppercase()),
+        415,
+        "charset.unsupported",
+    )
+}
+
+/// `type-is`: whether the lower-case media type matches an expected type, which may be an
+/// extension (`json`), `urlencoded`, `multipart`, `+suffix`, or hold `*` wildcards.
+fn type_is(media: &str, expected: &str) -> bool {
+    let full = match expected {
+        "urlencoded" => FORM_TYPE.to_owned(),
+        "multipart" => "multipart/*".to_owned(),
+        e if e.starts_with('+') => format!("*/*{e}"),
+        e if !e.contains('/') => match mime::lookup(e) {
+            Some(t) => t.to_owned(),
+            None => return false,
+        },
+        e => e.to_owned(),
+    };
+    let (actual, want): (Vec<&str>, Vec<&str>) =
+        (media.split('/').collect(), full.split('/').collect());
+    if actual.len() != 2 || want.len() != 2 || media.is_empty() {
+        return false;
+    }
+    if want[0] != "*" && want[0] != actual[0] {
+        return false;
+    }
+    if let Some(suffix) = want[1].strip_prefix("*+") {
+        return actual[1].len() + 1 >= want[1].len() && actual[1].ends_with(&format!("+{suffix}"));
+    }
+    want[1] == "*" || want[1] == actual[1]
+}
+
+/// Whether iconv-lite knows the charset.
+fn charset_known(charset: &str) -> bool {
+    matches!(
+        charset,
+        "utf-8"
+            | "utf8"
+            | "latin1"
+            | "iso-8859-1"
+            | "binary"
+            | "ascii"
+            | "us-ascii"
+            | "utf-16le"
+            | "utf16le"
+            | "ucs2"
+            | "ucs-2"
+            | "utf-16be"
+            | "utf16be"
+            | "utf-16"
+            | "utf16"
+    )
+}
+
+/// Decodes the body as iconv-lite does: a BOM is dropped, bad bytes become U+FFFD.
+fn decode(bytes: &[u8], charset: &str) -> String {
+    let units = |be: bool, data: &[u8]| {
+        let words = data.as_chunks::<2>().0.iter().map(|&pair| match be {
+            true => u16::from_be_bytes(pair),
+            false => u16::from_le_bytes(pair),
+        });
+        char::decode_utf16(words)
+            .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect::<String>()
+    };
+    let text = match charset {
+        "latin1" | "iso-8859-1" | "binary" | "ascii" | "us-ascii" => {
+            bytes.iter().map(|&b| char::from(b)).collect()
+        }
+        "utf-16le" | "utf16le" | "ucs2" | "ucs-2" => units(false, bytes),
+        "utf-16be" | "utf16be" => units(true, bytes),
+        "utf-16" | "utf16" => match bytes {
+            [0xFE, 0xFF, rest @ ..] => units(true, rest),
+            [0xFF, 0xFE, rest @ ..] => units(false, rest),
+            _ => units(false, bytes),
+        },
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    };
+    match text.strip_prefix('\u{FEFF}') {
+        Some(rest) => rest.to_owned(),
+        None => text,
+    }
 }
 
 /// `Content-Encoding`, lowercased; several header lines join with a comma as in Node.

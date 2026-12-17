@@ -10,6 +10,7 @@ use crate::{
     etag::Etag,
     multipart::BusboyConfig,
     on_error::{ErrorReply, OnError},
+    pattern::Mask,
     tls::Https,
 };
 

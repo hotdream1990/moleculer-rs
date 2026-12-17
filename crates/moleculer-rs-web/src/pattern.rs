@@ -148,25 +148,68 @@ fn go(atoms: &[Atom], s: &[u8], pos: usize, found: &mut Vec<(String, String)>) -
     }
 }
 
-/// Moleculer's action name matching: `?` one char, `*` one segment, `**` anything.
-pub(crate) fn matches(text: &str, pattern: &str) -> bool {
-    if !pattern.contains(['*', '?']) {
-        return text == pattern;
-    }
-    glob(text.as_bytes(), pattern.as_bytes())
+/// Moleculer's `utils.match`, shared with the broker's event matching.
+pub(crate) use moleculer_rs_core::match_pattern as matches;
+
+/// A whitelist or blacklist entry: a moleculer pattern string, or a custom test such as a
+/// regular expression.
+#[derive(Clone)]
+pub enum Mask {
+    /// A pattern as `utils.match` reads it.
+    Pattern(String),
+    /// A test of the action name, e.g. `Mask::test(move |name| re.is_match(name))`.
+    Test(std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>),
 }
 
-fn glob(t: &[u8], p: &[u8]) -> bool {
-    match p {
-        [] => t.is_empty(),
-        [b'*', b'*', rest @ ..] => (0..=t.len()).any(|i| glob(&t[i..], rest)),
-        [b'*', rest @ ..] => (0..=t.len()).any(|i| glob(&t[i..], rest) && !t[..i].contains(&b'.')),
-        [b'?', rest @ ..] => !t.is_empty() && glob(&t[1..], rest),
-        [c, rest @ ..] => t.first() == Some(c) && glob(&t[1..], rest),
+impl Mask {
+    /// A mask from a function, as a `RegExp` mask is.
+    pub fn test(f: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        Self::Test(std::sync::Arc::new(f))
+    }
+}
+
+impl std::fmt::Debug for Mask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pattern(p) => write!(f, "{p:?}"),
+            Self::Test(_) => f.write_str("<test>"),
+        }
+    }
+}
+
+impl From<&str> for Mask {
+    fn from(pattern: &str) -> Self {
+        Self::Pattern(pattern.to_owned())
+    }
+}
+
+impl From<String> for Mask {
+    fn from(pattern: String) -> Self {
+        Self::Pattern(pattern)
+    }
+}
+
+/// What a whitelist or blacklist entry can be.
+pub(crate) trait Matches {
+    fn is_match(&self, action: &str) -> bool;
+}
+
+impl Matches for String {
+    fn is_match(&self, action: &str) -> bool {
+        matches(action, self)
+    }
+}
+
+impl Matches for Mask {
+    fn is_match(&self, action: &str) -> bool {
+        match self {
+            Self::Pattern(p) => matches(action, p),
+            Self::Test(f) => f(action),
+        }
     }
 }
 
 /// Whether any mask of a whitelist or blacklist matches the action name.
-pub(crate) fn any_match(masks: &[String], action: &str) -> bool {
-    masks.iter().any(|mask| matches(action, mask))
+pub(crate) fn any_match<M: Matches>(masks: &[M], action: &str) -> bool {
+    masks.iter().any(|mask| mask.is_match(action))
 }
