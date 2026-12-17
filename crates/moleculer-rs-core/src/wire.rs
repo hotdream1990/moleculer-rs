@@ -63,6 +63,23 @@ impl<'de> Visitor<'de> for OptArcStr {
     }
 }
 
+/// A flag a JS node may write as any value, which JS reads by truthiness (`!!payload.tracing`):
+/// `null` is none.
+pub(crate) fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    Ok(match any_value(d)? {
+        Value::Null => None,
+        Value::Bool(b) => Some(b),
+        Value::Number(n) => Some(n.as_f64().is_some_and(|f| f != 0.0)),
+        Value::String(s) => Some(!s.is_empty()),
+        _ => Some(true),
+    })
+}
+
+/// [`flag`] where none is `false`.
+pub(crate) fn truthy<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    flag(d).map(|f| f.unwrap_or(false))
+}
+
 /// An object, or `{}` for null, whose values may hold binary data (a MsgPack `bin` in meta).
 pub(crate) fn any_obj<'de, D: Deserializer<'de>>(d: D) -> Result<Map<String, Value>, D::Error> {
     match any_value(d)? {

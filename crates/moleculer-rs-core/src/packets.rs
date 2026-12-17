@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use crate::{
     Error, Result, Serializer,
     error::or_default,
-    wire::{any_obj, any_value, arc_str, opt_arc_str},
+    wire::{any_obj, any_value, arc_str, flag, opt_arc_str, truthy},
 };
 
 pub(crate) const PROTOCOL_VERSION: &str = "5";
@@ -93,7 +93,11 @@ pub(crate) struct RequestPacket {
     pub timeout: Option<f64>,
     #[serde(default, deserialize_with = "or_default")]
     pub level: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "flag",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub tracing: Option<bool>,
     #[serde(
         rename = "parentID",
@@ -111,7 +115,11 @@ pub(crate) struct RequestPacket {
     )]
     pub caller: Option<Arc<str>>,
     /// `true` on stream chunks, `false` on the last packet of a stream.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "flag",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub stream: Option<bool>,
     /// Position of a packet in its stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -143,7 +151,11 @@ pub(crate) struct ResponsePacket {
         skip_serializing_if = "Map::is_empty"
     )]
     pub headers: Obj,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "flag",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub stream: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
@@ -162,7 +174,7 @@ pub(crate) struct EventPacket {
     #[serde(default, deserialize_with = "any_value")]
     pub data: Value,
     pub groups: Option<Vec<String>>,
-    #[serde(default, deserialize_with = "or_default")]
+    #[serde(default, deserialize_with = "truthy")]
     pub broadcast: bool,
     #[serde(
         default,
@@ -178,7 +190,11 @@ pub(crate) struct EventPacket {
     pub headers: Obj,
     #[serde(default, deserialize_with = "or_default")]
     pub level: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "flag",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub tracing: Option<bool>,
     #[serde(
         rename = "parentID",
@@ -195,7 +211,7 @@ pub(crate) struct EventPacket {
         skip_serializing_if = "Option::is_none"
     )]
     pub caller: Option<Arc<str>>,
-    #[serde(rename = "needAck")]
+    #[serde(rename = "needAck", default, deserialize_with = "flag")]
     pub need_ack: Option<bool>,
 }
 
