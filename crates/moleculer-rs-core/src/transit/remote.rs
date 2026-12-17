@@ -8,7 +8,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
+use tokio::{sync::oneshot, task::AbortHandle};
 
 use super::{Pending, Transit, lock, streams};
 use crate::{
@@ -33,10 +33,16 @@ pub(crate) fn remote_handler() -> ActionHandler {
 struct PendingGuard {
     broker: ServiceBroker,
     id: Arc<str>,
+    /// Sends the request stream. A call that ends before its answer (timeout, a node that left)
+    /// stops it, so a call that gave up does not go on sending.
+    pump: Option<AbortHandle>,
 }
 
 impl Drop for PendingGuard {
     fn drop(&mut self) {
+        if let Some(pump) = self.pump.take() {
+            pump.abort();
+        }
         if let Some(transit) = self.broker.transit() {
             lock(&transit.pending).remove(&self.id);
         }
@@ -140,16 +146,17 @@ impl ServiceBroker {
         let guard = PendingGuard {
             broker: self,
             id: ctx.id,
+            pump: None,
         };
         Ok(async move {
-            let _guard = guard;
+            let mut guard = guard;
             sent.await?;
-            if let Some(pump) = pump {
-                tokio::spawn(pump);
-            }
+            guard.pump = pump.map(|pump| tokio::spawn(pump).abort_handle());
             let (res, stream) = rx
                 .await
                 .map_err(|_| Error::request_rejected(&action, &node_id))?;
+            // Answered; the handler may still read the stream, so it goes on.
+            guard.pump = None;
             if let Some(stream) = stream {
                 meta.set_reply(stream);
             }
