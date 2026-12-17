@@ -13,7 +13,7 @@ repository.workspace = true
 
 [dependencies]
 moleculer-rs-core.workspace = true
-redis = { workspace = true, features = ["tokio-comp", "connection-manager"] }
+redis = { workspace = true, features = ["tokio-comp", "connection-manager", "cluster-async"] }
 serde_json.workspace = true
 fastrand.workspace = true
 tokio.workspace = true

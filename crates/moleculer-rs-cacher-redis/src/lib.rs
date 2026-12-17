@@ -11,7 +11,14 @@ use moleculer_rs_core::{
     metrics::{CacherMetrics, CacherTimer},
     serde_json,
 };
-use redis::{Client, aio::ConnectionManager, cmd};
+use redis::{
+    Client, Cmd, RedisFuture,
+    aio::{ConnectionLike, ConnectionManager},
+    cluster::ClusterClient,
+    cluster_async::ClusterConnection,
+    cluster_routing::{RoutingInfo, SingleNodeRoutingInfo},
+    cmd,
+};
 
 const SCAN_COUNT: usize = 100;
 const LOCK_TTL: Duration = Duration::from_secs(15);
@@ -23,7 +30,7 @@ const UNLOCK: &str = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis
 /// so Moleculer nodes with the same namespace share the cache.
 #[derive(Clone)]
 pub struct RedisCacher {
-    conn: ConnectionManager,
+    conn: Conn,
     prefix: Arc<OnceLock<String>>,
     metrics: Arc<OnceLock<CacherMetrics>>,
     custom_prefix: Option<String>,
@@ -37,7 +44,25 @@ impl RedisCacher {
     pub async fn connect(url: &str) -> Result<Self> {
         let client = Client::open(url).map_err(fail)?;
         let conn = ConnectionManager::new(client).await.map_err(fail)?;
-        Ok(Self {
+        Ok(Self::with_conn(Conn::Single(conn)))
+    }
+
+    /// Connects to a Redis Cluster, as Moleculer's `cluster: { nodes }`. `nodes` are URLs of
+    /// cluster nodes (any subset); the rest is found through them. `clean` scans every master node.
+    pub async fn cluster(nodes: impl IntoIterator<Item = impl Into<String>>) -> Result<Self> {
+        let nodes: Vec<String> = nodes.into_iter().map(Into::into).collect();
+        if nodes.is_empty() {
+            return Err(Error::server(
+                "Redis cacher: There is no 'nodes' configuration for cluster.",
+            ));
+        }
+        let client = ClusterClient::new(nodes).map_err(fail)?;
+        let conn = client.get_async_connection().await.map_err(fail)?;
+        Ok(Self::with_conn(Conn::Cluster(conn)))
+    }
+
+    fn with_conn(conn: Conn) -> Self {
+        Self {
             conn,
             prefix: Default::default(),
             metrics: Default::default(),
@@ -45,7 +70,7 @@ impl RedisCacher {
             ttl: None,
             max_params_length: None,
             keygen: None,
-        })
+        }
     }
 
     /// Sets the default time to live. Default: no expiry.
@@ -242,7 +267,7 @@ impl Cacher for RedisCacher {
         Box::pin(async move {
             let mut res = Ok(());
             for pattern in patterns {
-                res = scan_del(&mut conn, &pattern).await;
+                res = conn.scan_del(&pattern).await;
                 if res.is_err() {
                     break;
                 }
@@ -253,31 +278,116 @@ impl Cacher for RedisCacher {
     }
 }
 
-/// SCAN with MATCH, deleting each batch of keys found.
-async fn scan_del(conn: &mut ConnectionManager, pattern: &str) -> Result<()> {
-    let mut cursor = 0u64;
-    loop {
-        let (next, keys): (u64, Vec<String>) = cmd("SCAN")
-            .arg(cursor)
-            .arg("MATCH")
-            .arg(pattern)
-            .arg("COUNT")
-            .arg(SCAN_COUNT)
-            .query_async(conn)
+/// One server or a cluster behind the same commands.
+#[derive(Clone)]
+enum Conn {
+    Single(ConnectionManager),
+    Cluster(ClusterConnection),
+}
+
+impl ConnectionLike for Conn {
+    fn req_packed_command<'a>(&'a mut self, cmd: &'a Cmd) -> RedisFuture<'a, redis::Value> {
+        match self {
+            Self::Single(c) => c.req_packed_command(cmd),
+            Self::Cluster(c) => c.req_packed_command(cmd),
+        }
+    }
+
+    fn req_packed_commands<'a>(
+        &'a mut self,
+        pipeline: &'a redis::Pipeline,
+        offset: usize,
+        count: usize,
+    ) -> RedisFuture<'a, Vec<redis::Value>> {
+        match self {
+            Self::Single(c) => c.req_packed_commands(pipeline, offset, count),
+            Self::Cluster(c) => c.req_packed_commands(pipeline, offset, count),
+        }
+    }
+
+    fn get_db(&self) -> i64 {
+        match self {
+            Self::Single(c) => c.get_db(),
+            Self::Cluster(c) => c.get_db(),
+        }
+    }
+}
+
+impl Conn {
+    /// Deletes the keys matching `pattern`. On a cluster every master node is scanned, as
+    /// Moleculer's `_clusterScanDel`; replicas would refuse the deletion.
+    async fn scan_del(&mut self, pattern: &str) -> Result<()> {
+        let Self::Cluster(cluster) = self else {
+            return self.scan_del_node(pattern, None).await;
+        };
+        let nodes: String = cmd("CLUSTER")
+            .arg("NODES")
+            .query_async(cluster)
             .await
             .map_err(fail)?;
-        if !keys.is_empty() {
-            cmd("DEL")
-                .arg(&keys)
-                .query_async::<()>(conn)
-                .await
-                .map_err(fail)?;
+        for (host, port) in master_nodes(&nodes) {
+            self.scan_del_node(pattern, Some((host, port))).await?;
         }
-        if next == 0 {
-            return Ok(());
-        }
-        cursor = next;
+        Ok(())
     }
+
+    /// SCAN with MATCH on one node (the only one when `node` is `None`), deleting each batch.
+    async fn scan_del_node(&mut self, pattern: &str, node: Option<(String, u16)>) -> Result<()> {
+        let mut cursor = 0u64;
+        loop {
+            let mut scan = cmd("SCAN");
+            scan.arg(cursor)
+                .arg("MATCH")
+                .arg(pattern)
+                .arg("COUNT")
+                .arg(SCAN_COUNT);
+            let (next, keys): (u64, Vec<String>) = match (&mut *self, &node) {
+                (Self::Cluster(c), Some((host, port))) => {
+                    let routing = RoutingInfo::SingleNode(SingleNodeRoutingInfo::ByAddress {
+                        host: host.clone(),
+                        port: *port,
+                    });
+                    let value = c.route_command(scan, routing).await.map_err(fail)?;
+                    redis::from_redis_value(value).map_err(|e| Error::server(e.to_string()))?
+                }
+                _ => scan.query_async(self).await.map_err(fail)?,
+            };
+            if !keys.is_empty() {
+                cmd("DEL")
+                    .arg(&keys)
+                    .query_async::<()>(self)
+                    .await
+                    .map_err(fail)?;
+            }
+            if next == 0 {
+                return Ok(());
+            }
+            cursor = next;
+        }
+    }
+}
+
+/// Host and port of the master nodes in a `CLUSTER NODES` reply.
+fn master_nodes(reply: &str) -> Vec<(String, u16)> {
+    reply
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let addr = fields.nth(1)?;
+            let flags = fields.next()?;
+            if !flags.split(',').any(|f| f == "master") || flags.contains("fail") {
+                return None;
+            }
+            // `ip:port@cport[,hostname]`; the ip is empty when the node has only a hostname
+            let (endpoint, hostname) = addr
+                .split_once(',')
+                .map_or((addr, None), |(a, h)| (a, Some(h)));
+            let (host_port, _) = endpoint.split_once('@').unwrap_or((endpoint, ""));
+            let (host, port) = host_port.rsplit_once(':')?;
+            let host = if host.is_empty() { hostname? } else { host };
+            Some((host.to_string(), port.parse().ok()?))
+        })
+        .collect()
 }
 
 fn end(timer: Option<CacherTimer>) {

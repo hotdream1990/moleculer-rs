@@ -5,30 +5,37 @@
 // Ported from moleculerjs/moleculer src/transporters/redis.js
 
 mod discoverer;
+mod links;
 
 pub use discoverer::RedisDiscoverer;
 
 use std::{
-    collections::HashMap,
     fmt,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
 
-use futures_util::StreamExt;
-use moleculer_rs_core::{BoxFuture, Error, Incoming, Result, Subscription, Transporter};
-use redis::aio::MultiplexedConnection;
+use moleculer_rs_core::{BoxFuture, Cluster, Error, Incoming, Result, Subscription, Transporter};
 use tokio::task::JoinHandle;
+
+use links::{Attached, Link, Publisher};
 
 /// Redis transporter, wire-compatible with the Moleculer JS `RedisTransporter`.
 pub struct Redis {
-    url: String,
+    target: Target,
     #[cfg(feature = "tls")]
     ca_file: Option<std::path::PathBuf>,
+    attached: Attached,
     state: Arc<Mutex<Option<State>>>,
 }
 
+#[derive(Clone)]
+enum Target {
+    Single(String),
+    Cluster(Vec<String>),
+}
+
 struct State {
-    publisher: MultiplexedConnection,
+    publisher: Publisher,
     reader: JoinHandle<()>,
 }
 
@@ -36,10 +43,25 @@ impl Redis {
     /// Creates a transporter for `url`, e.g. `redis://localhost:6379`.
     /// With the `tls` feature `rediss://` URLs are accepted.
     pub fn new(url: impl Into<String>) -> Self {
+        Self::with_target(Target::Single(url.into()))
+    }
+
+    /// Creates a transporter for a Redis Cluster, as Moleculer's `cluster: { nodes }`. `nodes` are
+    /// URLs of cluster nodes (any subset); the rest is found through them. Messages travel as
+    /// pub/sub over RESP3, so the servers must be Redis 6 or newer.
+    ///
+    /// Moleculer (ioredis) subscribes on one random node, this on the node that owns each topic's
+    /// slot. PUBLISH reaches every node of a cluster, so both receive the same messages.
+    pub fn cluster(nodes: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self::with_target(Target::Cluster(nodes.into_iter().map(Into::into).collect()))
+    }
+
+    fn with_target(target: Target) -> Self {
         Self {
-            url: url.into(),
+            target,
             #[cfg(feature = "tls")]
             ca_file: None,
+            attached: Arc::new(OnceLock::new()),
             state: Arc::default(),
         }
     }
@@ -52,48 +74,47 @@ impl Redis {
         self
     }
 
-    fn client(&self) -> Result<redis::Client> {
-        open_client(
-            &self.url,
-            #[cfg(feature = "tls")]
-            self.ca_file.as_deref(),
-        )
-    }
-
     fn state(&self) -> MutexGuard<'_, Option<State>> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
 impl Transporter for Redis {
+    fn attach(&self, cluster: Cluster) {
+        let _ = self.attached.set(cluster);
+    }
+
     fn connect(
         &self,
         subscriptions: Vec<Subscription>,
         incoming: Incoming,
     ) -> BoxFuture<Result<()>> {
         let slot = self.state.clone();
-        let client = self.client();
+        let attached = self.attached.clone();
+        let target = self.target.clone();
+        #[cfg(feature = "tls")]
+        let ca_file = self.ca_file.clone();
         Box::pin(async move {
-            let client = client?;
-            let publisher = client
-                .get_multiplexed_async_connection()
-                .await
-                .map_err(redis_error)?;
-            let mut pubsub = client.get_async_pubsub().await.map_err(redis_error)?;
-            let mut kinds = HashMap::with_capacity(subscriptions.len());
-            // SUBSCRIBE is confirmed by the server, so all topics are live before the first DISCOVER.
-            for Subscription { topic, kind } in subscriptions {
-                pubsub.subscribe(&topic).await.map_err(redis_error)?;
-                kinds.insert(topic, kind);
-            }
-            let mut messages = pubsub.into_on_message();
-            let reader = tokio::spawn(async move {
-                while let Some(msg) = messages.next().await {
-                    if let Some(kind) = kinds.get(msg.get_channel_name()) {
-                        incoming(*kind, msg.get_payload_bytes());
-                    }
+            let Link { publisher, reader } = match target {
+                Target::Single(url) => {
+                    let client = open_client(
+                        &url,
+                        #[cfg(feature = "tls")]
+                        ca_file.as_deref(),
+                    )?;
+                    links::connect_single(client, subscriptions, incoming, attached).await?
                 }
-            });
+                Target::Cluster(nodes) => {
+                    let builder = || {
+                        links::cluster_builder(
+                            &nodes,
+                            #[cfg(feature = "tls")]
+                            ca_file.as_deref(),
+                        )
+                    };
+                    links::connect_cluster(builder, subscriptions, incoming, attached).await?
+                }
+            };
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(State { publisher, reader });
             Ok(())
         })
@@ -104,12 +125,7 @@ impl Transporter for Redis {
         Box::pin(async move {
             let mut publisher =
                 publisher.ok_or_else(|| Error::server("Redis transporter is not connected"))?;
-            redis::cmd("PUBLISH")
-                .arg(topic)
-                .arg(data)
-                .query_async::<()>(&mut publisher)
-                .await
-                .map_err(redis_error)
+            publisher.publish(topic, data).await.map_err(redis_error)
         })
     }
 

@@ -19,7 +19,7 @@ tls = ["redis/tokio-rustls-comp", "redis/tls-rustls-insecure", "dep:rustls"]
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 futures-util.workspace = true
 moleculer-rs-core.workspace = true
-redis = { workspace = true, features = ["aio", "tokio-comp"] }
+redis = { workspace = true, features = ["aio", "tokio-comp", "connection-manager", "cluster-async"] }
 serde_json.workspace = true
 tracing.workspace = true
 tokio.workspace = true
