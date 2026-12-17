@@ -101,11 +101,27 @@ fn single(origin: &str, setting: &str) -> bool {
         || (setting.contains('*') && glob(origin.as_bytes(), setting.as_bytes()))
 }
 
+/// `*` matches any run and `?` one byte. Never backtracks more than once per `*`: the origin
+/// comes from the client.
 fn glob(t: &[u8], p: &[u8]) -> bool {
-    match p.split_first() {
-        None => t.is_empty(),
-        Some((b'*', rest)) => (0..=t.len()).any(|i| glob(&t[i..], rest)),
-        Some((b'?', rest)) => !t.is_empty() && glob(&t[1..], rest),
-        Some((c, rest)) => t.first() == Some(c) && glob(&t[1..], rest),
+    let (mut ti, mut pi) = (0, 0);
+    // Where the last `*` stands in the pattern, and the text it has taken so far.
+    let (mut star, mut taken) = (None, 0);
+    while ti < t.len() {
+        match p.get(pi) {
+            Some(b'*') => {
+                star = Some(pi);
+                (taken, pi) = (ti, pi + 1);
+            }
+            Some(&c) if c == b'?' || c == t[ti] => (ti, pi) = (ti + 1, pi + 1),
+            _ => match star {
+                Some(at) => {
+                    taken += 1;
+                    (ti, pi) = (taken, at + 1);
+                }
+                None => return false,
+            },
+        }
     }
+    p[pi..].iter().all(|&c| c == b'*')
 }
