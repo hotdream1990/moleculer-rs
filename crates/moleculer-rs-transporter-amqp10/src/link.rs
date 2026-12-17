@@ -11,7 +11,7 @@ use fe2o3_amqp::{
         primitives::{Binary, Value},
     },
 };
-use moleculer_rs_core::{Error, Incoming, PacketType, Result};
+use moleculer_rs_core::{Cluster, Error, Incoming, PacketType, Result};
 use tokio::{
     sync::{Mutex, oneshot},
     task::JoinHandle,
@@ -41,15 +41,18 @@ impl Consumer {
 pub(crate) struct Links {
     pub(crate) session: Session,
     id: String,
+    /// Told about settle failures.
+    cluster: Option<Cluster>,
     count: AtomicU64,
     senders: Mutex<HashMap<String, Arc<Mutex<Sender>>>>,
 }
 
 impl Links {
-    pub(crate) fn new(session: Session, id: String) -> Self {
+    pub(crate) fn new(session: Session, id: String, cluster: Option<Cluster>) -> Self {
         Self {
             session,
             id,
+            cluster,
             count: AtomicU64::new(0),
             senders: Mutex::default(),
         }
@@ -83,6 +86,7 @@ impl Links {
             .await
             .map_err(amqp_error)?;
         let (stop, mut stopped) = oneshot::channel();
+        let cluster = self.cluster.clone();
         let task = tokio::spawn(async move {
             loop {
                 let delivery = tokio::select! {
@@ -98,6 +102,9 @@ impl Links {
                 incoming(kind, &payload(delivery.body()));
                 if ack && let Err(e) = receiver.accept(&delivery).await {
                     tracing::warn!("AMQP 1.0 accept failed: {e}");
+                    if let Some(cluster) = &cluster {
+                        cluster.transporter_error_of("requestAck", &e);
+                    }
                 }
             }
             let _ = receiver.close().await;

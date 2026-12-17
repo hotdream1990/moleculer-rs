@@ -161,7 +161,24 @@ impl Transporter for Amqp10 {
         let watcher = self.watcher.clone();
         let target = self.target();
         Box::pin(async move {
-            let state = establish(&target, subscriptions, Vec::new(), incoming).await?;
+            let current = cluster.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let state = match establish(
+                &target,
+                subscriptions,
+                Vec::new(),
+                incoming,
+                current.clone(),
+            )
+            .await
+            {
+                Ok(state) => state,
+                Err(err) => {
+                    if let Some(cluster) = &current {
+                        cluster.transporter_error_of("failedDisconnection", &err);
+                    }
+                    return Err(err);
+                }
+            };
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
             // fe2o3 never reconnects: watch the connection and rebuild it, as rhea does in JS.
             let task = tokio::spawn(watch(target, slot, cluster));
@@ -262,6 +279,7 @@ async fn establish(
     subscriptions: Vec<Subscription>,
     balanced_subs: Vec<BalancedSubscription>,
     incoming: Incoming,
+    cluster: Option<Cluster>,
 ) -> Result<State> {
     // The node id is the tail of the REQ topic.
     let node = subscriptions
@@ -278,7 +296,7 @@ async fn establish(
     )
     .await?;
     let session = Session::begin(&mut connection).await.map_err(amqp_error)?;
-    let links = Arc::new(Links::new(Arc::new(Mutex::new(session)), node));
+    let links = Arc::new(Links::new(Arc::new(Mutex::new(session)), node, cluster));
     let mut consumers = Vec::with_capacity(subscriptions.len());
     for Subscription { topic, kind } in subscriptions.clone() {
         let ack = kind == PacketType::Request;
@@ -335,6 +353,7 @@ async fn watch(
         let cluster = cluster.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(cluster) = &cluster {
             cluster.connection_lost();
+            cluster.transporter_error_of("failedDisconnection", &"AMQP 1.0 connection closed");
         }
         loop {
             tokio::time::sleep(RECONNECT_DELAY).await;
@@ -347,7 +366,7 @@ async fn watch(
             }) else {
                 return;
             };
-            match establish(&target, subs, balanced, incoming).await {
+            match establish(&target, subs, balanced, incoming, cluster.clone()).await {
                 Ok(state) => {
                     *lock() = Some(state);
                     if let Some(cluster) = &cluster {
@@ -355,7 +374,12 @@ async fn watch(
                     }
                     break;
                 }
-                Err(err) => tracing::warn!(%err, "AMQP 1.0 reconnect failed"),
+                Err(err) => {
+                    tracing::warn!(%err, "AMQP 1.0 reconnect failed");
+                    if let Some(cluster) = &cluster {
+                        cluster.transporter_error_of("failedDisconnection", &err);
+                    }
+                }
             }
         }
     }
