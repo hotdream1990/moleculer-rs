@@ -97,6 +97,7 @@ pub fn transporter_from_url(url: &str) -> Result<AnyTransporter> {
 }
 
 fn unsupported(url: &str) -> Error {
+    let url = crate::env::redact(url);
     let message = format!(
         "Unsupported transporter '{url}': use a nats://, redis://, mqtt://, amqp://, amqp10://, kafka://, tcp:// or fake:// URL, or a type name such as NATS."
     );

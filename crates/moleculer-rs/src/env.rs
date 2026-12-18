@@ -314,7 +314,7 @@ fn secret_name(name: &str) -> bool {
 
 /// `text` with the user and password of every `scheme://user:pass@host` masked, so that a
 /// message never carries a credential.
-fn redact(text: &str) -> String {
+pub(crate) fn redact(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("://") {
