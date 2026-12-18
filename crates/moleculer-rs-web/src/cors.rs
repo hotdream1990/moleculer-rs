@@ -1,6 +1,9 @@
 // Ported from moleculer-web `corsHandler`, `writeCorsHeaders` and `checkOrigin`.
 
-use hyper::HeaderMap;
+use hyper::{
+    HeaderMap,
+    header::{HeaderValue, VARY},
+};
 use moleculer_rs_core::{Error, Value};
 
 use crate::{
@@ -51,7 +54,7 @@ pub(crate) fn write(cors: &Cors, req: &HeaderMap, out: &mut HeaderMap) -> Result
         }
         Some(setting) if check_origin(origin, setting) => {
             put(out, "Access-Control-Allow-Origin", origin);
-            put(out, "Vary", "Origin");
+            vary(out, "Origin");
         }
         Some(_) => return Err(forbidden(Some(ERR_ORIGIN_NOT_ALLOWED), None)),
     }
@@ -69,7 +72,7 @@ pub(crate) fn write(cors: &Cors, req: &HeaderMap, out: &mut HeaderMap) -> Result
                 .get("access-control-request-headers")
                 .and_then(|h| h.to_str().ok())
             {
-                put(out, "Vary", "Access-Control-Request-Headers");
+                vary(out, "Access-Control-Request-Headers");
                 put(out, "Access-Control-Allow-Headers", asked);
             }
         }
@@ -96,9 +99,30 @@ fn check_origin(origin: &str, setting: &Origin) -> bool {
     }
 }
 
+/// moleculer-web tests `setting.indexOf(origin)`, so `https://example.co` passes for
+/// `https://example.com` and gets the credentials. This compares whole origins; a string may
+/// still hold several, comma separated, as that test allowed.
 fn single(origin: &str, setting: &str) -> bool {
-    setting.contains(origin)
-        || (setting.contains('*') && glob(origin.as_bytes(), setting.as_bytes()))
+    setting
+        .split(',')
+        .map(str::trim)
+        .any(|s| s == origin || (s.contains('*') && glob(origin.as_bytes(), s.as_bytes())))
+}
+
+/// Adds `value` to `Vary` and keeps what is there: `put` would replace the header.
+fn vary(out: &mut HeaderMap, value: &str) {
+    let has = |out: &HeaderMap| {
+        out.get_all(VARY)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .any(|t| t.trim().eq_ignore_ascii_case(value))
+    };
+    if !has(out)
+        && let Ok(v) = HeaderValue::from_str(value)
+    {
+        out.append(VARY, v);
+    }
 }
 
 /// `*` matches any run and `?` one byte. Never backtracks more than once per `*`: the origin
