@@ -11,6 +11,9 @@ const tcp = process.env.TRANSPORTER === "TCP";
 const udp = process.env.TRANSPORTER === "TCP-UDP";
 // With TLS_CA (also given to Node.js as NODE_EXTRA_CA_CERTS) Kafka needs TLS turned on per client.
 const kafkaTls = process.env.TRANSPORTER === "Kafka" && process.env.TLS_CA;
+// TLS_CLIENT_CERT and TLS_CLIENT_KEY: the PEM files a Redis TLS server asks the client for.
+const redisClientTls =
+	process.env.TRANSPORTER === "Redis" && process.env.TLS_CA && process.env.TLS_CLIENT_CERT && process.env.TLS_CLIENT_KEY;
 const namespace = process.env.NAMESPACE || "";
 const broker = new ServiceBroker({
 	namespace,
@@ -33,7 +36,19 @@ const broker = new ServiceBroker({
 							consumer: { tls: {} }
 						}
 					}
-				: url,
+				: redisClientTls
+					? {
+							type: "Redis",
+							options: {
+								host: new URL(url).hostname,
+								port: Number(new URL(url).port),
+								tls: {
+									cert: require("fs").readFileSync(process.env.TLS_CLIENT_CERT),
+									key: require("fs").readFileSync(process.env.TLS_CLIENT_KEY)
+								}
+							}
+						}
+					: url,
 	serializer: process.env.SERIALIZER || "JSON",
 	middlewares: process.env.TRANSMIT
 		? [

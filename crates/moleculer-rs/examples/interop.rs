@@ -328,7 +328,17 @@ async fn main() -> Result<()> {
         })),
         // TLS_CA: a test CA for servers that only speak TLS (rediss://, mqtts://, amqps://, kafkas://).
         Ok("Redis") => match tls_ca() {
-            Some(ca) => builder.transporter(Redis::new(url).tls_ca_file(ca)),
+            Some(ca) => {
+                let mut redis = Redis::new(url).tls_ca_file(ca);
+                // TLS_CLIENT_CERT and TLS_CLIENT_KEY: for a server that asks for a client certificate.
+                if let (Ok(cert), Ok(key)) = (
+                    std::env::var("TLS_CLIENT_CERT"),
+                    std::env::var("TLS_CLIENT_KEY"),
+                ) {
+                    redis = redis.tls_client_cert(cert).tls_client_key(key);
+                }
+                builder.transporter(redis)
+            }
             None => builder.transporter(Redis::new(url)),
         },
         Ok("MQTT") => match tls_ca() {

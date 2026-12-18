@@ -7,7 +7,8 @@
 # AMQP 1.0 broker such as ActiveMQ), KAFKA_URL (kafka://host:9092) and
 # ETCD_URL (etcd3://host:2379, for the etcd discoverer) are set,
 # and TLS passes when TLS_CA and REDIS_TLS_URL / MQTT_TLS_URL / AMQP_TLS_URL / AMQP10_TLS_URL /
-# KAFKA_TLS_URL are set.
+# KAFKA_TLS_URL are set. With TLS_CLIENT_CERT and TLS_CLIENT_KEY (PEM files) the Redis TLS pass
+# presents a client certificate, for a server started with tls-auth-clients yes.
 set -uo pipefail
 cd "$(dirname "$0")"
 
