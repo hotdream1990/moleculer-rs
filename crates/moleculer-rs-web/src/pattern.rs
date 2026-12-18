@@ -22,6 +22,10 @@ pub(crate) struct Pattern(Vec<Vec<Atom>>);
 /// path-to-regexp stops at 256 combinations of optional groups.
 const MAX_COMBINATIONS: usize = 256;
 
+/// Groups inside groups: path-to-regexp has no limit, but the lexer recurses once per level and
+/// a route path can come from a peer (`api.addRoute`), so 10,000 `{` would overflow the stack.
+const MAX_GROUP_DEPTH: usize = 32;
+
 impl Pattern {
     /// Compiles `path`; the error is path-to-regexp's message for a path it does not accept.
     pub(crate) fn new(path: &str) -> Result<Self, String> {
@@ -30,7 +34,7 @@ impl Pattern {
             at: 0,
         };
         let build = |lexer: &mut Lexer| -> Result<Vec<Vec<Atom>>, String> {
-            let toks = lexer.consume(false)?;
+            let toks = lexer.consume(0)?;
             let combos = expand(&toks)?;
             combos.iter().try_for_each(|atoms| check_text(atoms))?;
             Ok(combos)
@@ -60,8 +64,10 @@ struct Lexer {
 }
 
 impl Lexer {
-    /// The tokens up to the `}` that closes a group, or to the end of the path.
-    fn consume(&mut self, in_group: bool) -> Result<Vec<Tok>, String> {
+    /// The tokens up to the `}` that closes a group, or to the end of the path; `depth` is how
+    /// many groups are open.
+    fn consume(&mut self, depth: usize) -> Result<Vec<Tok>, String> {
+        let in_group = depth > 0;
         let mut toks = Vec::new();
         let mut lit = String::new();
         let flush = |lit: &mut String, toks: &mut Vec<Tok>| {
@@ -94,8 +100,11 @@ impl Lexer {
                     }));
                 }
                 '{' => {
+                    if depth >= MAX_GROUP_DEPTH {
+                        return Err(format!("Too many nested groups at index {}", self.at - 1));
+                    }
                     flush(&mut lit, &mut toks);
-                    toks.push(Tok::Group(self.consume(true)?));
+                    toks.push(Tok::Group(self.consume(depth + 1)?));
                 }
                 '}' | '(' | ')' | '[' | ']' | '+' | '?' | '!' => {
                     return Err(format!("Unexpected {c} at index {}", self.at - 1));
