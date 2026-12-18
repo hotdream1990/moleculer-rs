@@ -4,6 +4,18 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.2.0...v0.3.0) - 2026-12-18
+
+### Added
+
+- *(env)* read options from a JSON config file and select the Redis cacher by env
+- *(env)* start only the services that SERVICES names
+
+### Other
+
+- *(core)* remove the preserve-order feature
+- *(interop)* present a client certificate to a Redis TLS server that asks for one
+
 ## [0.2.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.1.0...v0.2.0) - 2026-12-18
 
 ### Added
