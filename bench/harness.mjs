@@ -13,7 +13,7 @@
 // moleculer-rs does not re-run Node.js subjects that cannot have changed. Without such a result they run.
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -131,10 +131,31 @@ async function remote(sut) {
 	return { c1, load, util, rssIdle, rssLoad, cpuPer10k: (cpu / load.ops) * 10_000 };
 }
 
+const MB = 1024 * 1024;
+
+/** Bytes of all the files under a directory, which is what a tarball or an image layer holds (`du` rounds every small file up to disk blocks). */
+function dirBytes(dir) {
+	let total = 0;
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		const path = join(dir, entry.name);
+		if (entry.isDirectory()) total += dirBytes(path);
+		else if (entry.isFile()) total += statSync(path).size;
+	}
+	return total;
+}
+
+/** What a host needs to run the subject: the program with its dependencies, and the runtime it runs on. */
 function size(sut) {
-	if (sut === "moleculer-rs") return statSync(rsBinary).size / 1024 / 1024;
-	const kb = execFileSync("du", ["-sk", join(here, "sut", sut, "node_modules")]).toString();
-	return Number(kb.split(/\s/)[0]) / 1024;
+	if (sut === "moleculer-rs") {
+		// One file holding the program, its dependencies and the Rust runtime; it needs only the C library.
+		const mb = statSync(rsBinary).size / MB;
+		return { sizeMb: mb, runtimeMb: "none", totalMb: mb };
+	}
+	const dir = join(here, "sut", sut);
+	const sizeMb = (dirBytes(join(dir, "node_modules")) + statSync(join(dir, "sut.js")).size) / MB;
+	// The least Node.js a host can run it with: the binary, without npm or the headers.
+	const runtimeMb = statSync(realpathSync(process.execPath)).size / MB;
+	return { sizeMb, runtimeMb, totalMb: sizeMb + runtimeMb };
 }
 
 const moleculer = JSON.parse(readFileSync(join(here, "sut", "moleculer-js", "node_modules", "moleculer", "package.json"))).version;
@@ -154,7 +175,7 @@ function reuse(sut) {
 	for (const name of files) {
 		const saved = JSON.parse(readFileSync(join(dir, name)));
 		const same = saved.machine === machine && saved.node === process.version && saved.moleculer === moleculer && saved.nestjs === nest && saved.secs === secs && saved.inflight === inflight && saved.clients === clients;
-		if (same && saved.results?.[sut]) return { name, numbers: saved.results[sut] };
+		if (same && saved.results?.[sut]?.totalMb != null) return { name, numbers: saved.results[sut] };
 	}
 	return null;
 }
@@ -177,7 +198,7 @@ for (const sut of Object.keys(subjects)) {
 		localCall: call.ops == null ? null : call.ops / call.secs,
 		localEmit: emit.ops / emit.secs,
 		...(await remote(sut)),
-		sizeMb: size(sut)
+		...size(sut)
 	};
 }
 
@@ -196,7 +217,9 @@ const rows = [
 	["Server CPU per 10k requests (ms)", r => r.cpuPer10k * 1000, n => fmt(n, 1), false],
 	["Server memory idle / under load (MB)", r => `${fmt(r.rssIdle, 1)} / ${fmt(r.rssLoad, 1)}`],
 	["Startup to ready (ms)", r => r.startupMs, n => fmt(n, 1), false],
-	["Size on disk (MB)", r => r.sizeMb, n => fmt(n, 1), false]
+	["Program and dependencies (MB)", r => r.sizeMb, n => fmt(n, 1), false],
+	["Runtime to install on the host (MB)", r => r.runtimeMb, n => fmt(n, 1), false],
+	["Installed in total (MB)", r => r.totalMb, n => fmt(n, 1), false]
 ];
 
 const [js, nestjs, rs] = [results["moleculer-js"], results.nestjs, results["moleculer-rs"]];
@@ -206,8 +229,8 @@ const lines = [
 	"| | moleculer-js | NestJS | moleculer-rs | rs vs js | rs vs NestJS |",
 	"|---|--:|--:|--:|--:|--:|"
 ];
-const cell = (value, format) => (value == null ? "n/a" : format(value));
-const ratio = (a, b, higherIsBetter) => (a == null || b == null ? "" : `${fmt(higherIsBetter ? b / a : a / b, 1)}x`);
+const cell = (value, format) => (value == null ? "n/a" : typeof value === "string" ? value : format(value));
+const ratio = (a, b, higherIsBetter) => (typeof a !== "number" || typeof b !== "number" ? "" : `${fmt(higherIsBetter ? b / a : a / b, 1)}x`);
 for (const [name, get, format = String, higherIsBetter, nestNote] of rows) {
 	const [a, n, b] = [get(js), get(nestjs), get(rs)];
 	const ratios = typeof a === "string" ? ["", ""] : [ratio(a, b, higherIsBetter), nestNote ? "" : ratio(n, b, higherIsBetter)];
