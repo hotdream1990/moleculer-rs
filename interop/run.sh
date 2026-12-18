@@ -34,6 +34,15 @@ if [ -z "${REDIS_URL:-}" ]; then
 fi
 sleep 0.5
 
+# JS_MOLECULER=<dir> runs the Node.js side on the Moleculer 0.14 installed in <dir>/node_modules
+# (moleculer, nats, ioredis, fastest-validator, notepack.io, msgpack5, cbor) and the Rust side on
+# protocol version 4. Only the JS side differs: JSONExt, headers and the gateway are 0.15 only.
+if [ -n "${JS_MOLECULER:-}" ]; then
+	export JS_MOLECULER PROTOCOL_VERSION=4
+	SERIALIZERS="${SERIALIZERS:-JSON MsgPack Notepack CBOR}"
+	ONLY_14=1
+fi
+
 failed=0
 # INTEROP_ONLY is an extended regex over the step names ("serializer: JSON, transporter: NATS", "gateway"...):
 # only the matching steps run, e.g. INTEROP_ONLY='transporter: (NATS|Redis)$|gateway' ./interop/run.sh
@@ -66,7 +75,7 @@ run JSON Redis "$redis_url"
 run JSON NATS "$nats_url" "" "" "$redis_url" # discovery through Redis keys
 [ -z "${ETCD_URL:-}" ] || run JSON NATS "$nats_url" "" "" "$ETCD_URL" # discovery through etcd keys (etcd3://host:2379)
 # The HTTP gateway next to moleculer-web: same routes, so every answer must match.
-if wanted "gateway"; then
+if [ -z "${ONLY_14:-}" ] && wanted "gateway"; then
 	echo "== gateway: moleculer-rs-web next to moleculer-web"
 	# Built first, so gateway.js does not wait for a compile.
 	cargo build -q --example gateway --features web || exit 1

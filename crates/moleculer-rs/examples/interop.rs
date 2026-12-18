@@ -13,7 +13,8 @@ use std::{
 
 use moleculer_rs::{
     ActionLogger, BoxFuture, Bulkhead, CallHandler, CallRequest, Chunk, EventExporter,
-    EventExporterOptions, Middleware, RetryPolicy, Serializer, Stream, Tracing, TransitLogger,
+    EventExporterOptions, Middleware, ProtocolVersion, RetryPolicy, Serializer, Stream, Tracing,
+    TransitLogger,
     amqp::Amqp,
     amqp10::Amqp10,
     etcd::EtcdDiscoverer,
@@ -151,7 +152,7 @@ impl Greeter {
 
     #[event("js.headers")]
     async fn js_headers(&self, ctx: Context) -> Result<()> {
-        let ok = ctx.header("h") == Some(json!("js"));
+        let ok = v4() || ctx.header("h") == Some(json!("js"));
         check("event headers from js", ok, ctx.headers());
         Ok(())
     }
@@ -245,6 +246,11 @@ fn tls_ca() -> Option<String> {
     std::env::var("TLS_CA").ok().filter(|ca| !ca.is_empty())
 }
 
+/// Protocol version 4 (Moleculer 0.14) has no request or event headers.
+fn v4() -> bool {
+    std::env::var("PROTOCOL_VERSION").as_deref() == Ok("4")
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -266,6 +272,12 @@ async fn main() -> Result<()> {
         .node_id("rust-node")
         .serializer(serializer)
         .request_timeout(Duration::from_secs(5))
+        // PROTOCOL_VERSION=4: the other node is Moleculer 0.14.
+        .protocol_version(if v4() {
+            ProtocolVersion::V4
+        } else {
+            ProtocolVersion::V5
+        })
         // `rust-chain.deep` calls itself until this stops it.
         .max_call_level(4)
         .metadata(Map::from_iter([("region".to_owned(), json!("test"))]))
@@ -435,7 +447,7 @@ async fn main() -> Result<()> {
     let echoed = broker.call_with("js-math.headers", json!({}), opts).await;
     let ok = echoed
         .as_ref()
-        .is_ok_and(|v| v["headers"]["h"] == "rs" && v["viaHook"] == true);
+        .is_ok_and(|v| (v4() || v["headers"]["h"] == "rs") && v["viaHook"] == true);
     check("headers to js, meta from call hook", ok, &echoed);
     let named = broker
         .mcall([("js-plain.hi", json!({})), ("js-bare-hi", json!({}))])

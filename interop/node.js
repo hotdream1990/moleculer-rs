@@ -1,6 +1,10 @@
 // Moleculer (Node.js) side of the interop check. Driven by run.sh.
 
-const { ServiceBroker, Errors, Middlewares, Strategies } = require("moleculer");
+// JS_MOLECULER: the directory of a Moleculer 0.14 install; the Rust node then speaks protocol version 4.
+const v14 = !!process.env.JS_MOLECULER;
+const { ServiceBroker, Errors, Middlewares, Strategies } = require(
+	v14 ? require("path").join(process.env.JS_MOLECULER, "node_modules", "moleculer") : "moleculer"
+);
 const Validator = require("fastest-validator");
 const { PassThrough, Readable } = require("stream");
 const { isDeepStrictEqual } = require("util");
@@ -124,8 +128,10 @@ broker.createService({
 		},
 		echo(ctx) {
 			const out = new PassThrough();
-			ctx.stream.on("data", chunk => out.write(Buffer.from(chunk.toString().toUpperCase())));
-			ctx.stream.on("end", () => out.end());
+			// 0.14 hands the request stream over as `ctx.params`.
+			const input = v14 ? ctx.params : ctx.stream;
+			input.on("data", chunk => out.write(Buffer.from(chunk.toString().toUpperCase())));
+			input.on("end", () => out.end());
 			return out;
 		}
 	},
@@ -153,7 +159,8 @@ broker.createService({
 			quirkSeen = ctx.eventName;
 		},
 		"rust.headers"(ctx) {
-			check("event headers from rust", ctx.headers.h === "rs", ctx.headers);
+			// Protocol version 4 has no headers.
+			check("event headers from rust", v14 || ctx.headers.h === "rs", ctx.headers);
 		},
 		"rust.broadcast"(ctx) {
 			check("broadcast rust.broadcast received", ctx.eventType === "broadcast", ctx.eventType);
@@ -461,6 +468,8 @@ async function listChecks() {
 
 async function sharedServiceChecks() {
 	for (const node of ["js-node", "rust-node"]) {
+		// Moleculer 0.14 lists only the first node's actions of a shared service; 0.15 (and Rust) merge them.
+		if (v14 && node === "js-node") continue;
 		const list = await ask("$node.services", { skipInternal: true, withActions: true }, node);
 		const item = list.find(i => i.name === "shared-eq");
 		const ok = item && same(sorted(item.nodes), ["js-node", "rust-node"]) && same(sorted(Object.keys(item.actions)), ["shared-eq.fromJs", "shared-eq.fromRust"]);
@@ -686,7 +695,7 @@ async function tracingChecks() {
 	}
 
 	const echoed = await broker.call("rust-greeter.headers", {}, { headers: { h: "js" } });
-	check("headers to rust, locals from a hook", echoed.headers.h === "js" && echoed.local === true, echoed);
+	check("headers to rust, locals from a hook", (v14 || echoed.headers.h === "js") && echoed.local === true, echoed);
 	await broker.waitForServices(["rust-typed"], 5000);
 	check("retry by the Rust action's policy", (await broker.call("rust-greeter.once")) === 2);
 
@@ -736,8 +745,11 @@ async function tracingChecks() {
 	);
 
 	const upload = Readable.from([Buffer.from("ab"), Buffer.from("cd")], { objectMode: false });
-	const uploaded = await broker.call("rust-greeter.upload", { name: "f" }, { stream: upload });
-	check("stream to rust", uploaded.name === "f" && uploaded.size === 4 && uploaded.text === "abcd", uploaded);
+	// In 0.14 the stream is the call's params and the rest rides in meta.
+	const uploaded = v14
+		? await broker.call("rust-greeter.upload", upload, { meta: { name: "f" } })
+		: await broker.call("rust-greeter.upload", { name: "f" }, { stream: upload });
+	check("stream to rust", (v14 || uploaded.name === "f") && uploaded.size === 4 && uploaded.text === "abcd", uploaded);
 
 	const download = await broker.call("rust-greeter.download");
 	const parts = [];
