@@ -28,6 +28,8 @@ const PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
 /// Gives up a first connect that hangs; the node tries again.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
+const DEFAULT_MAX_PACKET_SIZE: usize = 16 * 1024 * 1024;
+
 /// Kafka transporter, wire-compatible with the Moleculer JS `KafkaTransporter`.
 ///
 /// Every topic has one partition. Each node reads all its topics from the latest offset,
@@ -35,8 +37,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct Kafka {
     brokers: Vec<String>,
     replication_factor: i16,
+    max_packet_size: usize,
     #[cfg(feature = "tls")]
     tls: Option<tls::Files>,
+    /// An `ssl://` or `kafkas://` broker, which only the `tls` feature can honour.
+    #[cfg(not(feature = "tls"))]
+    tls_requested: bool,
     session: Arc<Mutex<Option<Arc<Session>>>>,
     cluster: Arc<Mutex<Option<Cluster>>>,
     supervisor: Arc<Mutex<Option<JoinHandle<()>>>>,
@@ -49,6 +55,9 @@ impl Kafka {
     /// With the `tls` feature, `ssl://` or `kafkas://` turns TLS on.
     pub fn new(brokers: impl AsRef<str>) -> Self {
         let brokers_src = brokers.as_ref();
+        let tls_requested = ["ssl://", "kafkas://"]
+            .iter()
+            .any(|p| brokers_src.contains(p));
         let brokers = brokers_src
             .split(',')
             .map(|b| b.trim().trim_start_matches("kafka://"))
@@ -62,11 +71,11 @@ impl Kafka {
         Self {
             brokers,
             replication_factor: 1,
+            max_packet_size: DEFAULT_MAX_PACKET_SIZE,
             #[cfg(feature = "tls")]
-            tls: ["ssl://", "kafkas://"]
-                .iter()
-                .any(|p| brokers_src.contains(p))
-                .then(Default::default),
+            tls: tls_requested.then(Default::default),
+            #[cfg(not(feature = "tls"))]
+            tls_requested,
             session: Arc::default(),
             cluster: Arc::default(),
             supervisor: Arc::default(),
@@ -78,6 +87,14 @@ impl Kafka {
     #[must_use]
     pub fn replication_factor(mut self, factor: i16) -> Self {
         self.replication_factor = factor;
+        self
+    }
+
+    /// Largest incoming record to accept, in bytes (default 16 MiB, `0` means no limit). The
+    /// fetches are capped at this size, and a larger record is skipped (logged at warn).
+    #[must_use]
+    pub fn max_packet_size(mut self, bytes: usize) -> Self {
+        self.max_packet_size = bytes;
         self
     }
 
@@ -117,9 +134,17 @@ impl Kafka {
 
     /// How to reach the brokers.
     fn connector(&self) -> Result<Connector> {
+        // Without the feature an `ssl://` broker would be reached in plaintext.
+        #[cfg(not(feature = "tls"))]
+        if self.tls_requested {
+            return Err(kafka_error(
+                "ssl:// and kafkas:// brokers need the `tls` feature of moleculer-rs-transporter-kafka",
+            ));
+        }
         Ok(Connector {
             brokers: self.brokers.clone(),
             replication_factor: self.replication_factor,
+            max_packet_size: self.max_packet_size,
             #[cfg(feature = "tls")]
             tls: self.tls.as_ref().map(tls::client_config).transpose()?,
         })

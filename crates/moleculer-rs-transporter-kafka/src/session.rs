@@ -41,6 +41,8 @@ const MAX_BACKOFF: Duration = Duration::from_secs(2);
 pub(crate) struct Connector {
     pub(crate) brokers: Vec<String>,
     pub(crate) replication_factor: i16,
+    /// Largest record to deliver; 0 means no limit.
+    pub(crate) max_packet_size: usize,
     #[cfg(feature = "tls")]
     pub(crate) tls: Option<Arc<rustls::ClientConfig>>,
 }
@@ -119,6 +121,7 @@ impl Session {
                 *kind,
                 cursor.clone(),
                 incoming.clone(),
+                connector.max_packet_size,
             )));
         }
         Ok(Session {
@@ -160,19 +163,39 @@ pub(crate) fn unreachable(err: &KafkaError) -> bool {
 }
 
 /// Delivers every record of a topic from the cursor on. A failed fetch ends the rskafka stream,
-/// so it is started again from the offset after the last record.
-async fn read(part: Arc<PartitionClient>, kind: PacketType, cursor: Cursor, incoming: Incoming) {
+/// so it is started again from the offset after the last record. A record above
+/// `max_packet_size` (0: no limit) is skipped; the fetches are capped at that size too, but a
+/// broker returns a first record that is larger.
+async fn read(
+    part: Arc<PartitionClient>,
+    kind: PacketType,
+    cursor: Cursor,
+    incoming: Incoming,
+    max_packet_size: usize,
+) {
     loop {
         let next = cursor.load(Ordering::Acquire);
-        let mut stream = StreamConsumerBuilder::new(part.clone(), StartOffset::At(next))
-            .with_max_wait_ms(FETCH_MAX_WAIT_MS)
-            .build();
+        let mut builder = StreamConsumerBuilder::new(part.clone(), StartOffset::At(next))
+            .with_max_wait_ms(FETCH_MAX_WAIT_MS);
+        if max_packet_size > 0 {
+            let max = i32::try_from(max_packet_size).unwrap_or(i32::MAX);
+            builder = builder.with_max_batch_size(max.max(2));
+        }
+        let mut stream = builder.build();
         while let Some(item) = stream.next().await {
             match item {
                 Ok((record, _)) => {
                     cursor.store(record.offset + 1, Ordering::Release);
                     if let Some(value) = record.record.value {
-                        incoming(kind, &value);
+                        if max_packet_size > 0 && value.len() > max_packet_size {
+                            tracing::warn!(
+                                size = value.len(),
+                                max = max_packet_size,
+                                "Kafka record dropped: larger than max_packet_size"
+                            );
+                        } else {
+                            incoming(kind, &value);
+                        }
                     }
                 }
                 Err(err) => {
