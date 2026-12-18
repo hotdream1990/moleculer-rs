@@ -1,6 +1,7 @@
 // Shared by the exporters: span buffer with a background sender, JS-style tag flattening.
 
 use std::{
+    collections::VecDeque,
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -15,10 +16,19 @@ use tokio::{task::JoinHandle, time::MissedTickBehavior};
 /// Uploads one batch of spans.
 pub(crate) type Sender = Arc<dyn Fn(Vec<SpanData>) -> BoxFuture<()> + Send + Sync>;
 
-/// Buffers finished spans and hands them to the sender every interval.
+/// Most spans waiting for an upload; the oldest are dropped past it.
+const MAX_QUEUE: usize = 10_000;
+/// Most spans in one upload.
+const MAX_BATCH: usize = 1_000;
+/// Text a tag value (or the error) may hold; the rest is cut. Params and meta come from callers.
+const MAX_TAG_BYTES: usize = 4 * 1024;
+
+/// Buffers finished spans and hands them to the sender every interval, one batch at a time.
 pub(crate) struct Batcher {
     interval: Duration,
-    queue: Mutex<Vec<SpanData>>,
+    queue: Mutex<VecDeque<SpanData>>,
+    /// Set when spans were dropped, until the next upload round.
+    dropped: AtomicBool,
     timer: Mutex<Option<JoinHandle<()>>>,
     /// Between `start` and `stop`: otherwise nothing would ever send what is queued.
     running: AtomicBool,
@@ -29,15 +39,32 @@ impl Batcher {
         Self {
             interval,
             queue: Mutex::default(),
+            dropped: AtomicBool::new(false),
             timer: Mutex::default(),
             running: AtomicBool::new(false),
         }
     }
 
     pub fn push(&self, span: &SpanData) {
-        if self.running.load(Ordering::Acquire) {
-            lock(&self.queue).push(span.clone());
+        if !self.running.load(Ordering::Acquire) {
+            return;
         }
+        let mut span = span.clone();
+        shrink(&mut span);
+        let mut queue = lock(&self.queue);
+        if queue.len() >= MAX_QUEUE {
+            queue.pop_front();
+            if !self.dropped.swap(true, Ordering::Relaxed) {
+                tracing::warn!("tracing span queue is full, the oldest spans are dropped");
+            }
+        }
+        queue.push_back(span);
+    }
+
+    fn take_batch(&self) -> Vec<SpanData> {
+        let mut queue = lock(&self.queue);
+        let n = queue.len().min(MAX_BATCH);
+        queue.drain(..n).collect()
     }
 
     pub fn start(self: &Arc<Self>, send: Sender) {
@@ -53,9 +80,14 @@ impl Batcher {
             ticker.tick().await;
             loop {
                 ticker.tick().await;
-                let spans = std::mem::take(&mut *lock(&this.queue));
-                if !spans.is_empty() {
-                    tokio::spawn(send(spans));
+                this.dropped.store(false, Ordering::Relaxed);
+                loop {
+                    let spans = this.take_batch();
+                    if spans.is_empty() {
+                        break;
+                    }
+                    // One upload at a time: a slow backend must not pile up tasks and batches.
+                    send(spans).await;
                 }
             }
         }));
@@ -67,6 +99,52 @@ impl Batcher {
         if let Some(timer) = lock(&self.timer).take() {
             timer.abort();
         }
+    }
+}
+
+/// Cuts what a queued span holds to a bounded size: tag values and the error to
+/// `MAX_TAG_BYTES` of text each. Logs are not sent by any exporter, so they are dropped.
+fn shrink(span: &mut SpanData) {
+    span.logs.clear();
+    for value in span.tags.values_mut().chain(span.error.as_mut()) {
+        let mut budget = MAX_TAG_BYTES;
+        cut(value, &mut budget);
+    }
+}
+
+/// Keeps the first `budget` bytes of text of `v`: strings are cut, and so are the arrays and
+/// objects past the point where the budget runs out. Other values cost 8 bytes each.
+fn cut(v: &mut Value, budget: &mut usize) {
+    match v {
+        Value::String(s) => {
+            let mut end = s.len().min(*budget);
+            while !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            s.truncate(end);
+            *budget -= end;
+        }
+        Value::Array(list) => {
+            let mut keep = 0;
+            for item in list.iter_mut() {
+                if *budget == 0 {
+                    break;
+                }
+                cut(item, budget);
+                keep += 1;
+            }
+            list.truncate(keep);
+        }
+        Value::Object(map) => map.retain(|key, item| {
+            if key.len() > *budget {
+                *budget = 0;
+                return false;
+            }
+            *budget -= key.len();
+            cut(item, budget);
+            true
+        }),
+        _ => *budget = budget.saturating_sub(8),
     }
 }
 
