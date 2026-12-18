@@ -23,9 +23,12 @@ use tokio::task::JoinHandle;
 
 use links::{Attached, Link, Publisher};
 
+const DEFAULT_MAX_PACKET_SIZE: usize = 16 * 1024 * 1024;
+
 /// Redis transporter, wire-compatible with the Moleculer JS `RedisTransporter`.
 pub struct Redis {
     target: Target,
+    max_packet_size: usize,
     #[cfg(feature = "tls")]
     tls: tls::TlsFiles,
     attached: Attached,
@@ -63,11 +66,21 @@ impl Redis {
     fn with_target(target: Target) -> Self {
         Self {
             target,
+            max_packet_size: DEFAULT_MAX_PACKET_SIZE,
             #[cfg(feature = "tls")]
             tls: tls::TlsFiles::default(),
             attached: Arc::new(OnceLock::new()),
             state: Arc::default(),
         }
+    }
+
+    /// Largest incoming message to accept, in bytes (default 16 MiB, `0` means no limit). The
+    /// client library has no such limit, so a larger message is read in full, then dropped
+    /// (logged at warn).
+    #[must_use]
+    pub fn max_packet_size(mut self, bytes: usize) -> Self {
+        self.max_packet_size = bytes;
+        self
     }
 
     #[cfg(feature = "tls")]
@@ -91,6 +104,7 @@ impl Transporter for Redis {
         let slot = self.state.clone();
         let attached = self.attached.clone();
         let target = self.target.clone();
+        let max = self.max_packet_size;
         #[cfg(feature = "tls")]
         let tls = self.tls.clone();
         Box::pin(async move {
@@ -101,7 +115,7 @@ impl Transporter for Redis {
                         #[cfg(feature = "tls")]
                         &tls,
                     )?;
-                    links::connect_single(client, subscriptions, incoming, attached).await?
+                    links::connect_single(client, subscriptions, incoming, attached, max).await?
                 }
                 Target::Cluster(nodes) => {
                     let builder = || {
@@ -111,7 +125,7 @@ impl Transporter for Redis {
                             &tls,
                         )
                     };
-                    links::connect_cluster(builder, subscriptions, incoming, attached).await?
+                    links::connect_cluster(builder, subscriptions, incoming, attached, max).await?
                 }
             };
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(State { publisher, reader });
@@ -146,6 +160,9 @@ pub(crate) fn open_client(
 ) -> Result<redis::Client> {
     #[cfg(feature = "tls")]
     if let Some(certs) = tls.certs()? {
+        if !tls::is_tls_url(url) {
+            return Err(tls::plaintext_error());
+        }
         return redis::Client::build_with_tls(url, certs).map_err(redis_error);
     }
     redis::Client::open(url).map_err(redis_error)

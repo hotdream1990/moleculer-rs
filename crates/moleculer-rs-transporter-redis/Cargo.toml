@@ -12,8 +12,8 @@ authors.workspace = true
 repository.workspace = true
 
 [features]
-# `rediss://` URLs (rustls, native roots). `rediss://host/#insecure` skips verification (dev only).
-tls = ["redis/tokio-rustls-comp", "redis/tls-rustls-insecure", "dep:rustls"]
+# `rediss://` URLs (rustls, native roots). Certificates are always verified.
+tls = ["redis/tokio-rustls-comp", "dep:rustls"]
 
 [dependencies]
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }

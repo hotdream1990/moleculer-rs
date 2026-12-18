@@ -39,6 +39,16 @@ impl TlsFiles {
     }
 }
 
+/// Whether `url` is a `rediss://` one: on any other scheme the TLS options would be ignored.
+pub(crate) fn is_tls_url(url: &str) -> bool {
+    url.get(..9)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("rediss://"))
+}
+
+pub(crate) fn plaintext_error() -> moleculer_rs_core::Error {
+    redis_error("TLS options are set but the URL is not rediss://")
+}
+
 fn read(path: &Path) -> Result<Vec<u8>> {
     std::fs::read(path).map_err(|e| redis_error(format!("read {}: {e}", path.display())))
 }

@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     future::Future,
     sync::{Arc, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use futures_util::{StreamExt, future::OptionFuture, stream::BoxStream};
@@ -20,6 +20,10 @@ use crate::redis_error;
 
 /// The node table of the broker, set by `attach`.
 pub(crate) type Attached = Arc<OnceLock<Cluster>>;
+
+/// A connection that stayed up this long starts the retry back-off over; one that dropped
+/// sooner keeps it, so a server that closes us at once does not make the node flap.
+const STABLE: Duration = Duration::from_secs(10);
 
 /// ioredis' default `retryStrategy`: `min(times * 50, 2000)` ms.
 fn retry_delay(attempt: u64) -> Duration {
@@ -76,13 +80,29 @@ fn topics_and_kinds(subs: Vec<Subscription>) -> (Vec<String>, HashMap<String, Pa
     )
 }
 
+/// Whether a message of `size` bytes is over `max` (0: no limit); it is then logged.
+fn too_large(topic: &str, size: usize, max: usize) -> bool {
+    let over = max > 0 && size > max;
+    if over {
+        tracing::warn!(
+            topic,
+            size,
+            max,
+            "Redis message dropped: larger than max_packet_size"
+        );
+    }
+    over
+}
+
 /// One server: a reconnecting publisher and a dedicated pub/sub connection that is opened
-/// again, with all topics, when it closes.
+/// again, with all topics, when it closes. A message above `max_packet_size` (0: no limit) is
+/// dropped.
 pub(crate) async fn connect_single(
     client: redis::Client,
     subs: Vec<Subscription>,
     incoming: Incoming,
     attached: Attached,
+    max_packet_size: usize,
 ) -> Result<Link> {
     let publisher = ConnectionManager::new(client.clone())
         .await
@@ -91,14 +111,21 @@ pub(crate) async fn connect_single(
     let mut messages = subscribe_single(&client, &topics).await?;
     let mut check = Publisher::Single(publisher.clone());
     let reader = tokio::spawn(async move {
+        let mut attempt = 0;
         loop {
+            let up_since = Instant::now();
             while let Some(msg) = messages.next().await {
                 if let Some(kind) = kinds.get(msg.get_channel_name()) {
-                    incoming(*kind, msg.get_payload_bytes());
+                    let data = msg.get_payload_bytes();
+                    if !too_large(msg.get_channel_name(), data.len(), max_packet_size) {
+                        incoming(*kind, data);
+                    }
                 }
             }
             lost(&attached);
-            let mut attempt = 0;
+            if up_since.elapsed() >= STABLE {
+                attempt = 0;
+            }
             messages = loop {
                 sleep(retry_delay(attempt)).await;
                 attempt += 1;
@@ -140,6 +167,9 @@ pub(crate) fn cluster_builder(
     let builder = ClusterClientBuilder::new(nodes.to_vec());
     #[cfg(feature = "tls")]
     if let Some(certs) = tls.certs()? {
+        if !nodes.iter().all(|n| crate::tls::is_tls_url(n)) {
+            return Err(crate::tls::plaintext_error());
+        }
         return Ok(builder.certs(certs));
     }
     Ok(builder)
@@ -153,6 +183,7 @@ pub(crate) async fn connect_cluster(
     subs: Vec<Subscription>,
     incoming: Incoming,
     attached: Attached,
+    max_packet_size: usize,
 ) -> Result<Link> {
     let (tx, mut rx) = mpsc::unbounded_channel::<PushInfo>();
     let sub_client = builder()?
@@ -175,7 +206,10 @@ pub(crate) async fn connect_cluster(
     }
     let check = Publisher::Cluster(publisher.clone());
     let reader = tokio::spawn(async move {
-        let mut restoring: Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>> = None;
+        // The retries so far, which the restoring future hands back when it is done.
+        let mut attempt = 0;
+        let mut up_since = Instant::now();
+        let mut restoring: Option<std::pin::Pin<Box<dyn Future<Output = u64> + Send>>> = None;
         loop {
             tokio::select! {
                 push = rx.recv() => {
@@ -183,21 +217,27 @@ pub(crate) async fn connect_cluster(
                     match push.kind {
                         PushKind::Message => {
                             if let [Value::BulkString(channel), Value::BulkString(data)] = &push.data[..]
-                                && let Some(kind) = std::str::from_utf8(channel).ok().and_then(|c| kinds.get(c))
+                                && let Some((topic, kind)) = std::str::from_utf8(channel)
+                                    .ok()
+                                    .and_then(|c| kinds.get(c).map(|k| (c, k)))
+                                && !too_large(topic, data.len(), max_packet_size)
                             {
                                 incoming(*kind, data);
                             }
                         }
                         PushKind::Disconnection if restoring.is_none() => {
                             lost(&attached);
+                            if up_since.elapsed() >= STABLE {
+                                attempt = 0;
+                            }
                             let (mut sub, mut check, topics) = (sub.clone(), check.clone(), topics.clone());
+                            let mut tries = attempt;
                             restoring = Some(Box::pin(async move {
-                                let mut attempt = 0;
                                 loop {
-                                    sleep(retry_delay(attempt)).await;
-                                    attempt += 1;
+                                    sleep(retry_delay(tries)).await;
+                                    tries += 1;
                                     if check.ping().await.is_ok() && subscribe_all(&mut sub, &topics).await {
-                                        return;
+                                        return tries;
                                     }
                                 }
                             }));
@@ -205,8 +245,10 @@ pub(crate) async fn connect_cluster(
                         _ => {}
                     }
                 }
-                Some(()) = OptionFuture::from(restoring.as_mut()) => {
+                Some(tries) = OptionFuture::from(restoring.as_mut()) => {
                     restoring = None;
+                    attempt = tries;
+                    up_since = Instant::now();
                     reconnected(&attached);
                 }
             }
