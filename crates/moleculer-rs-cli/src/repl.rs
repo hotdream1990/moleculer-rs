@@ -49,7 +49,13 @@ fn help(command: Option<&String>) {
 }
 
 fn env() {
-    let mut vars: Vec<(String, String)> = std::env::vars().collect();
+    // `std::env::vars` would panic on a variable that is not UTF-8.
+    let mut vars: Vec<(String, String)> = std::env::vars_os()
+        .map(|(name, value)| {
+            let text = |s: std::ffi::OsString| s.to_string_lossy().into_owned();
+            (text(name), text(value))
+        })
+        .collect();
     vars.sort();
     for (name, value) in vars {
         println!("{name}={value}");

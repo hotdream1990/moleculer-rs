@@ -30,13 +30,30 @@ struct Cli {
 
 #[tokio::main]
 async fn main() {
-    let cli = Cli::parse_from(connect::hoist_options(std::env::args()));
+    let args = match utf8_args() {
+        Ok(args) => args,
+        Err(message) => {
+            eprintln!("error: {message}");
+            std::process::exit(2);
+        }
+    };
+    let cli = Cli::parse_from(connect::hoist_options(args));
     if let Err(message) = run(cli).await {
         if !message.is_empty() {
             eprintln!("error: {message}");
         }
         std::process::exit(1);
     }
+}
+
+/// The arguments as text; `std::env::args` would panic on one that is not UTF-8.
+fn utf8_args() -> Result<Vec<String>, String> {
+    let args = std::env::args_os().enumerate();
+    args.map(|(n, arg)| {
+        arg.into_string()
+            .map_err(|_| format!("argument {n} is not valid UTF-8"))
+    })
+    .collect()
 }
 
 async fn run(cli: Cli) -> Result<(), String> {

@@ -3,7 +3,7 @@
 //! `--a 5 --no-b --c.d x` makes `{"a":5,"b":false,"c":{"d":"x"}}`; `--#key v` is meta;
 //! `--$timeout 1000` is a call option; `--@a 5` is a param, as moleculer-cli writes it.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::Args;
 use moleculer_rs::{Map, Value};
@@ -145,7 +145,15 @@ impl Parsed {
                 .meta
                 .extend(object(parse_json(Some(need()?))?, "meta")?),
             "node" | "nodeID" => self.node = Some(need()?.to_owned()),
-            "timeout" => self.timeout = Some(Duration::from_millis(number(need()?)?)),
+            "timeout" => {
+                let timeout = Duration::from_millis(number(need()?)?);
+                // Waiting for the service adds the timeout to the clock, which panics when
+                // the sum does not fit.
+                if Instant::now().checked_add(timeout).is_none() {
+                    return Err(format!("--{name}: `{}` is too long", need()?));
+                }
+                self.timeout = Some(timeout);
+            }
             "retries" => self.retries = Some(number(need()?)?.try_into().unwrap_or(u32::MAX)),
             "group" | "groups" => self.groups.extend(need()?.split(',').map(str::to_owned)),
             "broadcast" => self.broadcast = value.is_none_or(|v| v != "false"),
