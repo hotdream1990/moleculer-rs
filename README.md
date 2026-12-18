@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/hotdream1990/moleculer-rs/blob/main/LICENSE)
 [![MSRV](https://img.shields.io/badge/rustc-1.91+-orange.svg)](https://github.com/hotdream1990/moleculer-rs/blob/main/Cargo.toml)
 
-A fast, lightweight microservices framework for Rust, wire-compatible with [Moleculer](https://moleculer.services) (protocol v5).
+A fast, lightweight microservices framework for Rust, wire-compatible with [Moleculer](https://moleculer.services) 0.15 (protocol v5) and 0.14 (protocol v4).
 
 Rust and Node.js services can share one cluster: they discover each other, call actions and exchange events over the same transporter.
 
@@ -12,11 +12,11 @@ Rust and Node.js services can share one cluster: they discover each other, call 
 
 ## Relationship to Moleculer
 
-moleculer-rs is an independent Rust implementation of the Moleculer microservices framework. It speaks Moleculer's protocol (v5) and follows Moleculer's behaviour for balancing, fault tolerance, caching and discovery. The API is written for Rust (traits, macros, typed params), not translated line by line. Parts of the code are derived from Moleculer (MIT). It is a community project and is not affiliated with MoleculerJS.
+moleculer-rs is an independent Rust implementation of the Moleculer microservices framework. It speaks Moleculer's protocol, v5 or v4, and follows Moleculer's behaviour for balancing, fault tolerance, caching and discovery. The API is written for Rust (traits, macros, typed params), not translated line by line. Parts of the code are derived from Moleculer (MIT). It is a community project and is not affiliated with MoleculerJS.
 
 ## Goals
 
-- **Compatible** with Moleculer 0.15 nodes (protocol v5), so services can move to Rust one at a time. A cluster that still runs 0.14 (protocol v4) works with `.protocol_version(ProtocolVersion::V4)`, or `MOL_TRANSIT__PROTOCOL_VERSION=4`: calls, events, streams, meta and errors are checked against 0.14.35. Version 4 has no request and event headers, and the 0.14-only Avro, ProtoBuf and Thrift serializers and the STAN transporter are not supported.
+- **Compatible** with Moleculer 0.15 (protocol v5) and 0.14 (protocol v4), so services can move to Rust one at a time. A broker speaks one version: v5 by default, v4 with `.protocol_version(ProtocolVersion::V4)` or `MOL_TRANSIT__PROTOCOL_VERSION=4`. Calls, events, streams, meta and errors are checked against 0.15.2 and 0.14.35. Version 4 has no request and event headers, and the 0.14-only Avro, ProtoBuf and Thrift serializers and the STAN transporter are not supported. A cluster that mixes 0.14 and 0.15 nodes needs the version check off on every node (`.disable_version_check(true)` or `MOL_TRANSIT__DISABLE_VERSION_CHECK=true` here, `transit.disableVersionCheck` in Moleculer); calls, events and byte streams then work across the two versions, headers do not cross, and object-mode streams and stream errors are marked in different places.
 - **Small footprint**: low memory, fast startup, a single binary.
 - **Modular**: compile only the transporters and features you enable.
 - **Typed**: action params and responses are checked at compile time.

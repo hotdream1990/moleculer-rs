@@ -20,7 +20,7 @@ cargo test --workspace --all-features
 
 - Keep code small and clear. Comment only what the code cannot say.
 - Code ported from Moleculer starts with `// Ported from moleculerjs/moleculer src/<file>.js`.
-- Never break wire compatibility with Moleculer protocol v5.
+- Never break wire compatibility with Moleculer protocol v5 and v4.
 - Use [Conventional Commits](https://www.conventionalcommits.org): `feat(core): ...`, `fix(nats): ...`.
 - One topic per pull request. Add user-facing changes to `CHANGELOG.md` under `Unreleased`.
 

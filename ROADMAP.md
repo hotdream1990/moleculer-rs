@@ -1,6 +1,6 @@
 # Roadmap
 
-Every release stays wire-compatible with Moleculer protocol v5.
+Every release stays wire-compatible with Moleculer protocol v5, and v4 for Moleculer 0.14.
 
 ## 0.1: core and NATS
 
