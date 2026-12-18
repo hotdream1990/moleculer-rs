@@ -29,6 +29,6 @@ Also: alias forms next to the string aliases (`RouteConfig::alias_spec("POST up"
 
 Limits: a request head is at most 64 KiB (Node's default is 16 KiB) and must arrive within 60 s (`headersTimeout`); the header block of a multipart part is at most 256 KiB, and the fields kept in memory 16 MiB. A JSON body with a lone surrogate escape (a cut emoji) is read with U+FFFD in its place.
 
-JSON object keys are sorted unless the core `preserve-order` feature is on, so the ETag of a body can differ from the one a moleculer-web gateway makes for the same data.
+JSON object keys are always sorted, so the ETag of a body can differ from the one a moleculer-web gateway makes for the same data.
 
 Not supported: WebSockets (moleculer-web has none either; that is moleculer-io).

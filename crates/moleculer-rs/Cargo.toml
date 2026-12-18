@@ -45,7 +45,6 @@ msgpack = ["moleculer-rs-core/msgpack"]
 cbor = ["moleculer-rs-core/cbor"]
 # Faster JSON packet reading with SIMD (see moleculer-rs-core); turn off for the smallest binary.
 simd-json = ["moleculer-rs-core/simd-json"]
-preserve-order = ["moleculer-rs-core/preserve-order"]
 # `init_logging`: console logs with the level of `LOGLEVEL` or `RUST_LOG`.
 logging = ["dep:tracing-subscriber"]
 

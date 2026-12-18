@@ -43,9 +43,8 @@ impl PartialEq for Keygen {
     }
 }
 
-/// Builds the cache key of a call, exactly as Moleculer does. Without `keys`, the key holds
-/// the whole params: it matches JS only if their object keys are sorted, or with the
-/// `preserve-order` feature.
+/// Builds the cache key of a call, as Moleculer does. Object keys are always sorted, so
+/// without `keys` it matches JS only if the params keys are sorted.
 pub(crate) fn cache_key(
     action: &str,
     opts: &CacheOptions,
