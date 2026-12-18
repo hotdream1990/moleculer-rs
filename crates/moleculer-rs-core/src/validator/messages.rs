@@ -124,6 +124,31 @@ pub(super) fn replace_all(s: &str, token: &str, repl: &str) -> String {
     out
 }
 
+/// Fills `{field}`, `{expected}` and `{actual}` in one pass over the template, so a value that
+/// holds a token, or `$`, goes in as it is and is never scanned again. fastest-validator chains
+/// three `replace` calls: a caller then makes the message grow quadratically with its input
+/// (`unique` items that read `{actual}k` turned 46 KB into 63 MB).
+fn fill(template: &str, field: &str, expected: &str, actual: &str) -> String {
+    let cap = template.len() + field.len() + expected.len() + actual.len();
+    let (mut out, mut rest) = (String::with_capacity(cap), template);
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let (value, token) = [
+            (field, "{field}"),
+            (expected, "{expected}"),
+            (actual, "{actual}"),
+        ]
+        .into_iter()
+        .find(|(_, token)| rest.starts_with(token))
+        .unwrap_or(("{", "{"));
+        out.push_str(value);
+        rest = &rest[token.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Pushes one error item: `type`, `message`, `field`, `expected`, `actual`, `label`.
 /// `None` is `undefined` (key omitted); `Some(Null)` keeps an explicit null.
 pub(super) fn fail(
@@ -148,9 +173,12 @@ pub(super) fn error_of(
     let template = custom.map_or_else(|| template(kind), String::as_str);
     let field = path.render();
     let text = |v: &Option<Value>| v.as_ref().map(js::to_string).unwrap_or_default();
-    let message = replace_all(template, "{field}", path.label.unwrap_or(&field));
-    let message = replace_all(&message, "{expected}", &text(&expected));
-    let message = replace_all(&message, "{actual}", &text(&actual));
+    let message = fill(
+        template,
+        path.label.unwrap_or(&field),
+        &text(&expected),
+        &text(&actual),
+    );
     let mut e = Map::new();
     e.insert("type".into(), json!(kind));
     e.insert("message".into(), json!(message));
