@@ -88,7 +88,7 @@ impl State {
             task.abort();
         }
         *lock(&self.broker) = None;
-        if matches!(conn, Conn::Single(_)) {
+        if conn.is_connected_single() {
             let _ = cmd("QUIT").query_async::<()>(&mut conn).await;
         }
     }

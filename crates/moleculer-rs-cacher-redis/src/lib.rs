@@ -21,6 +21,7 @@ use redis::{
     cmd,
 };
 use state::State;
+use tokio::sync::OnceCell;
 
 const SCAN_COUNT: usize = 100;
 const LOCK_TTL: Duration = Duration::from_secs(15);
@@ -54,15 +55,21 @@ impl RedisCacher {
     /// Connects to Redis, e.g. `redis://127.0.0.1:6379`. Reconnects by itself later.
     pub async fn connect(url: &str) -> Result<Self> {
         let client = Client::open(url).map_err(fail)?;
-        // A lost server fails a command after a few quick attempts, not after the library
-        // default of several seconds: until then every cached call would wait.
-        let config = ConnectionManagerConfig::new()
-            .set_number_of_retries(RECONNECT_RETRIES)
-            .set_max_delay(RECONNECT_MAX_DELAY)
-            .set_response_timeout(Some(RESPONSE_TIMEOUT));
-        let conn = ConnectionManager::new_with_config(client, config);
+        let conn = ConnectionManager::new_with_config(client, manager_config());
         let conn = conn.await.map_err(fail)?;
         Ok(Self::with_conn(Conn::Single(conn)))
+    }
+
+    /// Like [`connect`](Self::connect), but connects on first use, so it needs no `await`
+    /// (e.g. in `BrokerBuilder::from_env`). A Redis that is down then counts as a lost
+    /// connection: actions run without the cache until it answers.
+    pub fn lazy(url: &str) -> Result<Self> {
+        let client = Client::open(url).map_err(fail)?;
+        let lazy = Lazy {
+            client,
+            manager: OnceCell::new(),
+        };
+        Ok(Self::with_conn(Conn::Lazy(Arc::new(lazy))))
     }
 
     /// Connects to a Redis Cluster, as Moleculer's `cluster: { nodes }`. `nodes` are URLs of
@@ -334,13 +341,45 @@ impl Cacher for RedisCacher {
 #[derive(Clone)]
 enum Conn {
     Single(ConnectionManager),
+    Lazy(Arc<Lazy>),
     Cluster(ClusterConnection),
+}
+
+/// A single server that is connected by the first command.
+struct Lazy {
+    client: Client,
+    manager: OnceCell<ConnectionManager>,
+}
+
+impl Lazy {
+    async fn manager(&self) -> redis::RedisResult<ConnectionManager> {
+        let manager = self.manager.get_or_try_init(|| {
+            ConnectionManager::new_with_config(self.client.clone(), manager_config())
+        });
+        manager.await.cloned()
+    }
+}
+
+/// A lost server fails a command after a few quick attempts, not after the library default
+/// of several seconds: until then every cached call would wait.
+fn manager_config() -> ConnectionManagerConfig {
+    ConnectionManagerConfig::new()
+        .set_number_of_retries(RECONNECT_RETRIES)
+        .set_max_delay(RECONNECT_MAX_DELAY)
+        .set_response_timeout(Some(RESPONSE_TIMEOUT))
 }
 
 impl ConnectionLike for Conn {
     fn req_packed_command<'a>(&'a mut self, cmd: &'a Cmd) -> RedisFuture<'a, redis::Value> {
         match self {
             Self::Single(c) => c.req_packed_command(cmd),
+            Self::Lazy(l) => {
+                let l = l.clone();
+                Box::pin(async move {
+                    let mut manager = l.manager().await?;
+                    manager.req_packed_command(cmd).await
+                })
+            }
             Self::Cluster(c) => c.req_packed_command(cmd),
         }
     }
@@ -353,6 +392,13 @@ impl ConnectionLike for Conn {
     ) -> RedisFuture<'a, Vec<redis::Value>> {
         match self {
             Self::Single(c) => c.req_packed_commands(pipeline, offset, count),
+            Self::Lazy(l) => {
+                let l = l.clone();
+                Box::pin(async move {
+                    let mut manager = l.manager().await?;
+                    manager.req_packed_commands(pipeline, offset, count).await
+                })
+            }
             Self::Cluster(c) => c.req_packed_commands(pipeline, offset, count),
         }
     }
@@ -360,12 +406,22 @@ impl ConnectionLike for Conn {
     fn get_db(&self) -> i64 {
         match self {
             Self::Single(c) => c.get_db(),
+            Self::Lazy(l) => l.manager.get().map_or(0, ConnectionLike::get_db),
             Self::Cluster(c) => c.get_db(),
         }
     }
 }
 
 impl Conn {
+    /// A single server that is connected: the only kind that is told to quit.
+    fn is_connected_single(&self) -> bool {
+        match self {
+            Self::Single(_) => true,
+            Self::Lazy(l) => l.manager.initialized(),
+            Self::Cluster(_) => false,
+        }
+    }
+
     /// Deletes the keys matching `pattern`. On a cluster every master node is scanned, as
     /// Moleculer's `_clusterScanDel`; replicas would refuse the deletion.
     async fn scan_del(&mut self, pattern: &str) -> Result<()> {

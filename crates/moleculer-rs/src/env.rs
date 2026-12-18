@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    path::Path,
     str::FromStr,
     time::Duration,
 };
@@ -9,6 +10,7 @@ use std::{
 use moleculer_rs_core::{
     BrokerBuilder, Bulkhead, CircuitBreaker, CpuUsageOptions, Error, LatencyOptions, MemoryCacher,
     MemoryLruCacher, Result, RetryPolicy, Serializer, ShardOptions, Strategy, Tracing,
+    serde_json::{self, Value},
 };
 
 use crate::transporter_from_url;
@@ -32,18 +34,35 @@ use crate::transporter_from_url;
 /// not matter. It wins over the plain name, and a `MOL_` variable that matches no option is
 /// logged and ignored.
 ///
+/// The cacher is `CACHER=Memory`, `MemoryLRU`, `Redis` or a URL such as `redis://host:6379`
+/// (`Redis` needs the `redis-cacher` feature), with `CACHER_OPTIONS_TTL` (seconds),
+/// `CACHER_OPTIONS_MAXPARAMSLENGTH`, `CACHER_OPTIONS_MAX` (entries of `MemoryLRU`),
+/// `CACHER_OPTIONS_PREFIX` and `CACHER_OPTIONS_PINGINTERVAL` (Redis).
+///
+/// `MOLECULER_CONFIG` names a JSON file with the same options, as `moleculer.config.json` of
+/// the runner: `{ "nodeID": "api-1", "transporter": "nats://nats:4222", "circuitBreaker":
+/// { "enabled": true } }`. The names are the Moleculer ones; `transporter` and `cacher` may be
+/// the object form too (`{ "type": "Redis", "options": { "redis": "redis://host:6379" } }`).
+/// Environment variables win over the file. Keys that moleculer-rs has no option for are
+/// logged and ignored.
+///
 /// Empty variables are ignored. Booleans are `true`, `false`, `1` or `0`. Times are in the
 /// units of Moleculer: milliseconds, except `heartbeatInterval`, `heartbeatTimeout`,
-/// `circuitBreaker.windowTime`, `registry.strategyOptions.pingInterval` and
-/// `registry.discoverer.cleanOfflineNodesTimeout`, which are seconds.
+/// `circuitBreaker.windowTime`, `registry.strategyOptions.pingInterval`,
+/// `registry.discoverer.cleanOfflineNodesTimeout` and `cacher.options.ttl`, which are seconds.
 pub trait BrokerBuilderEnv: Sized {
-    /// A builder with the options of the environment variables. A value that does not fit
-    /// its option is an error that names the variable.
+    /// A builder with the options of the environment variables, and of the file that
+    /// `MOLECULER_CONFIG` names. A value that does not fit its option is an error that names
+    /// the variable or the key.
     fn from_env() -> Result<Self>;
 
     /// Applies the environment variables over the options already set, as the runner lets
     /// them overwrite its config file.
     fn with_env(self) -> Result<Self>;
+
+    /// Applies the JSON file at `path`, then the environment variables over it, over the
+    /// options already set. `MOLECULER_CONFIG` is not read.
+    fn with_config_file(self, path: impl AsRef<Path>) -> Result<Self>;
 }
 
 impl BrokerBuilderEnv for BrokerBuilder {
@@ -52,13 +71,21 @@ impl BrokerBuilderEnv for BrokerBuilder {
     }
 
     fn with_env(self) -> Result<Self> {
-        // `vars()` panics on a variable that is not UTF-8; such a variable is ignored here.
-        let vars = std::env::vars_os().filter_map(|(name, value)| {
-            Some((name.into_string().ok()?, value.into_string().ok()?))
-        });
-        apply(self, &mut Env::new(vars))
+        let mut env = Env::from_process();
+        if let Some(path) = env.vars.get(CONFIG_VAR).cloned() {
+            env.read_file(Path::new(&path))?;
+        }
+        apply(self, &mut env)
+    }
+
+    fn with_config_file(self, path: impl AsRef<Path>) -> Result<Self> {
+        let mut env = Env::from_process();
+        env.read_file(path.as_ref())?;
+        apply(self, &mut env)
     }
 }
+
+const CONFIG_VAR: &str = "MOLECULER_CONFIG";
 
 /// Shorter names of options, plain or as `MOL_`: `METRICS=true` for `metrics.enabled`.
 const ALIASES: [(&str, &str); 3] = [
@@ -71,10 +98,36 @@ struct Env {
     vars: HashMap<String, String>,
     /// `MOL_` variables by lower case option path: (variable, value).
     mol: HashMap<String, (String, String)>,
+    /// Entries of the config file by lower case option path: (name in the file, value).
+    file: HashMap<String, (String, String)>,
+    /// Lower case paths that an option has read, from `MOL_` variables or the file.
     used: HashSet<String>,
 }
 
 impl Env {
+    fn from_process() -> Self {
+        // `vars()` panics on a variable that is not UTF-8; such a variable is ignored here.
+        Self::new(std::env::vars_os().filter_map(|(name, value)| {
+            Some((name.into_string().ok()?, value.into_string().ok()?))
+        }))
+    }
+
+    /// Takes the options of a JSON file; the variables still win over them.
+    fn read_file(&mut self, path: &Path) -> Result<()> {
+        let shown = path.display();
+        let fail = |what: &dyn std::fmt::Display| {
+            let message = format!("Config file {shown}: {what}");
+            Error::new(message, 500, "INVALID_CONFIG")
+        };
+        let text = std::fs::read_to_string(path).map_err(|e| fail(&e))?;
+        let json: Value = serde_json::from_str(&text).map_err(|e| fail(&e))?;
+        if !json.is_object() {
+            return Err(fail(&"expected a JSON object"));
+        }
+        flatten(&json, "", &shown.to_string(), &mut self.file);
+        Ok(())
+    }
+
     fn new(vars: impl IntoIterator<Item = (String, String)>) -> Self {
         let vars: HashMap<_, _> = vars.into_iter().filter(|(_, v)| !v.is_empty()).collect();
         let mol = vars
@@ -87,18 +140,25 @@ impl Env {
         Self {
             vars,
             mol,
+            file: HashMap::new(),
             used: HashSet::new(),
         }
     }
 
-    /// The variable of an option and its value.
+    /// The variable or file key of an option and its value: a `MOL_` variable, else the plain
+    /// variable, else the file.
     fn find(&mut self, path: &str) -> Option<(String, String)> {
         let alias = ALIASES.iter().find(|(p, _)| *p == path).map(|(_, a)| *a);
         let paths = [Some(path), alias];
-        // `MOL_` paths are compared in lower case, so `MOL_NODEID` works as `MOL_NODE_ID`.
-        for path in paths.into_iter().flatten().map(str::to_lowercase) {
-            if let Some(hit) = self.mol.get(&path) {
-                self.used.insert(path);
+        // `MOL_` and file paths are compared in lower case, so `MOL_NODEID` works as
+        // `MOL_NODE_ID`.
+        let lower: Vec<String> = paths.into_iter().flatten().map(str::to_lowercase).collect();
+        // The file entry counts as read even when a variable wins over it.
+        let in_file = lower.iter().find(|p| self.file.contains_key(*p)).cloned();
+        self.used.extend(in_file.clone());
+        for path in &lower {
+            if let Some(hit) = self.mol.get(path) {
+                self.used.insert(path.clone());
                 return Some(hit.clone());
             }
         }
@@ -108,7 +168,7 @@ impl Env {
                 return Some((name, value.clone()));
             }
         }
-        None
+        in_file.and_then(|path| self.file.get(&path).cloned())
     }
 
     fn parse<T>(
@@ -158,13 +218,53 @@ impl Env {
         self.parse(path, "a number of seconds", |v| duration(v, 1.0))
     }
 
-    /// Warns about `MOL_` variables that no option read.
+    /// Warns about `MOL_` variables and file keys that no option read.
     fn warn_unused(&self) {
         for (path, (var, _)) in &self.mol {
             if !self.used.contains(path) {
                 tracing::warn!(variable = %var, option = %path, "unknown or unsupported option, ignored");
             }
         }
+        for (path, (key, _)) in &self.file {
+            if !self.used.contains(path) {
+                tracing::warn!(key = %key, "unknown or unsupported option, ignored");
+            }
+        }
+    }
+}
+
+/// Puts every scalar of `json` in `out` under its lower case dotted path, with its value as
+/// text and its name in the file (`circuitBreaker.enabled in moleculer.config.json`) for
+/// messages. A list of scalars becomes one comma separated text; `null` is skipped.
+fn flatten(json: &Value, path: &str, file: &str, out: &mut HashMap<String, (String, String)>) {
+    let text = match json {
+        Value::Object(map) => {
+            for (key, value) in map {
+                let path = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                flatten(value, &path, file, out);
+            }
+            return;
+        }
+        Value::Array(items) => {
+            let texts: Vec<_> = items.iter().filter_map(scalar_text).collect();
+            texts.join(",")
+        }
+        scalar => scalar_text(scalar).unwrap_or_default(),
+    };
+    if !text.is_empty() {
+        out.insert(path.to_lowercase(), (format!("{path} in {file}"), text));
+    }
+}
+
+fn scalar_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Bool(_) | Value::Number(_) => Some(value.to_string()),
+        _ => None,
     }
 }
 
@@ -209,19 +309,19 @@ fn general(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
     if let Some(namespace) = env.text("namespace") {
         b = b.namespace(namespace);
     }
-    if let Some(url) = env.text("transporter") {
+    // A URL or a type name, or the object form of Moleculer: `{ type, options: { url } }`.
+    let (url, options_url, kind) = (
+        env.text("transporter"),
+        env.text("transporter.options.url"),
+        env.text("transporter.type"),
+    );
+    if let Some(url) = url.or(options_url).or(kind) {
         b = b.transporter(transporter_from_url(&url)?);
     }
     if let Some((var, name)) = env.find("serializer") {
         b = b.serializer(serializer(&var, &name)?);
     }
-    if let Some((var, name)) = env.find("cacher") {
-        b = match name.to_ascii_lowercase().as_str() {
-            "memory" => b.cacher(MemoryCacher::new()),
-            "memorylru" => b.cacher(MemoryLruCacher::default()),
-            _ => return Err(invalid(&var, &name, "Memory or MemoryLRU")),
-        };
-    }
+    b = cacher(b, env)?;
     if let Some(list) = env.text("services") {
         b = b.only_services(list.split(','));
     }
@@ -247,6 +347,92 @@ fn general(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
         b = b.tracing(Tracing::default());
     }
     Ok(b)
+}
+
+/// Cacher options, `cacher.options.*`; the prefix and the ping are for Redis only.
+#[cfg_attr(not(feature = "redis-cacher"), allow(dead_code))]
+struct CacherOptions {
+    ttl: Option<Duration>,
+    max_params_length: Option<usize>,
+    max: Option<usize>,
+    prefix: Option<String>,
+    redis: Option<String>,
+    ping_interval: Option<Duration>,
+}
+
+const REDIS_URL: &str = "redis://127.0.0.1:6379";
+const CACHER_TYPES: &str = "Memory, MemoryLRU, Redis or a redis:// URL";
+
+fn cacher(b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
+    let (plain, kind) = (env.find("cacher"), env.find("cacher.type"));
+    let options = CacherOptions {
+        ttl: env.seconds("cacher.options.ttl")?.filter(|t| !t.is_zero()),
+        max_params_length: env.number("cacher.options.maxParamsLength")?,
+        max: env.number("cacher.options.max")?,
+        prefix: env.text("cacher.options.prefix"),
+        redis: env.text("cacher.options.redis"),
+        ping_interval: env.millis("cacher.options.pingInterval")?,
+    };
+    let Some((var, name)) = plain.or(kind) else {
+        return Ok(b);
+    };
+    // Memory cachers take the same two options.
+    macro_rules! memory {
+        ($cacher:expr) => {{
+            let mut cacher = $cacher;
+            if let Some(ttl) = options.ttl {
+                cacher = cacher.ttl(ttl);
+            }
+            if let Some(len) = options.max_params_length {
+                cacher = cacher.max_params_length(len);
+            }
+            b.cacher(cacher)
+        }};
+    }
+    Ok(match name.to_ascii_lowercase().as_str() {
+        "memory" => memory!(MemoryCacher::new()),
+        "memorylru" => memory!(MemoryLruCacher::new(options.max.unwrap_or(1000))),
+        "redis" => redis_cacher(
+            b,
+            &var,
+            options.redis.as_deref().unwrap_or(REDIS_URL),
+            &options,
+        )?,
+        url if url.starts_with("redis://") || url.starts_with("rediss://") => {
+            redis_cacher(b, &var, &name, &options)?
+        }
+        _ => return Err(invalid(&var, &name, CACHER_TYPES)),
+    })
+}
+
+#[cfg(feature = "redis-cacher")]
+fn redis_cacher(
+    b: BrokerBuilder,
+    _: &str,
+    url: &str,
+    options: &CacherOptions,
+) -> Result<BrokerBuilder> {
+    let mut cacher = crate::redis_cacher::RedisCacher::lazy(url)?;
+    if let Some(ttl) = options.ttl {
+        cacher = cacher.ttl(ttl);
+    }
+    if let Some(len) = options.max_params_length {
+        cacher = cacher.max_params_length(len);
+    }
+    if let Some(prefix) = &options.prefix {
+        cacher = cacher.prefix(prefix);
+    }
+    if let Some(interval) = options.ping_interval {
+        cacher = cacher.ping_interval(interval);
+    }
+    Ok(b.cacher(cacher))
+}
+
+#[cfg(not(feature = "redis-cacher"))]
+fn redis_cacher(_: BrokerBuilder, var: &str, _: &str, _: &CacherOptions) -> Result<BrokerBuilder> {
+    let message =
+        format!("The Redis cacher of {var} needs the `redis-cacher` feature of moleculer-rs.");
+    Err(Error::new(message, 500, "INVALID_CONFIG"))
 }
 
 fn serializer(var: &str, name: &str) -> Result<Serializer> {
