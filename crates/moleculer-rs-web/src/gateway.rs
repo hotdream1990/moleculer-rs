@@ -147,8 +147,8 @@ impl Gateway {
                     true => format!("[+{:.3} s]", ms / 1000.0),
                     false => format!("[+{ms:.3} ms]"),
                 };
-                let original = parts.uri.path_and_query().map_or("/", |p| p.as_str());
-                format!("<= {} {} {original} {time}", resp.status, parts.method)
+                let path = parts.uri.path();
+                format!("<= {} {} {path} {time}", resp.status, parts.method)
             });
         }
         resp
@@ -209,7 +209,6 @@ impl Gateway {
         remote: Option<SocketAddr>,
         st: &mut State,
     ) -> Result<Option<Resp>, Error> {
-        let original = parts.uri.path_and_query().map_or("/", |p| p.as_str());
         let (path, qs) = split_url(parts);
         let query = qs
             .map(|qs| parse_query(qs, &self.settings.qs_options))
@@ -235,7 +234,8 @@ impl Gateway {
         st.route = Some(route_idx);
         if route.logging {
             log_lazy(self.settings.log_request, || {
-                format!("=> {method} {original}")
+                // The query string can hold tokens: it is not logged.
+                format!("=> {method} {}", parts.uri.path())
             });
         }
         let mut body = Some(body);
