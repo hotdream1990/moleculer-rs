@@ -23,6 +23,8 @@ use tokio::task::JoinHandle;
 /// How long `disconnect` waits for the server to take the pending messages.
 const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+const DEFAULT_MAX_PACKET_SIZE: usize = 16 * 1024 * 1024;
+
 /// NATS transporter, wire-compatible with the Moleculer JS `NatsTransporter`.
 ///
 /// `user:pass@` in the URL authenticates, as in JS; [`auth`](Self::auth) and
@@ -34,6 +36,7 @@ pub struct Nats {
     ca_file: Option<PathBuf>,
     client_cert: Option<PathBuf>,
     client_key: Option<PathBuf>,
+    max_packet_size: usize,
     state: Arc<Mutex<Option<State>>>,
     cluster: Arc<Mutex<Option<Cluster>>>,
     /// Set on our own `disconnect`, so the client closing is not a lost connection.
@@ -44,6 +47,7 @@ struct State {
     /// Shared, so a publish takes one reference instead of cloning the client.
     client: Arc<async_nats::Client>,
     incoming: Incoming,
+    max_packet_size: usize,
     readers: Vec<JoinHandle<()>>,
     /// Readers of the queue-group subscriptions of `disable_balancer`.
     balanced: Vec<JoinHandle<()>>,
@@ -60,6 +64,7 @@ impl Nats {
             ca_file: None,
             client_cert: None,
             client_key: None,
+            max_packet_size: DEFAULT_MAX_PACKET_SIZE,
             state: Arc::default(),
             cluster: Arc::default(),
             closing: Arc::default(),
@@ -98,6 +103,16 @@ impl Nats {
     #[must_use]
     pub fn tls_client_key(mut self, path: impl Into<PathBuf>) -> Self {
         self.client_key = Some(path.into());
+        self
+    }
+
+    /// Largest incoming message to accept, in bytes (default 16 MiB, `0` means no limit). The
+    /// client library has no such limit, so a larger message is dropped after it was received
+    /// and reported as a `$transporter.error` event of type `messageTooLarge`; the server's own
+    /// `max_payload` is what bounds it.
+    #[must_use]
+    pub fn max_packet_size(mut self, bytes: usize) -> Self {
+        self.max_packet_size = bytes;
         self
     }
 
@@ -164,6 +179,7 @@ impl Transporter for Nats {
         let slot = self.state.clone();
         let (cluster, closing) = (self.cluster.clone(), self.closing.clone());
         let setup = self.options();
+        let max = self.max_packet_size;
         self.closing.store(false, Ordering::Release);
         Box::pin(async move {
             let reporter = cluster.clone();
@@ -195,13 +211,15 @@ impl Transporter for Nats {
                 let mut readers = Vec::with_capacity(subscriptions.len());
                 for Subscription { topic, kind } in subscriptions {
                     let subscriber = client.subscribe(topic).await.map_err(nats_error)?;
-                    readers.push(read(subscriber, kind, incoming.clone()));
+                    let limit = Limit::new(max, &reporter);
+                    readers.push(read(subscriber, kind, incoming.clone(), limit));
                 }
                 // Subscriptions must reach the server before the first DISCOVER goes out.
                 client.flush().await.map_err(nats_error)?;
                 let state = State {
                     client: Arc::new(client),
                     incoming,
+                    max_packet_size: max,
                     readers,
                     balanced: Vec::new(),
                 };
@@ -229,14 +247,15 @@ impl Transporter for Nats {
         subscriptions: Vec<BalancedSubscription>,
     ) -> BoxFuture<Result<()>> {
         let slot = self.state.clone();
+        let cluster = self.cluster.clone();
         let current = self.state().as_mut().map(|s| {
             for reader in s.balanced.drain(..) {
                 reader.abort();
             }
-            (s.client.clone(), s.incoming.clone())
+            (s.client.clone(), s.incoming.clone(), s.max_packet_size)
         });
         Box::pin(async move {
-            let Some((client, incoming)) = current else {
+            let Some((client, incoming, max)) = current else {
                 return Ok(());
             };
             let mut readers = Vec::with_capacity(subscriptions.len());
@@ -250,7 +269,8 @@ impl Transporter for Nats {
                     .queue_subscribe(topic, queue)
                     .await
                     .map_err(nats_error)?;
-                readers.push(read(subscriber, kind, incoming.clone()));
+                let limit = Limit::new(max, &cluster);
+                readers.push(read(subscriber, kind, incoming.clone(), limit));
             }
             client.flush().await.map_err(nats_error)?;
             if let Some(state) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
@@ -287,14 +307,55 @@ impl Transporter for Nats {
     }
 }
 
-/// Hands every message of `subscriber` to `incoming`.
+/// The size limit of a reader and where to report a message above it.
+struct Limit {
+    max: usize,
+    cluster: Arc<Mutex<Option<Cluster>>>,
+}
+
+impl Limit {
+    fn new(max: usize, cluster: &Arc<Mutex<Option<Cluster>>>) -> Self {
+        Self {
+            max,
+            cluster: cluster.clone(),
+        }
+    }
+
+    /// Whether a message of `size` bytes is over the limit; it is then reported.
+    fn exceeded(&self, subject: &str, size: usize) -> bool {
+        if self.max == 0 || size <= self.max {
+            return false;
+        }
+        let cluster = self
+            .cluster
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(cluster) = cluster {
+            cluster.transporter_error_of(
+                "messageTooLarge",
+                &format!(
+                    "message on {subject} dropped: {size} bytes, max_packet_size {}",
+                    self.max
+                ),
+            );
+        }
+        true
+    }
+}
+
+/// Hands every message of `subscriber` to `incoming`, except those above the limit.
 fn read(
     mut subscriber: async_nats::Subscriber,
     kind: moleculer_rs_core::PacketType,
     incoming: Incoming,
+    limit: Limit,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(msg) = subscriber.next().await {
+            if limit.exceeded(&msg.subject, msg.payload.len()) {
+                continue;
+            }
             incoming(kind, &msg.payload);
         }
     })
