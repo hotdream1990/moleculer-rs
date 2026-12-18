@@ -23,6 +23,7 @@ const broker = new ServiceBroker({
 	namespace,
 	nodeID: "js-node",
 	disableBalancer: !!process.env.DISABLE_BALANCER,
+	transit: { disableVersionCheck: !!process.env.MIXED_VERSIONS },
 	registry: process.env.DISCOVERER ? { discoverer: process.env.DISCOVERER } : undefined,
 	// The Redis discoverer reads the keys once per heartbeat: keep it short in tests.
 	...(process.env.DISCOVERER ? { heartbeatInterval: 2, heartbeatTimeout: 6 } : {}),
