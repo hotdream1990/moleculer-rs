@@ -27,11 +27,13 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 const DISCONNECT_WAIT: Duration = Duration::from_secs(2);
 
 /// Consumes `queue`, handing every message to `incoming`; returns the consumer tag.
+/// A message above `max_packet_size` (0: no limit) is acknowledged and dropped.
 pub(crate) async fn consume(
     channel: &Channel,
     queue: &str,
     kind: PacketType,
     ack: bool,
+    max_packet_size: usize,
     incoming: Incoming,
 ) -> Result<String> {
     let options = BasicConsumeOptions {
@@ -43,9 +45,19 @@ pub(crate) async fn consume(
         .await
         .map_err(amqp_error)?;
     let tag = consumer.tag().to_string();
+    let queue = queue.to_owned();
     tokio::spawn(async move {
         while let Some(Ok(delivery)) = consumer.next().await {
-            incoming(kind, &delivery.data);
+            if max_packet_size > 0 && delivery.data.len() > max_packet_size {
+                tracing::warn!(
+                    queue = %queue,
+                    size = delivery.data.len(),
+                    max = max_packet_size,
+                    "AMQP message dropped: larger than max_packet_size"
+                );
+            } else {
+                incoming(kind, &delivery.data);
+            }
             if ack {
                 let _ = delivery.ack(BasicAckOptions::default()).await;
             }
@@ -116,12 +128,14 @@ async fn consume_all(
         };
         declare_queue(&channel, &queue, *kind, &target.queues).await?;
         let ack = *kind == PacketType::Request;
-        consume(&channel, &queue, *kind, ack, incoming.clone()).await?;
+        let max = target.max_packet_size;
+        consume(&channel, &queue, *kind, ack, max, incoming.clone()).await?;
     }
     let mut balanced = Vec::with_capacity(balanced_subs.len());
     for BalancedSubscription { topic, kind, .. } in balanced_subs {
         declare_balanced_queue(&channel, topic, *kind, &target.queues).await?;
-        balanced.push(consume(&channel, topic, *kind, true, incoming.clone()).await?);
+        let max = target.max_packet_size;
+        balanced.push(consume(&channel, topic, *kind, true, max, incoming.clone()).await?);
     }
     Ok((channel, bindings, balanced))
 }

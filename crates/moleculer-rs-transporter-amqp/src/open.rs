@@ -19,6 +19,15 @@ pub(crate) async fn open(target: &Target) -> Result<Connection> {
     let props = ConnectionProperties::default();
     #[cfg(feature = "tls")]
     if let Some(config) = tls_config(&target.tls)? {
+        // On amqp:// lapin would ignore the options and connect in plaintext.
+        if !url
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case("amqps://"))
+        {
+            return Err(amqp_error(
+                "TLS options are set but the URL is not amqps://",
+            ));
+        }
         let runtime = lapin::runtime::default_runtime().map_err(amqp_error)?;
         return Connection::connect_with_config(url, props, config, runtime)
             .await

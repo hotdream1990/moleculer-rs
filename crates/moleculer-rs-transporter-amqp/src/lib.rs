@@ -27,6 +27,8 @@ use moleculer_rs_core::{
 use queues::{QueueConfig, declare_balanced_queue, targeted};
 use tokio::task::JoinHandle;
 
+const DEFAULT_MAX_PACKET_SIZE: usize = 16 * 1024 * 1024;
+
 /// AMQP transporter, wire-compatible with the Moleculer JS `AmqpTransporter`.
 ///
 /// Targeted packets go to a queue named like the topic, broadcasts to a fanout exchange
@@ -39,6 +41,7 @@ pub struct Amqp {
     urls: Arc<Vec<String>>,
     attempt: Arc<AtomicUsize>,
     prefetch: u16,
+    max_packet_size: usize,
     queues: QueueConfig,
     #[cfg(feature = "tls")]
     tls: open::TlsFiles,
@@ -71,6 +74,7 @@ struct Target {
     prefix_len: usize,
     node: String,
     prefetch: u16,
+    max_packet_size: usize,
     queues: QueueConfig,
     #[cfg(feature = "tls")]
     tls: open::TlsFiles,
@@ -102,6 +106,7 @@ impl Amqp {
             urls: Arc::new(urls),
             attempt: Arc::default(),
             prefetch: 1,
+            max_packet_size: DEFAULT_MAX_PACKET_SIZE,
             queues: QueueConfig::default(),
             #[cfg(feature = "tls")]
             tls: open::TlsFiles::default(),
@@ -143,6 +148,15 @@ impl Amqp {
         self
     }
 
+    /// Largest incoming message to accept, in bytes (default 16 MiB, `0` means no limit). The
+    /// client library has no such limit, so a larger message is read in full, then dropped
+    /// (logged at warn) and acknowledged.
+    #[must_use]
+    pub fn max_packet_size(mut self, bytes: usize) -> Self {
+        self.max_packet_size = bytes;
+        self
+    }
+
     /// Time to live of the messages in event queues (JS `eventTimeToLive`, default none).
     #[must_use]
     pub fn event_time_to_live(mut self, ttl: Duration) -> Self {
@@ -177,6 +191,7 @@ impl Amqp {
             },
             node: cluster.map(Cluster::node_id).unwrap_or_default(),
             prefetch: self.prefetch,
+            max_packet_size: self.max_packet_size,
             queues: self.queues,
             #[cfg(feature = "tls")]
             tls: self.tls.clone(),
@@ -231,6 +246,7 @@ impl Transporter for Amqp {
     ) -> BoxFuture<Result<()>> {
         let slot = self.state.clone();
         let queues = self.queues;
+        let max = self.max_packet_size;
         let current = self.state().as_mut().map(|s| {
             let old = std::mem::take(&mut s.balanced);
             (s.channel.clone(), s.incoming.clone(), old)
@@ -247,7 +263,7 @@ impl Transporter for Amqp {
             let mut tags = Vec::with_capacity(subscriptions.len());
             for BalancedSubscription { topic, kind, .. } in subscriptions.clone() {
                 declare_balanced_queue(&channel, &topic, kind, &queues).await?;
-                tags.push(consume(&channel, &topic, kind, true, incoming.clone()).await?);
+                tags.push(consume(&channel, &topic, kind, true, max, incoming.clone()).await?);
             }
             if let Some(state) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                 state.balanced = tags;
