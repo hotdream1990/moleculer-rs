@@ -16,7 +16,7 @@ moleculer-rs is an independent Rust implementation of the Moleculer microservice
 
 ## Goals
 
-- **Compatible** with Moleculer 0.15 nodes (protocol v5), so services can move to Rust one at a time.
+- **Compatible** with Moleculer 0.15 nodes (protocol v5), so services can move to Rust one at a time. A cluster that still runs 0.14 (protocol v4) works with `.protocol_version(ProtocolVersion::V4)`, or `MOL_TRANSIT__PROTOCOL_VERSION=4`: calls, events, streams, meta and errors are checked against 0.14.35. Version 4 has no request and event headers, and the 0.14-only Avro, ProtoBuf and Thrift serializers and the STAN transporter are not supported.
 - **Small footprint**: low memory, fast startup, a single binary.
 - **Modular**: compile only the transporters and features you enable.
 - **Typed**: action params and responses are checked at compile time.

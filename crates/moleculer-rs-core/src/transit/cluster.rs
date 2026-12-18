@@ -11,7 +11,7 @@ use super::{lock, nodes::Node};
 use crate::{
     Result, ServiceBroker,
     broker::Inner,
-    packets::{InfoPacket, PROTOCOL_VERSION, PacketType},
+    packets::{InfoPacket, PacketType},
 };
 
 /// A node of the cluster, as the transporter sees it.
@@ -246,7 +246,7 @@ impl Cluster {
         let Some(fields) = info.as_object_mut() else {
             return;
         };
-        fields.insert("ver".into(), PROTOCOL_VERSION.into());
+        fields.insert("ver".into(), (&*transit.ver).into());
         fields.insert("sender".into(), id.into());
         match serde_json::from_value::<InfoPacket>(info.clone()) {
             Ok(packet) => broker.process_info(packet),
@@ -327,7 +327,7 @@ impl Cluster {
         let Some(transit) = broker.transit() else {
             return Err(crate::Error::server("Broker has no transporter"));
         };
-        payload.insert("ver".into(), PROTOCOL_VERSION.into());
+        payload.insert("ver".into(), (&*transit.ver).into());
         payload.insert("sender".into(), broker.node_id().into());
         transit.serializer.encode(&payload)
     }

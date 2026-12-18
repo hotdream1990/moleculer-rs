@@ -9,7 +9,8 @@ use std::{
 
 use moleculer_rs_core::{
     BrokerBuilder, Bulkhead, CircuitBreaker, CpuUsageOptions, Error, LatencyOptions, MemoryCacher,
-    MemoryLruCacher, Result, RetryPolicy, Serializer, ShardOptions, Strategy, Tracing,
+    MemoryLruCacher, ProtocolVersion, Result, RetryPolicy, Serializer, ShardOptions, Strategy,
+    Tracing,
     serde_json::{self, Value},
 };
 
@@ -499,6 +500,14 @@ fn timing(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
     }
     if let Some(on) = env.flag("transit.disableVersionCheck")? {
         b = b.disable_version_check(on);
+    }
+    let version = env.parse("transit.protocolVersion", "4 or 5", |v| match v.trim() {
+        "4" => Some(ProtocolVersion::V4),
+        "5" => Some(ProtocolVersion::V5),
+        _ => None,
+    })?;
+    if let Some(version) = version {
+        b = b.protocol_version(version);
     }
     if let Some(size) = env.number("transit.maxQueueSize")? {
         b = b.max_queue_size(size);

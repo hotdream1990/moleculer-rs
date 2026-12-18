@@ -5,7 +5,7 @@ use serde_json::json;
 use super::{lock, spawn_logged};
 use crate::{
     Error, ServiceBroker,
-    packets::{Loose, PROTOCOL_VERSION, Packet, PacketType},
+    packets::{Loose, Packet, PacketType},
 };
 
 impl ServiceBroker {
@@ -36,10 +36,10 @@ impl ServiceBroker {
                 // packet that parses, whatever its shape.
                 if !self.options().disable_version_check
                     && let Ok(Loose(any)) = transit.serializer.decode(data)
-                    && any.get("ver") != Some(&json!(PROTOCOL_VERSION))
+                    && any.get("ver") != Some(&json!(&*transit.ver))
                 {
                     let (ver, sender) = (any.get("ver"), any.get("sender"));
-                    self.transit_error(&version_mismatch(json!(sender), json!(ver)));
+                    self.transit_error(&version_mismatch(&transit.ver, json!(sender), json!(ver)));
                 }
                 return;
             }
@@ -48,9 +48,9 @@ impl ServiceBroker {
             registry.core().transit.received(kind, data.len());
         }
         let (ver, sender) = packet.header();
-        if ver != PROTOCOL_VERSION && !self.options().disable_version_check {
+        if *ver != *transit.ver && !self.options().disable_version_check {
             tracing::warn!(%sender, ver, "protocol version mismatch");
-            return self.transit_error(&version_mismatch(json!(sender), json!(ver)));
+            return self.transit_error(&version_mismatch(&transit.ver, json!(sender), json!(ver)));
         }
         if **sender == *self.node_id() {
             match &packet {
@@ -93,7 +93,7 @@ impl ServiceBroker {
 }
 
 /// `ProtocolVersionMismatchError` of a packet from `sender` with version `received`.
-fn version_mismatch(sender: serde_json::Value, received: serde_json::Value) -> Error {
-    let data = json!({ "nodeID": sender, "actual": PROTOCOL_VERSION, "received": received });
+fn version_mismatch(actual: &str, sender: serde_json::Value, received: serde_json::Value) -> Error {
+    let data = json!({ "nodeID": sender, "actual": actual, "received": received });
     Error::protocol_version_mismatch(data)
 }

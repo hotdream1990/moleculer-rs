@@ -34,7 +34,7 @@ impl BrokerMetrics {
         info(
             NODE_VERSIONS_PROTOCOL,
             "Moleculer protocol version",
-            crate::packets::PROTOCOL_VERSION,
+            crate::ProtocolVersion::V5.as_str(),
         );
         info(BROKER_NAMESPACE, "Moleculer namespace", r.namespace());
         let gauge = |name, help, labels: &[&str]| define(r, Gauge, name, help, "", labels, false);

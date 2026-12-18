@@ -34,10 +34,12 @@ impl Visitor<'_> for Ver {
     }
 
     fn visit_str<E>(self, v: &str) -> Result<Arc<str>, E> {
-        static SHARED: OnceLock<Arc<str>> = OnceLock::new();
-        match v == crate::packets::PROTOCOL_VERSION {
-            true => Ok(SHARED.get_or_init(|| v.into()).clone()),
-            false => Ok(Arc::from(v)),
+        static V4: OnceLock<Arc<str>> = OnceLock::new();
+        static V5: OnceLock<Arc<str>> = OnceLock::new();
+        match v {
+            "5" => Ok(V5.get_or_init(|| v.into()).clone()),
+            "4" => Ok(V4.get_or_init(|| v.into()).clone()),
+            _ => Ok(Arc::from(v)),
         }
     }
 

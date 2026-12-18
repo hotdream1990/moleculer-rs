@@ -14,6 +14,16 @@ use crate::{
 };
 
 const OBJECT_MODE: &str = "$streamObjectMode";
+const ERROR: &str = "$streamError";
+
+/// Where a packet carries the markers of a stream: `headers`, or `meta` in protocol version 4.
+fn markers<'a>(
+    v4: bool,
+    meta: &'a Map<String, Value>,
+    headers: &'a Map<String, Value>,
+) -> &'a Map<String, Value> {
+    if v4 { meta } else { headers }
+}
 
 /// A packet of a stream; `T` is the opening packet (seq 0).
 pub(super) enum Piece<T> {
@@ -95,13 +105,13 @@ impl Transit {
             return Some((p, None));
         }
         let id = p.id.clone();
-        let entry = streams
-            .entry(id.clone())
-            .or_insert_with(|| Inbound::new(p.sender.clone(), &p.headers));
+        let entry = streams.entry(id.clone()).or_insert_with(|| {
+            Inbound::new(p.sender.clone(), markers(self.v4, &p.meta, &p.headers))
+        });
         let piece = match (seq, p.stream) {
             (0, _) => Piece::Start(p),
             (_, Some(true)) => Piece::Chunk(p.params),
-            _ => match p.headers.get("$streamError").cloned() {
+            _ => match markers(self.v4, &p.meta, &p.headers).get(ERROR).cloned() {
                 Some(err) => Piece::Fail(serde_json::from_value(err).unwrap_or_else(Error::from)),
                 None => Piece::End,
             },
@@ -124,9 +134,9 @@ impl Transit {
             return Some((p, None));
         }
         let id = p.id.clone();
-        let entry = streams
-            .entry(id.clone())
-            .or_insert_with(|| Inbound::new(p.sender.clone(), &p.headers));
+        let entry = streams.entry(id.clone()).or_insert_with(|| {
+            Inbound::new(p.sender.clone(), markers(self.v4, &p.meta, &p.headers))
+        });
         let piece = match (seq, p.stream) {
             (0, _) => Piece::Start(p),
             (_, Some(true)) => Piece::Chunk(p.data),
@@ -217,7 +227,10 @@ pub(super) async fn pump<T: Serialize>(
 }
 
 /// Copies of a request packet carrying the stream chunks.
-pub(super) fn request_chunk(base: &RequestPacket) -> impl Fn(u64, Out) -> RequestPacket + use<> {
+pub(super) fn request_chunk(
+    base: &RequestPacket,
+    v4: bool,
+) -> impl Fn(u64, Out) -> RequestPacket + use<> {
     let mut base = base.clone();
     // Meta goes with the first packet only, as in Moleculer.
     base.meta = Map::new();
@@ -231,7 +244,8 @@ pub(super) fn request_chunk(base: &RequestPacket) -> impl Fn(u64, Out) -> Reques
             Out::End => {}
             Out::Fail(err) => {
                 let err = serde_json::to_value(err).unwrap_or_default();
-                p.headers.insert("$streamError".into(), err);
+                let marks = if v4 { &mut p.meta } else { &mut p.headers };
+                marks.insert(ERROR.into(), err);
             }
         }
         p
@@ -254,13 +268,11 @@ pub(super) fn response_chunk(base: &ResponsePacket) -> impl Fn(u64, Out) -> Resp
     }
 }
 
-/// Opens a stream on a packet: `stream`, `seq` 0 and the object mode header.
-pub(super) fn open(
-    headers: &mut Map<String, Value>,
-    stream: &Stream,
-) -> (Option<bool>, Option<u64>) {
+/// Opens a stream on a packet: `stream`, `seq` 0 and the object mode marker, put in `marks`
+/// (the packet's headers, or its meta in protocol version 4).
+pub(super) fn open(marks: &mut Map<String, Value>, stream: &Stream) -> (Option<bool>, Option<u64>) {
     if stream.object_mode() {
-        headers.insert(OBJECT_MODE.into(), Value::Bool(true));
+        marks.insert(OBJECT_MODE.into(), Value::Bool(true));
     }
     (Some(true), Some(0))
 }
@@ -271,4 +283,10 @@ pub(super) fn without_markers(mut headers: Map<String, Value>) -> Map<String, Va
         headers.remove(OBJECT_MODE);
     }
     headers
+}
+
+/// The object mode marker of a stream request in protocol version 4, which the handler must not
+/// see in its meta.
+pub(super) fn remove_marker(meta: &mut Map<String, Value>) {
+    meta.remove(OBJECT_MODE);
 }

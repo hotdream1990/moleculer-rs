@@ -12,8 +12,8 @@ use serde_json::{Map, Value};
 use tokio::sync::watch;
 
 use crate::{
-    ActionDef, BrokerBuilder, Bulkhead, Cacher, CircuitBreaker, EventDef, Middleware, RetryPolicy,
-    Strategy, Tracer,
+    ActionDef, BrokerBuilder, Bulkhead, Cacher, CircuitBreaker, EventDef, Middleware,
+    ProtocolVersion, RetryPolicy, Strategy, Tracer,
     metrics::{MetricRegistry, MetricsReporter},
     prepare::Prepared,
     registry::Registry,
@@ -43,6 +43,11 @@ pub struct BrokerOptions {
     pub disable_balancer: bool,
     /// Accepts packets of other protocol versions, as Moleculer's `disableVersionCheck`.
     pub disable_version_check: bool,
+    /// Protocol version to speak: [`ProtocolVersion::V5`] (Moleculer 0.15, the default) or
+    /// [`ProtocolVersion::V4`] (Moleculer 0.14). Moleculer rejects packets of another version
+    /// unless it has `disableVersionCheck`, so a cluster with 0.14 nodes needs `V4` here. Version
+    /// 4 has no request, response or event headers: they are not sent.
+    pub protocol_version: ProtocolVersion,
     /// Load balancing strategy.
     pub strategy: Strategy,
     /// How often to send heartbeats.
@@ -111,6 +116,7 @@ impl Default for BrokerOptions {
             prefer_local: true,
             disable_balancer: false,
             disable_version_check: false,
+            protocol_version: ProtocolVersion::default(),
             strategy: Strategy::default(),
             heartbeat_interval: Duration::from_secs(10),
             heartbeat_timeout: Duration::from_secs(30),

@@ -87,6 +87,12 @@ impl BrokerBuilder {
         self
     }
 
+    /// Speaks the protocol of Moleculer 0.14 or 0.15; see [`BrokerOptions::protocol_version`].
+    pub fn protocol_version(mut self, version: crate::ProtocolVersion) -> Self {
+        self.options.protocol_version = version;
+        self
+    }
+
     /// Leaves balancing to the transporter; see [`BrokerOptions::disable_balancer`].
     pub fn disable_balancer(mut self, disable: bool) -> Self {
         self.options.disable_balancer = disable;
@@ -372,6 +378,9 @@ impl BrokerBuilder {
         });
         if let Some(registry) = &metrics {
             middlewares.push(Arc::new(MetricsMiddleware::new(registry)));
+            if let Some(info) = registry.get(crate::metrics::constants::NODE_VERSIONS_PROTOCOL) {
+                info.set_info(&[], self.options.protocol_version.as_str());
+            }
         }
         let node_id: Arc<str> = self.options.node_id.as_str().into();
         let internal = self
@@ -403,6 +412,7 @@ impl BrokerBuilder {
                 self.serializer,
                 &self.options.namespace,
                 instance_id.clone(),
+                self.options.protocol_version,
             )
         });
         let broker = ServiceBroker(Arc::new_cyclic(|broker| Inner {

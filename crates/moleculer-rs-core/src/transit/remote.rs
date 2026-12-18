@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::{sync::oneshot, task::AbortHandle};
 
 use super::{Pending, Transit, lock, streams};
@@ -79,8 +79,19 @@ impl ServiceBroker {
         let node_id = ctx.node_id.clone();
         let meta = ctx.meta.clone();
         let regenerate = self.0.error_regenerator.clone();
-        let mut headers = ctx.meta.headers();
+        // Protocol version 4 has no headers.
+        let mut headers = match transit.v4 {
+            true => Map::new(),
+            false => ctx.meta.headers(),
+        };
+        let mut wire_meta = meta.to_map();
+        let v4 = transit.v4;
+        if v4 {
+            // A marker left in the meta by an earlier stream must not mark this call's.
+            streams::remove_marker(&mut wire_meta);
+        }
         let (stream, seq) = match &ctx.stream {
+            Some(s) if transit.v4 => streams::open(&mut wire_meta, s),
             Some(s) => streams::open(&mut headers, s),
             None => (None, None),
         };
@@ -90,7 +101,7 @@ impl ServiceBroker {
             id: ctx.id.clone(),
             action: action.clone(),
             params: ctx.params,
-            meta: meta.to_map(),
+            meta: wire_meta,
             headers,
             // Moleculer always sends a number, 0 for no timeout.
             timeout: Some(ctx.timeout.map_or(0.0, |t| t.as_secs_f64() * 1000.0)),
@@ -112,7 +123,7 @@ impl ServiceBroker {
             node => transit.send(PacketType::Request, Some(node), &packet)?,
         };
         let pump: Option<BoxFuture<()>> = ctx.stream.map(|out| {
-            let chunk = streams::request_chunk(&packet);
+            let chunk = streams::request_chunk(&packet, transit.v4);
             let pump = streams::pump(
                 self.clone(),
                 PacketType::Request,
@@ -160,7 +171,11 @@ impl ServiceBroker {
             if let Some(stream) = stream {
                 meta.set_reply(stream);
             }
-            meta.extend(res.meta);
+            let mut res_meta = res.meta;
+            if v4 {
+                streams::remove_marker(&mut res_meta);
+            }
+            meta.extend(res_meta);
             if res.success {
                 return Ok(res.data);
             }
@@ -179,7 +194,11 @@ impl ServiceBroker {
     /// wait for its answer.
     pub(super) fn handle_request(&self, p: RequestPacket, stream: Option<Stream>) {
         let (id, sender) = (p.id.clone(), p.sender.clone());
-        let meta = Meta::from_map(p.meta);
+        let mut wire_meta = p.meta;
+        if stream.is_some() {
+            streams::remove_marker(&mut wire_meta);
+        }
+        let meta = Meta::from_map(wire_meta);
         meta.set_headers(streams::without_markers(p.headers));
         let local = match self.0.stopping.load(Ordering::Acquire) {
             true => {
@@ -267,7 +286,10 @@ impl ServiceBroker {
             data,
             error,
             meta: meta.to_map(),
-            headers: meta.take_response_headers(),
+            headers: match transit.v4 {
+                true => Map::new(),
+                false => meta.take_response_headers(),
+            },
             stream: None,
             seq: None,
         };
@@ -277,7 +299,12 @@ impl ServiceBroker {
                 .await;
         };
         // Streamed answer: an opening packet, then the chunks. Boxed to keep the common path small.
-        (packet.stream, packet.seq) = streams::open(&mut packet.headers, &out);
+        let marks = if transit.v4 {
+            &mut packet.meta
+        } else {
+            &mut packet.headers
+        };
+        (packet.stream, packet.seq) = streams::open(marks, &out);
         let opening = transit.send(PacketType::Response, Some(&sender), &packet)?;
         let chunk = streams::response_chunk(&packet);
         let pump = streams::pump(self.clone(), PacketType::Response, sender, out, chunk);

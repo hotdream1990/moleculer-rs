@@ -32,7 +32,7 @@ use crate::{
     BoxFuture, Error, Result, Serializer, ServiceBroker, Transporter,
     fxhash::FxHashMap,
     metrics::MetricRegistry,
-    packets::{Header, PROTOCOL_VERSION, PacketType, ResponsePacket},
+    packets::{Header, PacketType, ProtocolVersion, ResponsePacket},
     transporter::{Incoming, Subscription},
 };
 
@@ -56,6 +56,8 @@ pub(crate) struct Transit {
     serializer: Serializer,
     prefix: String,
     ver: Arc<str>,
+    /// Version 4 (Moleculer 0.14): no headers, stream markers in `meta`.
+    v4: bool,
     instance_id: Arc<str>,
     seq: AtomicU64,
     /// Counts changes of the local services, so only the last one of a burst sends the INFO.
@@ -98,6 +100,7 @@ impl Transit {
         serializer: Serializer,
         namespace: &str,
         instance_id: Arc<str>,
+        protocol: ProtocolVersion,
     ) -> Self {
         let prefix = match namespace {
             "" => "MOL".to_owned(),
@@ -107,7 +110,8 @@ impl Transit {
             tx,
             serializer,
             prefix,
-            ver: PROTOCOL_VERSION.into(),
+            ver: protocol.as_str().into(),
+            v4: protocol == ProtocolVersion::V4,
             instance_id,
             seq: AtomicU64::new(1),
             changes: AtomicU64::new(0),

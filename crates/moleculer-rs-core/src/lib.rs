@@ -65,7 +65,7 @@ pub use middleware::{
     ActionDef, CallHandler, CallRequest, EmitHandler, EventDef, EventRequest, Middleware,
     ServiceDef, Visibility,
 };
-pub use packets::PacketType;
+pub use packets::{PacketType, ProtocolVersion};
 pub use pattern::matches as match_pattern;
 pub use serde_json::{self, Map, Value, json};
 pub use serializer::Serializer;

@@ -11,7 +11,26 @@ use crate::{
     wire::{any_obj, any_value, arc_str, flag, opt_arc_str, protocol_ver, truthy},
 };
 
-pub(crate) const PROTOCOL_VERSION: &str = "5";
+/// Version of Moleculer's protocol a node speaks. Every node of a cluster must speak the same
+/// one, unless the nodes accept packets of other versions (`disable_version_check`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProtocolVersion {
+    /// Moleculer 0.14. Packets have no `headers`; the markers of a stream travel in `meta`.
+    V4,
+    /// Moleculer 0.15.
+    #[default]
+    V5,
+}
+
+impl ProtocolVersion {
+    /// The `ver` of a packet.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::V4 => "4",
+            Self::V5 => "5",
+        }
+    }
+}
 
 /// Packet types, named by their topic command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

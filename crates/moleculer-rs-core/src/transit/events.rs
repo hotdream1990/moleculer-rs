@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use serde_json::Map;
+
 use super::Transit;
 use crate::{
     Context, EventInfo, EventType, Meta, Result, ServiceBroker,
@@ -117,7 +119,10 @@ impl ServiceBroker {
             groups,
             broadcast,
             meta: base.meta.to_map(),
-            headers: base.meta.headers(),
+            headers: match transit.v4 {
+                true => Map::new(),
+                false => base.meta.headers(),
+            },
             level: base.level,
             tracing: base.tracing,
             parent_id: base.parent_id.clone(),
