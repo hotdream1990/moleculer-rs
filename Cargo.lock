@@ -2084,7 +2084,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "moleculer-rs-cacher-redis",
  "moleculer-rs-core",
@@ -2111,7 +2111,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-bench"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "mimalloc",
  "moleculer-rs",
@@ -2120,7 +2120,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-cacher-redis"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "fastrand",
  "moleculer-rs-core",
@@ -2131,7 +2131,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "moleculer-rs",
@@ -2141,7 +2141,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",
@@ -2163,7 +2163,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-discoverer-etcd"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "etcd-client",
  "moleculer-rs-core",
@@ -2174,7 +2174,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-macros"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2183,7 +2183,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-metrics-prometheus"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "moleculer-rs-core",
  "tokio",
@@ -2192,7 +2192,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-metrics-reporters"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "gethostname",
  "moleculer-rs-core",
@@ -2205,7 +2205,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-otel"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "moleculer-rs-core",
  "opentelemetry",
@@ -2214,7 +2214,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-tracing-exporters"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-metrics-reporters",
@@ -2225,7 +2225,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-transmit"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "aes 0.9.4",
  "cbc 0.2.1",
@@ -2236,7 +2236,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-transporter-amqp"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "futures-util",
  "lapin",
@@ -2247,7 +2247,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-transporter-amqp10"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "fe2o3-amqp",
  "moleculer-rs-core",
@@ -2260,7 +2260,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-transporter-kafka"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "futures-util",
@@ -2274,7 +2274,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-transporter-mqtt"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "fastrand",
  "moleculer-rs-core",
@@ -2287,7 +2287,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-transporter-nats"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "async-nats",
  "futures-util",
@@ -2297,7 +2297,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-transporter-redis"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "futures-util",
  "moleculer-rs-core",
@@ -2310,7 +2310,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-transporter-tcp"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "fastrand",
  "moleculer-rs-core",
@@ -2322,7 +2322,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-web"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64 0.23.1",
  "brotli-decompressor",

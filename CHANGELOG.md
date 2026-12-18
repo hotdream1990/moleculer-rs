@@ -4,6 +4,21 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.4.0...v0.5.0) - 2026-12-18
+
+### Fixed
+
+- hide credentials in the transporter error
+- *(env)* no panic or credential echo on bad values
+
+### Other
+
+- *(bench)* publish the numbers after the security fixes
+- *(bench)* correct the size figures and add the Node.js runtime
+- *(interop)* name the mixed-version switch after the option it turns on
+- describe protocol versions 5 and 4 and clusters that mix them
+- *(interop)* check a cluster that mixes Moleculer 0.14 and 0.15 nodes
+
 ## [0.4.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.3.0...v0.4.0) - 2026-12-18
 
 ### Added
