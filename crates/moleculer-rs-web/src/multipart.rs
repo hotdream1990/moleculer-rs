@@ -26,21 +26,29 @@ use crate::{
 };
 
 const FIELD_SIZE: usize = 1024 * 1024;
+/// What an unset limit of `BusboyLimits` is: busboy and moleculer-web leave these unlimited, but
+/// a gateway open to the network should not take any amount of files, fields and bytes.
+const MAX_FILES: usize = 10;
+const MAX_FIELDS: usize = 100;
+const MAX_PARTS: usize = 200;
+const MAX_FILE_SIZE: u64 = 10 * 1024 * 1024;
 /// busboy's default `headerPairs`.
 const HEADER_PAIRS: usize = 2000;
 /// busboy's default `fieldNameSize`, for urlencoded forms.
 const FIELD_NAME_SIZE: usize = 100;
 
-/// Limits of a multipart request, as busboy's `limits`; `None` is unlimited.
+/// Limits of a multipart request, as busboy's `limits`. Behaviour change: busboy leaves `files`,
+/// `fields`, `parts` and `file_size` unlimited when unset, here they default to 10, 100, 200 and
+/// 10 MiB. Set `usize::MAX` (`u64::MAX` for `file_size`) to lift one.
 #[derive(Debug, Clone, Default)]
 pub struct BusboyLimits {
-    /// Most files; more are skipped.
+    /// Most files; more are skipped. Default 10.
     pub files: Option<usize>,
-    /// Most non-file fields; more are skipped.
+    /// Most non-file fields; more are skipped. Default 100.
     pub fields: Option<usize>,
-    /// Most parts, files and fields together; more are skipped.
+    /// Most parts, files and fields together; more are skipped. Default 200.
     pub parts: Option<usize>,
-    /// Bytes of one file; more fails the request with 413.
+    /// Bytes of one file; more fails the request with 413. Default 10 MiB.
     pub file_size: Option<u64>,
     /// Bytes of one field value; more is cut off. Default 1 MiB.
     pub field_size: Option<usize>,
@@ -246,7 +254,7 @@ pub(crate) async fn handle(
         return Err(client_error("File missing in the request"));
     }
     if run.files == 0 && run.has_field {
-        run.spawn(&up, merged(&Map::new(), &run.fields, up.params), None);
+        run.spawn(&up, merged(&Map::new(), up.params, &run.fields), None);
     }
     while let Some(done) = run.calls.join_next().await {
         run.record(Some(done), &up)?;
@@ -289,7 +297,7 @@ impl Run {
     async fn part(&mut self, field: &mut Field<'_>, up: &Upload<'_>) -> Result<(), Error> {
         let limits = &up.config.limits;
         self.parts += 1;
-        if limits.parts.is_some_and(|n| self.parts > n) {
+        if self.parts > limits.parts.unwrap_or(MAX_PARTS) {
             return notify(&mut self.hit_parts, &up.config.on_parts_limit);
         }
         let pairs = limits.header_pairs.unwrap_or(HEADER_PAIRS);
@@ -297,13 +305,13 @@ impl Run {
             return Ok(());
         };
         if part.mime == "application/octet-stream" || part.filename.is_some() {
-            if limits.files == Some(self.files) {
+            if self.files >= limits.files.unwrap_or(MAX_FILES) {
                 return notify(&mut self.hit_files, &up.config.on_files_limit);
             }
             self.files += 1;
             return self.file(field, part, up).await;
         }
-        if limits.fields == Some(self.field_count) {
+        if self.field_count >= limits.fields.unwrap_or(MAX_FIELDS) {
             return notify(&mut self.hit_fields, &up.config.on_fields_limit);
         }
         self.field_count += 1;
@@ -347,8 +355,8 @@ impl Run {
         put("$filename", part.filename.as_ref());
         put("$encoding", Some(&part.encoding));
         put("$mimetype", Some(&part.mime));
-        self.spawn(up, merged(&head, &self.fields, up.params), Some(stream));
-        let max = up.config.limits.file_size;
+        self.spawn(up, merged(&head, up.params, &self.fields), Some(stream));
+        let max = up.config.limits.file_size.unwrap_or(MAX_FILE_SIZE);
         let mut size = 0u64;
         loop {
             let chunk = tokio::select! {
@@ -368,10 +376,10 @@ impl Run {
                 }
             };
             size += chunk.len() as u64;
-            let over = max.is_some_and(|max| size > max);
-            let keep = match max {
-                Some(max) if over => chunk.len() - (size - max) as usize,
-                _ => chunk.len(),
+            let over = size > max;
+            let keep = match over {
+                true => chunk.len() - (size - max) as usize,
+                false => chunk.len(),
             };
             self.send(&tx, chunk.slice(..keep), up).await?;
             if over {
@@ -495,14 +503,15 @@ fn extended_filename(disposition: &str) -> Option<String> {
     }
 }
 
-/// `_.defaultsDeep(head, fields, params)` for flat maps: the first one to have a key wins.
+/// `_.defaultsDeep(head, params, fields)` for flat maps: the first one to have a key wins. The
+/// path and query params beat the fields, as they beat the body of every other parser.
 fn merged(
     head: &Map<String, Value>,
-    fields: &Map<String, Value>,
     params: &Map<String, Value>,
+    fields: &Map<String, Value>,
 ) -> Map<String, Value> {
     let mut out = head.clone();
-    for (key, value) in fields.iter().chain(params) {
+    for (key, value) in params.iter().chain(fields) {
         out.entry(key.clone()).or_insert_with(|| value.clone());
     }
     out
@@ -547,7 +556,7 @@ async fn url_fields(
     let cut =
         |raw: &[u8], max: usize| String::from_utf8_lossy(&raw[..raw.len().min(max)]).into_owned();
     let pairs = bytes.split(|&b| b == b'&').filter(|p| !p.is_empty());
-    let max_fields = limits.fields.unwrap_or(usize::MAX);
+    let max_fields = limits.fields.unwrap_or(MAX_FIELDS);
     if pairs.clone().nth(max_fields).is_some() {
         notify(&mut false, &config.on_fields_limit)?;
     }
