@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::{
     ActionDef, ActionHandler, Error, EventDef, EventHandler, FallbackHandler, Result, Strategy,
     fault::Circuit,
-    fxhash::FxHashMap,
+    fxhash::NameMap,
     pattern::matches,
     strategy::{Hint, Watch},
 };
@@ -198,11 +198,11 @@ struct EventList {
 /// Immutable lookup tables, swapped as a whole on every change.
 #[derive(Default)]
 struct Catalog {
-    actions: FxHashMap<Arc<str>, EndpointList<ActionEndpoint>>,
+    actions: NameMap<Arc<str>, EndpointList<ActionEndpoint>>,
     events: Vec<EventList>,
     /// Positions in `events` of the lists named without `*` or `?`, by name: such a name
     /// matches only itself.
-    exact: FxHashMap<Arc<str>, Vec<usize>>,
+    exact: NameMap<Arc<str>, Vec<usize>>,
     /// Positions in `events` of the lists named with a wildcard, each tested on its own.
     wild: Vec<usize>,
 }
@@ -275,7 +275,7 @@ impl Registry {
                 None => {}
             }
         }
-        let new_lists: FxHashMap<_, _> = (catalog.events.iter())
+        let new_lists: NameMap<_, _> = (catalog.events.iter())
             .map(|l| ((&*l.name, &*l.group), l))
             .collect();
         for old in &old.events {
@@ -465,7 +465,7 @@ impl std::ops::Deref for EventTargets {
 fn build(services: &[ServiceEntry]) -> Catalog {
     let mut catalog = Catalog::default();
     // Where each event name and group went, so a rebuild does not search the lists per endpoint.
-    let mut event_at: FxHashMap<(&str, &str), usize> = FxHashMap::default();
+    let mut event_at: NameMap<(&str, &str), usize> = NameMap::default();
     for svc in services {
         for ep in &svc.actions {
             let list = match catalog.actions.get_mut(&*ep.def.name) {

@@ -1,9 +1,15 @@
-//! Fx hash, as in rustc: much faster than SipHash for short keys such as action names.
-//! Only for keys the cluster controls; it does not resist crafted collisions.
+//! Hash maps for the registry. `FxHashMap` (Fx hash, as in rustc) is much faster than SipHash for
+//! short keys, but has no secret: use it only for keys this node generates. `NameMap` is for
+//! names a peer chooses, which could otherwise be crafted to collide.
 
 use std::hash::{BuildHasherDefault, Hasher};
 
 const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+
+/// `HashMap` for keys a peer chooses (action and event names). Foldhash is seeded randomly for
+/// each map, so colliding names cannot be planned, and costs about as much as Fx.
+pub(crate) type NameMap<K, V> =
+    std::collections::HashMap<K, V, foldhash::fast::SeedableRandomState>;
 
 /// `HashMap` with the Fx hasher.
 pub(crate) type FxHashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<FxHasher>>;

@@ -35,6 +35,7 @@ base64 = "0.23"
 cbc = { version = "0.2", features = ["alloc"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 fastrand = "2.5"
+foldhash = "0.2"
 flate2 = "1.1"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 gethostname = "1.1"

@@ -65,6 +65,7 @@ pub(crate) struct Transit {
     changes: AtomicU64,
     /// TCP transporter port, 0 when unset.
     port: AtomicU16,
+    /// Keyed by request ids this node generates, so Fx is safe here.
     pending: Mutex<FxHashMap<Arc<str>, Pending>>,
     req_streams: Mutex<HashMap<Arc<str>, streams::Inbound<crate::packets::RequestPacket>>>,
     res_streams: Mutex<HashMap<Arc<str>, streams::Inbound<ResponsePacket>>>,

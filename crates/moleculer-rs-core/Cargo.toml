@@ -24,6 +24,7 @@ cbor = ["dep:ciborium"]
 arc-swap.workspace = true
 base64.workspace = true
 fastrand.workspace = true
+foldhash.workspace = true
 futures-util.workspace = true
 gethostname.workspace = true
 md5.workspace = true
