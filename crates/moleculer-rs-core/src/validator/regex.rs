@@ -209,7 +209,12 @@ impl Compiler {
             Ok(())
         };
         for _ in 0..min {
+            let before = self.prog.len();
             iteration(self, false)?;
+            // An iteration that emits nothing, as `(?:)` does, leaves every other one empty too.
+            if self.prog.len() == before {
+                break;
+            }
         }
         let split = |first: usize, out: usize| match greedy {
             true => Inst::Split(first, out),
@@ -287,6 +292,16 @@ fn check_flags(flags: &str) -> Res {
     }
 }
 
+/// Whether the program starts with `^`, after any lookarounds: they only look, so the start
+/// of the text still decides, as in the `currency` rule's `(?=.*\d)^`.
+fn starts_at_bol(prog: &[Inst]) -> bool {
+    let mut pc = 0;
+    while let Some(Inst::Look { end, .. }) = prog.get(pc) {
+        pc = *end;
+    }
+    matches!(prog.get(pc), Some(Inst::Bol))
+}
+
 impl Regex {
     pub fn new(source: &str, flags: &str) -> Result<Self, String> {
         check_flags(flags)?;
@@ -308,7 +323,7 @@ impl Regex {
         compiler.push(Inst::Match).map_err(invalid)?;
         let multiline = has('m');
         Ok(Self {
-            anchored: !multiline && matches!(compiler.prog.first(), Some(Inst::Bol)),
+            anchored: !multiline && starts_at_bol(&compiler.prog),
             prog: compiler.prog,
             sets: compiler.sets,
             slots: compiler.next_slot,
