@@ -193,7 +193,7 @@ impl Cors {
 }
 
 /// Rate limit of a route, counted per key in memory. Defaults: 30 requests per minute, no
-/// headers, keyed by `X-Forwarded-For` or the client address.
+/// headers, keyed by the last address of `X-Forwarded-For` or the client address.
 #[derive(Clone)]
 pub struct RateLimit {
     /// Window length.
@@ -204,6 +204,12 @@ pub struct RateLimit {
     pub headers: bool,
     /// Custom key function.
     pub key: Option<RateLimitKey>,
+    /// Key on the last address of `X-Forwarded-For` (the one a reverse proxy appends) when it is
+    /// a valid IP address. Default: true, as in moleculer-web, but only the last entry is read,
+    /// where moleculer-web keys on the whole header. A gateway that clients reach directly must
+    /// set this to false: the header is then ignored and the key is the peer address, otherwise
+    /// a client sets its own key.
+    pub trust_forwarded_for: bool,
     /// Makes the store of the counters, as moleculer-web's `StoreFactory`; in memory when unset.
     pub store: Option<StoreFactory>,
 }
@@ -215,6 +221,7 @@ impl Default for RateLimit {
             limit: 30,
             headers: false,
             key: None,
+            trust_forwarded_for: true,
             store: None,
         }
     }

@@ -134,7 +134,7 @@ impl Limiter {
     pub(crate) async fn hit(&self, req: &Request, out: &mut HeaderMap) -> Result<(), Error> {
         let key = match &self.opts.key {
             Some(key) => key(req),
-            None => default_key(req),
+            None => default_key(req, self.opts.trust_forwarded_for),
         };
         let Some(key) = key.filter(|k| !k.is_empty()) else {
             return Ok(());

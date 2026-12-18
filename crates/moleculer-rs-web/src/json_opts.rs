@@ -318,7 +318,11 @@ pub(crate) fn cors(v: &Value) -> Result<Cors, Error> {
 
 /// `rateLimit`.
 pub(crate) fn rate_limit(v: &Value) -> Result<RateLimit, Error> {
-    let o = object("route.rateLimit", v, &["window", "limit", "headers"])?;
+    let o = object(
+        "route.rateLimit",
+        v,
+        &["window", "limit", "headers", "trustForwardedFor"],
+    )?;
     let mut r = RateLimit::default();
     if let Some(v) = get(o, "window") {
         r.window = Duration::from_millis(uint("route.rateLimit.window", v)?);
@@ -328,6 +332,9 @@ pub(crate) fn rate_limit(v: &Value) -> Result<RateLimit, Error> {
     }
     if let Some(v) = get(o, "headers") {
         r.headers = flag("route.rateLimit.headers", v)?;
+    }
+    if let Some(v) = get(o, "trustForwardedFor") {
+        r.trust_forwarded_for = flag("route.rateLimit.trustForwardedFor", v)?;
     }
     Ok(r)
 }

@@ -1,6 +1,6 @@
 // Helpers of a request: the URL, the `Request` hooks see, the rate limit key and logging.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use hyper::{HeaderMap, http::request::Parts};
 use moleculer_rs_core::{Map, Value};
@@ -8,19 +8,23 @@ use tracing::Level;
 
 use crate::settings::Request;
 
-/// `X-Forwarded-For`, else the client address. Repeated headers join with a comma, as in Node.
-pub(crate) fn default_key(req: &Request) -> Option<String> {
-    let forwarded: Vec<&str> = req
-        .headers
-        .get_all("x-forwarded-for")
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .collect();
-    let forwarded = forwarded.join(", ");
-    match forwarded.is_empty() {
-        false => Some(forwarded),
-        true => req.remote_addr.map(|a| a.ip().to_string()),
+/// The rate limit key: the client address a reverse proxy put last in `X-Forwarded-For`, else
+/// the peer address. Only the last entry is used: the proxy appends it, while the client can
+/// send any text before it, so keying on the whole header lets a random value skip the limit.
+/// With `trust_forwarded_for` off the header is ignored.
+pub(crate) fn default_key(req: &Request, trust_forwarded_for: bool) -> Option<String> {
+    let forwarded = trust_forwarded_for.then(|| last_forwarded(&req.headers));
+    match forwarded.flatten() {
+        Some(ip) => Some(ip.to_string()),
+        None => req.remote_addr.map(|a| a.ip().to_string()),
     }
+}
+
+/// The last entry of `X-Forwarded-For`, when it is an IP address. Repeated headers join with a
+/// comma, as in Node, so the last entry is the last one of the last line.
+fn last_forwarded(headers: &HeaderMap) -> Option<IpAddr> {
+    let line = headers.get_all("x-forwarded-for").iter().next_back()?;
+    line.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
 }
 
 pub(crate) fn log_at(level: Level, msg: &str) {
