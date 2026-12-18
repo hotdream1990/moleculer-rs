@@ -5,6 +5,8 @@ use std::time::Duration;
 use clap::{Args, ValueEnum};
 use moleculer_rs::{BrokerBuilder, BrokerOptions, Serializer, ServiceBroker, tcp::TcpOptions};
 
+use crate::sanitize::redact;
+
 const DEFAULT_TRANSPORTER: &str = "nats://127.0.0.1:4222";
 
 /// Serializer names, as in Moleculer.
@@ -38,6 +40,8 @@ pub struct ConnectOpts {
         short,
         global = true,
         env = "TRANSPORTER",
+        // The URL may carry a password, and `--help` would print it.
+        hide_env_values = true,
         default_value = DEFAULT_TRANSPORTER
     )]
     pub transporter: String,
@@ -131,7 +135,7 @@ fn with_transporter(builder: BrokerBuilder, url: &str) -> Result<BrokerBuilder, 
         "amqp10" | "amqp10s" => builder.transporter(moleculer_rs::amqp10::Amqp10::new(url)),
         "kafka" | "kafkas" => builder.transporter(moleculer_rs::kafka::Kafka::new(url)),
         "tcp" => builder.transporter(moleculer_rs::tcp::Tcp::new(tcp_options(url))),
-        _ => return Err(format!("unsupported transporter: {url}")),
+        _ => return Err(format!("unsupported transporter: {}", redact(url))),
     })
 }
 

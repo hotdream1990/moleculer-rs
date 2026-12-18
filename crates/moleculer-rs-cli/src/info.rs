@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, time::Duration};
 
 use moleculer_rs::{CallOptions, ServiceBroker, Value, json};
 
-use crate::connect::ConnectOpts;
+use crate::{connect::ConnectOpts, sanitize::redact};
 
 const PING_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -51,7 +51,7 @@ pub async fn info(broker: &ServiceBroker, opts: &ConnectOpts) -> Result<(), Stri
             namespace
         },
     );
-    show("Transporter:", opts.transporter_url());
+    show("Transporter:", redact(&opts.transporter_url()));
     show("Serializer:", opts.serializer_name());
     show(
         "Strategy:",

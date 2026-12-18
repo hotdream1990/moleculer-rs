@@ -10,6 +10,7 @@ use crate::{
     commands::{self, Command},
     connect::ConnectOpts,
     listener::{ListenerCmd, Listeners},
+    sanitize::{env_value, printable},
     words::split,
 };
 
@@ -39,7 +40,7 @@ fn help(command: Option<&String>) {
     let Some(name) = command else {
         let _ = Line::command().print_help();
         println!("\n  cls         clear the screen");
-        println!("  env         list the environment variables");
+        println!("  env         list the environment variables, secrets masked");
         println!("  exit, quit, q  leave the REPL");
         return;
     };
@@ -58,7 +59,7 @@ fn env() {
         .collect();
     vars.sort();
     for (name, value) in vars {
-        println!("{name}={value}");
+        println!("{name}={}", env_value(&name, &value));
     }
 }
 
@@ -115,7 +116,7 @@ pub async fn run(broker: &ServiceBroker, opts: &ConnectOpts) -> Result<(), Strin
         if let Err(e) = result
             && !e.is_empty()
         {
-            eprintln!("error: {e}");
+            eprintln!("error: {}", printable(&e));
         }
     }
 }
