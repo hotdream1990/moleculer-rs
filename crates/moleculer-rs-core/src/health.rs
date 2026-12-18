@@ -60,7 +60,8 @@ pub(crate) fn status() -> Value {
             "pid": std::process::id(),
             "memory": { "rss": rss },
             "uptime": STARTED.get().map_or(0.0, |s| s.elapsed().as_secs_f64()),
-            "argv": std::env::args().collect::<Vec<_>>(),
+            // Not the real arguments: they can hold secrets and any peer can ask for this.
+            "argv": [],
         },
         "client": crate::transit::client_info(),
         "net": { "ip": primary_ip().into_iter().collect::<Vec<_>>() },

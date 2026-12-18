@@ -1,6 +1,8 @@
 // Ported from moleculerjs/moleculer src/metrics/commons.js
 // Process and OS metrics from std and Linux /proc. Values that need native calls (network
 // interfaces, V8 heap, timezone offset) are left out; /proc based ones are missing elsewhere.
+// The process arguments, user name and home directory are not exported: they can hold secrets
+// and every reporter and `$node.metrics` would pass them on.
 
 use std::{
     fs,
@@ -57,18 +59,6 @@ impl Common {
                 define(r, Info, name, help, "", &[], false).set_info(&[], value);
             }
         };
-        let args = define(
-            r,
-            Info,
-            PROCESS_ARGUMENTS,
-            "Process arguments",
-            "",
-            &["index"],
-            false,
-        );
-        for (i, arg) in std::env::args().enumerate() {
-            args.set_info(&[("index", &i.to_string())], arg);
-        }
         set_info(
             PROCESS_PID,
             "Process PID",
@@ -88,9 +78,6 @@ impl Common {
         set_info(PROCESS_PPID, "Process parent PID", ppid.map(str::to_owned));
         set_info(OS_USER_UID, "UID", field("Uid", 0));
         set_info(OS_USER_GID, "GID", field("Gid", 0));
-        let var = |k| std::env::var(k).ok();
-        set_info(OS_USER_USERNAME, "Username", var("USER"));
-        set_info(OS_USER_HOMEDIR, "User's home directory", var("HOME"));
         let ostype = proc("/proc/sys/kernel/ostype").map(|s| s.trim().to_owned());
         set_info(
             OS_TYPE,
