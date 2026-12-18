@@ -96,11 +96,12 @@ impl ApiGateway {
         );
         let list = list_aliases::action(&self.server);
         let changed = auto_aliases::event(&self.server, self.settings.debounce_time);
+        let visibility = route_actions::visibility(self.settings.remote_route_actions);
         Service::new(self.settings.name)
             .action(rest)
             .action(list)
-            .action(route_actions::add(&self.server))
-            .action(route_actions::remove(&self.server))
+            .action(route_actions::add(&self.server, visibility))
+            .action(route_actions::remove(&self.server, visibility))
             .event(changed)
             .on_started(move |broker| {
                 let start = start.clone();

@@ -77,6 +77,10 @@ pub struct Settings {
     pub request_timeout: Duration,
     /// Options of the query string parser (moleculer-web's `qsOptions`).
     pub qs_options: QsOptions,
+    /// Let other nodes call the `addRoute` and `removeRoute` actions. Default: false, so both are
+    /// `Protected` and only services on this node (and `ApiGateway::handle()`) can change the
+    /// routes; moleculer-web leaves both public, so any node of the cluster can.
+    pub remote_route_actions: bool,
     pub(crate) middlewares: Vec<Middleware>,
     pub(crate) on_error: Option<OnError>,
 }
@@ -114,6 +118,7 @@ impl Default for Settings {
             http2: false,
             request_timeout: Duration::from_millis(300_000),
             qs_options: QsOptions::default(),
+            remote_route_actions: false,
             middlewares: Vec::new(),
             on_error: None,
         }
@@ -271,6 +276,13 @@ impl Settings {
     /// Closes the connections idle for this long.
     pub fn http_server_timeout(mut self, timeout: Duration) -> Self {
         self.http_server_timeout = Some(timeout);
+        self
+    }
+
+    /// Lets other nodes call `addRoute` and `removeRoute`, as moleculer-web does. Any node of the
+    /// cluster can then replace or remove a route, and so drop its authentication.
+    pub fn remote_route_actions(mut self, on: bool) -> Self {
+        self.remote_route_actions = on;
         self
     }
 }

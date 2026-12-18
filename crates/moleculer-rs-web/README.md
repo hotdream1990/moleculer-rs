@@ -36,6 +36,7 @@ Differences from moleculer-web that make the gateway safer:
 - Multipart fields never override path or query params. Without a `busboy_config` the limits are 10 files, 100 fields, 200 parts and 10 MiB per file; extra files and fields are skipped and a larger file answers 413.
 - Route paths nest at most 32 `{` groups; a route built from a peer's `rest` aliases has at most 2,000 aliases, and a peer's `fullPath` outside the route path is ignored.
 - A handler panic shows the client "Internal Server Error"; the reason stays in the log.
+- `addRoute` and `removeRoute` are `Protected`: only services on the gateway's own node (and `ApiGateway::handle()`) can call them, because a peer that can would replace a route with one without its authentication, or remove it. A service on another node that registers its routes with `broker.call("api.addRoute", ...)` needs `Settings::remote_route_actions(true)`; a route in the settings with an alias to its actions, or `autoAliases`, needs neither. Even then one call reaches one gateway only, so with several gateways add the route on each.
 
 
 JSON object keys are always sorted, so the ETag of a body can differ from the one a moleculer-web gateway makes for the same data.

@@ -6,8 +6,17 @@ use moleculer_rs_core::{Action, Context, Error, Value, Visibility, json};
 
 use crate::{route_json, server::Server};
 
+/// `Public` lets any node call the actions; else only this node can (`Protected`).
+pub(crate) fn visibility(remote: bool) -> Visibility {
+    if remote {
+        Visibility::Public
+    } else {
+        Visibility::Protected
+    }
+}
+
 /// `addRoute`: `{ route, toBottom = true }`; answers with the path and name of the route.
-pub(crate) fn add(server: &Arc<Server>) -> Action {
+pub(crate) fn add(server: &Arc<Server>, visibility: Visibility) -> Action {
     let server = server.clone();
     Action::new("addRoute", move |ctx: Context| {
         let server = server.clone();
@@ -28,11 +37,11 @@ pub(crate) fn add(server: &Arc<Server>) -> Action {
             Ok(json!({ "path": path, "name": name }))
         }
     })
-    .visibility(Visibility::Public)
+    .visibility(visibility)
 }
 
 /// `removeRoute`: `{ name }` or `{ path }`; answers whether a route was removed.
-pub(crate) fn remove(server: &Arc<Server>) -> Action {
+pub(crate) fn remove(server: &Arc<Server>, visibility: Visibility) -> Action {
     let server = server.clone();
     Action::new("removeRoute", move |ctx: Context| {
         let server = server.clone();
@@ -46,7 +55,7 @@ pub(crate) fn remove(server: &Arc<Server>) -> Action {
             Ok(Value::Bool(server.gateway.remove_route(name, path)))
         }
     })
-    .visibility(Visibility::Public)
+    .visibility(visibility)
 }
 
 fn invalid(field: &str, kind: &str) -> Error {
