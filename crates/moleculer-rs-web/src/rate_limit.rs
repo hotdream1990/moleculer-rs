@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use hyper::HeaderMap;
 use moleculer_rs_core::Error;
 use sha1::{Digest, Sha1};
@@ -90,7 +91,7 @@ impl RateLimitStore for MemoryStore {
         self.roll(&mut s);
         // The key can be a header of the client: a long one is kept as its hash.
         let key = match key.len() > MAX_KEY {
-            true => format!("{:x}", Sha1::digest(key.as_bytes())),
+            true => STANDARD.encode(Sha1::digest(key.as_bytes())),
             false => key.to_owned(),
         };
         let count = s.hits.entry(key).or_insert(0);
