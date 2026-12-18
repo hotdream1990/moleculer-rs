@@ -12,7 +12,7 @@ use tokio::{sync::oneshot, task::AbortHandle};
 
 use super::{Pending, Transit, lock, streams};
 use crate::{
-    ActionHandler, BoxFuture, Context, Error, Meta, Result, ServiceBroker,
+    ActionHandler, BoxFuture, Context, Error, Meta, Result, ServiceBroker, Visibility,
     dispatch::{CatchPanic, panicked},
     packets::{PacketType, PingPacket, RequestPacket, ResponsePacket},
     stream::Stream,
@@ -86,6 +86,12 @@ impl Transit {
     pub(super) fn reject_pending(&self, node_id: &str) {
         lock(&self.pending).retain(|_, p| &*p.node_id != node_id);
     }
+}
+
+/// A protected action is only for this node: other nodes do not see it in discovery, and one
+/// that names it anyway gets the error of an action that does not exist.
+fn is_hidden_from(visibility: &Visibility, sender: &str, own: &str) -> bool {
+    *visibility == Visibility::Protected && sender != own
 }
 
 impl ServiceBroker {
@@ -228,7 +234,15 @@ impl ServiceBroker {
                     Some(self.node_id()),
                 ))
             }
-            false => self.registry().local_action(&p.action, self.node_id()),
+            false => self
+                .registry()
+                .local_action(&p.action, self.node_id())
+                .and_then(
+                    |ep| match is_hidden_from(&ep.def.visibility, &sender, self.node_id()) {
+                        true => Err(Error::service_not_found(&p.action, Some(self.node_id()))),
+                        false => Ok(ep),
+                    },
+                ),
         };
         let answer: BoxFuture<Result<Value>> = match local {
             Ok(ep) => {
