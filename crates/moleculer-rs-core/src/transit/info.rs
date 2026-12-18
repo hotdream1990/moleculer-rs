@@ -77,6 +77,12 @@ impl ServiceBroker {
         let Some(transit) = self.transit() else {
             return;
         };
+        if let Some(reason) = oversized(&info) {
+            // Dropped whole: the node keeps the catalog it had.
+            let sender: String = info.sender.chars().take(64).collect();
+            tracing::warn!(node = %sender, reason, "node INFO dropped");
+            return;
+        }
         let register = {
             let mut nodes = lock(&transit.nodes);
             let (node, fresh) = match nodes.entry(info.sender.clone()) {
@@ -212,6 +218,44 @@ impl ServiceBroker {
         };
         services.iter().map(entry).collect()
     }
+}
+
+/// What an INFO may announce. A real node is far below these.
+const MAX_SERVICES: usize = 1_000;
+/// Actions and events of all services of a node together.
+const MAX_ENDPOINTS: usize = 20_000;
+/// Length in bytes of a node ID, a service, action or event name, an event pattern or a group.
+const MAX_NAME_LEN: usize = 512;
+
+/// Why an INFO is too big to apply, if it is.
+fn oversized(info: &InfoPacket) -> Option<&'static str> {
+    let long = |s: &str| s.len() > MAX_NAME_LEN;
+    if long(&info.sender) {
+        return Some("node ID too long");
+    }
+    if info.services.len() > MAX_SERVICES {
+        return Some("too many services");
+    }
+    let mut endpoints = 0;
+    for svc in &info.services {
+        endpoints += svc.actions.len() + svc.events.len();
+        if endpoints > MAX_ENDPOINTS {
+            return Some("too many actions and events");
+        }
+        let group_long = |def: &Value| def.get("group").and_then(Value::as_str).is_some_and(long);
+        let long_name = long(&svc.name)
+            || svc.full_name.as_deref().is_some_and(long)
+            || svc.version.as_str().is_some_and(long)
+            || svc.actions.keys().any(|name| long(name))
+            || svc
+                .events
+                .iter()
+                .any(|(name, def)| long(name) || group_long(def));
+        if long_name {
+            return Some("name too long");
+        }
+    }
+    None
 }
 
 /// This machine's address on its default route, as the first entry of Moleculer's `ipList`

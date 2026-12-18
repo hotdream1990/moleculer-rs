@@ -1,8 +1,11 @@
 // Ported from moleculerjs/moleculer src/registry/*.js
 
-use std::sync::{
-    Arc, Mutex, MutexGuard,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use arc_swap::ArcSwap;
@@ -257,15 +260,19 @@ impl Registry {
         let mut catalog = build(&services);
         let old = self.catalog.load();
         // As Moleculer, an action keeps its (empty) list after its last endpoint leaves, so
-        // calls fail with ServiceNotAvailableError rather than ServiceNotFoundError.
+        // calls fail with ServiceNotAvailableError rather than ServiceNotFoundError. Not more
+        // than `MAX_EMPTY_LISTS` are kept, so names a peer announces and drops cannot pile up.
+        let mut empty = 0;
         for (name, list) in &old.actions {
             match catalog.actions.get(name) {
                 // The round-robin position survives a change, as the strategy does there.
                 Some(new) => new.keep_position(list),
-                None => {
-                    let empty = EndpointList::new(name, None, false);
-                    catalog.actions.insert(name.clone(), empty);
+                None if empty < MAX_EMPTY_LISTS => {
+                    empty += 1;
+                    let list = EndpointList::new(name, None, false);
+                    catalog.actions.insert(name.clone(), list);
                 }
+                None => {}
             }
         }
         let new_lists: FxHashMap<_, _> = (catalog.events.iter())
@@ -297,8 +304,13 @@ impl Registry {
         self.update(|services| {
             let node = services.iter().filter(|s| &*s.node_id == node_id);
             let known: Vec<_> = node.flat_map(|s| &s.actions).cloned().collect();
+            // The std map has a random seed: the names come from the node.
+            let mut by_name = HashMap::new();
+            for old in &known {
+                by_name.entry(&*old.def.name).or_insert(old);
+            }
             for ep in entries.iter_mut().flat_map(|s| &mut s.actions) {
-                let old = known.iter().find(|o| o.def.name == ep.def.name);
+                let old = by_name.get(&*ep.def.name);
                 if let (Some(old), Some(new)) = (old, Arc::get_mut(ep)) {
                     new.circuit = old.circuit.clone();
                 }
@@ -414,6 +426,9 @@ impl Registry {
 
 /// Up to this many event lists, an event is matched against each one's name.
 const SCAN_LISTS: usize = 12;
+
+/// Most actions kept with no endpoint left. Far above what a cluster that restarts nodes has.
+const MAX_EMPTY_LISTS: usize = 10_000;
 
 /// The endpoints an event goes to. The common case, one handler, needs no allocation.
 pub(crate) enum EventTargets {
