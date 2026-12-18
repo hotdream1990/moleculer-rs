@@ -175,6 +175,18 @@ pub(crate) fn status_of(err: &Error) -> u16 {
     }
 }
 
+/// The start of the message core gives an error for a handler that panicked. The reason is
+/// logged where it happens; a client gets no part of it.
+const PANICKED: &str = "The handler panicked: ";
+
+/// The message a client sees.
+fn client_message(err: &Error) -> &str {
+    match err.message.starts_with(PANICKED) {
+        true => "Internal Server Error",
+        false => &err.message,
+    }
+}
+
 /// `reformatError`: `name`, `message`, `code`, `type` and `data`, in that order. `sendError`
 /// wraps errors without a code in a `MoleculerError`, so they show code 500.
 pub(crate) fn error_body(err: &Error) -> String {
@@ -190,7 +202,7 @@ pub(crate) fn error_body(err: &Error) -> String {
     let mut out = format!(
         "{{\"name\":{},\"message\":{},\"code\":{code}",
         to_json(&err.name.as_str().into()),
-        to_json(&err.message.as_str().into()),
+        to_json(&client_message(err).into()),
     );
     if !err.kind.is_empty() {
         out.push_str(&format!(",\"type\":{}", to_json(&err.kind.as_str().into())));
