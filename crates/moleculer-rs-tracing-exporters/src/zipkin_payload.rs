@@ -1,5 +1,7 @@
 // Zipkin v2 span body, shared by the Zipkin and NewRelic exporters.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use moleculer_rs_core::SpanData;
 use serde_json::{Map, Value, json};
 
@@ -14,12 +16,20 @@ pub struct PayloadOptions {
     pub shared: bool,
 }
 
-/// First 16 chars of the ID without dashes; `null` when empty.
+/// First 16 chars of the ID without dashes; `null` when empty. An ID that is not hex of at most
+/// 32 chars (they come from other nodes) becomes 16 hex digits of its hash: the same input gives
+/// the same ID, so the spans of a trace still match.
 pub(crate) fn convert_id(id: &str) -> Value {
     if id.is_empty() {
         return Value::Null;
     }
-    Value::String(id.replace('-', "").chars().take(16).collect())
+    let plain = id.replace('-', "");
+    if (1..=32).contains(&plain.len()) && plain.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Value::String(plain[..plain.len().min(16)].to_ascii_lowercase());
+    }
+    let mut hasher = DefaultHasher::new();
+    id.hash(&mut hasher);
+    Value::String(format!("{:016x}", hasher.finish()))
 }
 
 fn micros(ts: Option<f64>) -> Value {
