@@ -257,18 +257,20 @@ impl CacheOptions {
     }
 }
 
+// These read numbers a peer sent in `INFO`: a value `Duration` cannot hold (`1e30`) is "not set",
+// as `from_secs_f64` would panic on it.
 fn secs(value: Option<&Value>) -> Option<Duration> {
     value
         .and_then(Value::as_f64)
         .filter(|t| *t > 0.0)
-        .map(Duration::from_secs_f64)
+        .and_then(|t| Duration::try_from_secs_f64(t).ok())
 }
 
 fn millis(value: Option<&Value>) -> Option<Duration> {
     value
         .and_then(Value::as_f64)
         .filter(|t| *t > 0.0)
-        .map(|t| Duration::from_secs_f64(t / 1000.0))
+        .and_then(|t| Duration::try_from_secs_f64(t / 1000.0).ok())
 }
 
 fn to_millis(d: Duration) -> Value {

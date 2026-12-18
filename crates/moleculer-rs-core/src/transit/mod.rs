@@ -15,6 +15,7 @@ mod streams;
 use std::{
     collections::HashMap,
     future::Future,
+    panic::{self, AssertUnwindSafe},
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering},
@@ -263,7 +264,14 @@ impl Transit {
         let weak = Arc::downgrade(&broker.0);
         let incoming: Incoming = Arc::new(move |kind, data| {
             if let Some(inner) = weak.upgrade() {
-                ServiceBroker(inner).receive(kind, data);
+                // The transporter calls this from one reader task: a panic on one packet from a
+                // peer must not end that task and with it everything the node would still hear.
+                let handled = panic::catch_unwind(AssertUnwindSafe(|| {
+                    ServiceBroker(inner).receive(kind, data)
+                }));
+                if handled.is_err() {
+                    tracing::error!(?kind, "panic while handling a packet, dropped");
+                }
             }
         });
         self.tx.attach(Cluster::new(broker));
