@@ -24,6 +24,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: rustup toolchain install --profile minimal
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
       - uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
         with:
           command: release-pr
@@ -47,6 +48,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: rustup toolchain install --profile minimal
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
       - uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
         with:
           command: release
