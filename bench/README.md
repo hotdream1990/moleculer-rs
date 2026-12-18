@@ -28,7 +28,7 @@ Each run also saves its raw numbers, with the machine, Node.js, Moleculer, NestJ
 | CPU use | How busy the subject, the busiest client process and NATS were during the loaded run, in % of one core (Linux). |
 | Server memory | Resident memory of the server process when idle and after the load. |
 | Startup | Time from spawning the process to a started broker with one service (median of 10). |
-| Size on disk | The release binary for Rust; `node_modules` for Node.js (Node.js itself not counted). |
+| Size | What a host needs to run the subject, as a normal build leaves it. Program and dependencies: the release binary for Rust; for Node.js the production `node_modules` and the program, as the bytes of their files (what a tarball or an image layer holds). Runtime: the Node.js binary (Rust has none, it needs only the C library). Installed in total: the two together. |
 
 NestJS uses its NATS transport (`ClientProxy.send` to a `@MessagePattern` handler). It has no in-process service bus, so its local call is n/a and its local event is a bare `EventEmitter2` call, shown but not compared.
 
@@ -41,6 +41,7 @@ NestJS uses its NATS transport (`ClientProxy.send` to a `@MessagePattern` handle
 - 1000 calls in flight, not 100: with 100 the subject idles on network round trips (about a third of a core) and the numbers hardly change with the CPUs it gets, so they say little about capacity.
 - The latency of a closed loop at saturation is mostly queueing, about the calls in flight divided by the throughput. With several clients the p50 and p99 shown are the means of the clients' percentiles.
 - NATS used about 85% of a core with NestJS and moleculer-rs (it may use two), so for the fastest subject NATS itself may be near what it gives one connection.
+- Size: the Node.js side counts what a normal install holds, so a Node.js program is small (9 to 11 MB with its dependencies) and most of what a host needs is the runtime (116.5 MB, the official Linux binary, with V8 and ICU). Only the binary is counted, not npm or the headers, so this is the least Node.js needs; a custom Node.js build without parts such as ICU is smaller. The Rust binary holds the program, its dependencies and the runtime in 4.8 MB. Nobody ships a Node.js program as one executable, so none is built here. The files are counted in bytes: `du` rounds each of the thousands of small files in `node_modules` up to a 4 KB block and would show 17.4 and 22.2 MB.
 - Results vary with load: run on an idle machine, or with `bench/docker.sh` to keep every subject on the same few CPUs, and compare runs from the same setup only. On macOS and Windows, Docker's CPUs still share the host's cores, so a busy host still adds noise.
 
 ## Sample results
@@ -59,6 +60,8 @@ Linux in Docker on an Apple M4 Pro (14 cores): the subject on 2 CPUs, six client
 | Server CPU per 10k requests (ms) | 35.2 | 52.9 | 14.4 | 2.4x | 3.7x |
 | Server memory idle / under load (MB) | 73.8 / 95.4 | 109.8 / 116.3 | 5.0 / 6.3 | | |
 | Startup to ready (ms) | 65.6 | 153.8 | 2.0 | 32.5x | 76.2x |
-| Size on disk (MB) | 17.4 | 22.2 | 4.8 | 3.7x | 4.7x |
+| Program and dependencies (MB) | 11.2 | 9.2 | 4.8 | 2.4x | 1.9x |
+| Runtime to install on the host (MB) | 116.5 | 116.5 | none | | |
+| Installed in total (MB) | 127.7 | 125.7 | 4.8 | 26.9x | 26.4x |
 
 ¹ NestJS has no service bus; this is a bare in-process EventEmitter2 call, without contexts or routing, so it is not compared.
