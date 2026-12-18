@@ -262,13 +262,15 @@ impl Check {
             check(&self.rule, &mut slot, &root, None, &mut errors);
             *params = slot.unwrap_or(Value::Null);
         } else {
-            check(
-                &self.rule,
-                &mut Some(params.clone()),
-                &root,
-                None,
-                &mut errors,
-            );
+            let mut copy = Some(params.clone());
+            check(&self.rule, &mut copy, &root, None, &mut errors);
+            // A `multi` hands the object or array on to its sub-rules, which change it in
+            // place there (`strict: "remove"`, defaults): keep that, not a replaced root.
+            if let (Kind::Multi(_), Some(done)) = (&self.rule.kind, copy)
+                && (params.is_object() && done.is_object() || params.is_array() && done.is_array())
+            {
+                *params = done;
+            }
         }
         errors
     }
