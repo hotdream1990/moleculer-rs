@@ -157,7 +157,7 @@ impl Flush {
         let list = self.registry.list(&self.filter);
         let mut lines = Vec::new();
         for metric in list.as_array().into_iter().flatten() {
-            let name = self.naming.metric(&js_text(&metric["name"]));
+            let name = clean(&self.naming.metric(&js_text(&metric["name"])));
             let tagged = metric["labelNames"]
                 .as_array()
                 .is_some_and(|l| !l.is_empty());
@@ -167,7 +167,7 @@ impl Flush {
                     Some("gauge") => format!("{}|g", js_text(&item["value"])),
                     Some("info") => match &item["value"] {
                         v @ Value::Number(_) => format!("{}|s", js_text(v)),
-                        v => format!("\"{}\"|s", js_text(v)),
+                        v => format!("\"{}\"|s", js_text(v).replace(['\n', '\r', '|'], "_")),
                     },
                     _ => continue,
                 };
@@ -183,13 +183,21 @@ impl Flush {
     }
 }
 
+/// Replaces what StatsD reads as a separator, so a name or label value from another node cannot
+/// start a new line, tag or sample rate.
+fn clean(text: &str) -> String {
+    text.replace(['\n', '\r', '|', ',', '#', ':', '@'], "_")
+}
+
 /// `key:value` pairs joined by commas, with `\` and `"` escaped in the values.
 fn tags(metric: &Value, labels: &Value, naming: &Naming) -> String {
     let pairs = ordered(metric, labels).into_iter().map(|(k, v)| {
         format!(
             "{}:{}",
-            naming.label(k),
-            label_text(v).replace('\\', "\\\\").replace('"', "\\\"")
+            clean(&naming.label(k)),
+            clean(&label_text(v))
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
         )
     });
     pairs.collect::<Vec<_>>().join(",")
