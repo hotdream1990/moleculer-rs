@@ -18,6 +18,7 @@ use crate::{
     error_handler::ErrorHandlerMiddleware,
     metrics::{MetricRegistry, MetricsMiddleware, MetricsOptions, MetricsReporter},
     middleware::Timeout,
+    pattern::matches,
     prepare::prepare_with,
     registry::Registry,
     tracer::TracingMiddleware,
@@ -30,6 +31,7 @@ use crate::{
 pub struct BrokerBuilder {
     options: BrokerOptions,
     services: Vec<Service>,
+    service_filter: Vec<String>,
     middlewares: Vec<Arc<dyn Middleware>>,
     transporter: Option<Arc<dyn Transporter>>,
     cacher: Option<Arc<dyn Cacher>>,
@@ -278,6 +280,16 @@ impl BrokerBuilder {
         self
     }
 
+    /// Starts only the added services whose name or versioned name (`v2.users`) matches one of
+    /// the patterns, as the `SERVICES` variable of moleculer-runner picks the services to load.
+    /// A pattern takes `?`, `*` and `**` as event names do, and `!pattern` leaves matching
+    /// services out. Only `!` patterns start every service but those. No patterns, the
+    /// default, starts them all. Services added at run time are not filtered.
+    pub fn only_services(mut self, patterns: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.service_filter = patterns.into_iter().map(Into::into).collect();
+        self
+    }
+
     /// Makes [`run`](ServiceBroker::run) skip Ctrl+C and SIGTERM, so the application handles
     /// signals and calls [`stop`](ServiceBroker::stop) itself. Moleculer's
     /// `skipProcessEventRegistration`. Default: `false`.
@@ -368,7 +380,7 @@ impl BrokerBuilder {
             .then(crate::internal::node_service);
         let services = internal
             .into_iter()
-            .chain(self.services)
+            .chain(select_services(self.services, &self.service_filter))
             .map(|svc| {
                 Arc::new(prepare_with(
                     svc,
@@ -422,4 +434,34 @@ impl BrokerBuilder {
         broker.run_created();
         broker
     }
+}
+
+/// The services that `only_services` patterns keep; all of them with no patterns.
+fn select_services(services: Vec<Service>, patterns: &[String]) -> Vec<Service> {
+    let patterns: Vec<&str> = patterns
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if patterns.is_empty() {
+        return services;
+    }
+    let named = |svc: &Service, pattern: &str| {
+        matches(&svc.name, pattern) || matches(&svc.full_name(), pattern)
+    };
+    for pattern in &patterns {
+        let pattern = pattern.strip_prefix('!').unwrap_or(pattern);
+        if !services.iter().any(|svc| named(svc, pattern)) {
+            tracing::warn!(pattern, "no service matches the pattern");
+        }
+    }
+    let (left_out, kept): (Vec<&str>, Vec<&str>) =
+        patterns.iter().copied().partition(|p| p.starts_with('!'));
+    services
+        .into_iter()
+        .filter(|svc| {
+            (kept.is_empty() || kept.iter().any(|p| named(svc, p)))
+                && !left_out.iter().any(|p| named(svc, &p[1..]))
+        })
+        .collect()
 }

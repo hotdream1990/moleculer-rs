@@ -23,6 +23,10 @@ use crate::transporter_from_url;
 /// on; `STRATEGY`, `METRICS` and `TRACING` work too. Only options that moleculer-rs has are
 /// read.
 ///
+/// `SERVICES` is a comma separated list of patterns (`users,orders`, `api*`, `!reports`):
+/// only the services added to the builder that match start, all of them when it is not set.
+/// See [`BrokerBuilder::only_services`].
+///
 /// The `MOL_` form reaches any of them by its camel case path:
 /// `MOL_CIRCUIT_BREAKER__HALF_OPEN_TIME` is `circuitBreaker.halfOpenTime`, and the case does
 /// not matter. It wins over the plain name, and a `MOL_` variable that matches no option is
@@ -217,6 +221,9 @@ fn general(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
             "memorylru" => b.cacher(MemoryLruCacher::default()),
             _ => return Err(invalid(&var, &name, "Memory or MemoryLRU")),
         };
+    }
+    if let Some(list) = env.text("services") {
+        b = b.only_services(list.split(','));
     }
     if let Some(level) = env.number("maxCallLevel")? {
         b = b.max_call_level(level);
