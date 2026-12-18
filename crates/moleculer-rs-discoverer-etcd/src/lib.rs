@@ -9,7 +9,9 @@ use std::{
     time::Duration,
 };
 
-use etcd_client::{Client, GetOptions, LeaseKeepAliveStream, LeaseKeeper, PutOptions};
+use etcd_client::{
+    Client, ConnectOptions, GetOptions, LeaseKeepAliveStream, LeaseKeeper, PutOptions,
+};
 use moleculer_rs_core::{
     BalancedSubscription, BoxFuture, Cluster, Error, Incoming, Result, Subscription, Transporter,
 };
@@ -28,6 +30,7 @@ const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct EtcdDiscoverer<T> {
     inner: T,
     endpoints: Vec<String>,
+    credentials: Option<(String, String)>,
     full_check: u32,
     cluster: Arc<OnceLock<Cluster>>,
     wake: Arc<Notify>,
@@ -49,11 +52,21 @@ impl<T> EtcdDiscoverer<T> {
         Self {
             inner,
             endpoints,
+            credentials: None,
             full_check: 10,
             cluster: Arc::default(),
             wake: Arc::default(),
             task: Arc::default(),
         }
+    }
+
+    /// Authenticates with an etcd user name and password. Without it the connection is
+    /// anonymous, and there is no TLS (the `etcd-client` TLS feature is not compiled in), so
+    /// the password and every key travel in clear text: use it on a private network only.
+    #[must_use]
+    pub fn auth(mut self, user: impl Into<String>, pass: impl Into<String>) -> Self {
+        self.credentials = Some((user.into(), pass.into()));
+        self
     }
 
     /// Reads every heartbeat body (CPU usage) once in this many rounds; `0` never (JS `fullCheck`).
@@ -91,15 +104,23 @@ impl<T: Transporter> Transporter for EtcdDiscoverer<T> {
     ) -> BoxFuture<Result<()>> {
         let inner = self.inner.connect(subscriptions, incoming);
         let (endpoints, cluster) = (self.endpoints.clone(), self.cluster.get().cloned());
+        let credentials = self.credentials.clone();
         let (wake, full_check, slot) = (self.wake.clone(), self.full_check, self.task.clone());
         Box::pin(async move {
             let cluster =
                 cluster.ok_or_else(|| etcd_error("discoverer not attached to a broker"))?;
+            let (every, timeout) = cluster.heartbeat_times();
+            if every.is_zero() {
+                return Err(etcd_error("the heartbeat interval must be above zero"));
+            }
+            let options =
+                credentials.map(|(user, pass)| ConnectOptions::new().with_user(user, pass));
             // Before the transporter: a failed attempt is tried again, and the wrapped
             // transporter must not be connected twice.
-            let client = Client::connect(endpoints, None).await.map_err(etcd_error)?;
+            let client = Client::connect(endpoints, options)
+                .await
+                .map_err(etcd_error)?;
             inner.await?;
-            let (every, timeout) = cluster.heartbeat_times();
             let round = Round::new(client.clone(), cluster, full_check, timeout);
             let task = tokio::spawn(round.run(wake, every));
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((task, client));
