@@ -37,10 +37,10 @@ sleep 0.5
 # JS_MOLECULER=<dir> runs the Node.js side on the Moleculer 0.14 installed in <dir>/node_modules
 # (moleculer, nats, ioredis, fastest-validator, notepack.io, msgpack5, cbor) and the Rust side on
 # protocol version 4. Only the JS side differs: JSONExt, headers and the gateway are 0.15 only.
-# MIXED_VERSIONS=1 keeps the Rust side on version 5 and turns the version check off on both sides.
+# DISABLE_VERSION_CHECK=1 keeps the Rust side on version 5 and turns the version check off on both sides.
 if [ -n "${JS_MOLECULER:-}" ]; then
 	export JS_MOLECULER PROTOCOL_VERSION=4
-	[ -z "${MIXED_VERSIONS:-}" ] || export MIXED_VERSIONS PROTOCOL_VERSION=5
+	[ -z "${DISABLE_VERSION_CHECK:-}" ] || export DISABLE_VERSION_CHECK PROTOCOL_VERSION=5
 	SERIALIZERS="${SERIALIZERS:-JSON MsgPack Notepack CBOR}"
 	ONLY_14=1
 fi

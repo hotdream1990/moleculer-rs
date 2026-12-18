@@ -152,7 +152,7 @@ impl Greeter {
 
     #[event("js.headers")]
     async fn js_headers(&self, ctx: Context) -> Result<()> {
-        let ok = v4() || mixed() || ctx.header("h") == Some(json!("js"));
+        let ok = v4() || no_version_check() || ctx.header("h") == Some(json!("js"));
         check("event headers from js", ok, ctx.headers());
         Ok(())
     }
@@ -251,10 +251,10 @@ fn v4() -> bool {
     std::env::var("PROTOCOL_VERSION").as_deref() == Ok("4")
 }
 
-/// MIXED_VERSIONS: the two nodes speak different versions with the version check off, so no
+/// DISABLE_VERSION_CHECK: the two nodes speak different versions with the version check off, so no
 /// headers cross between them.
-fn mixed() -> bool {
-    std::env::var_os("MIXED_VERSIONS").is_some()
+fn no_version_check() -> bool {
+    std::env::var_os("DISABLE_VERSION_CHECK").is_some()
 }
 
 #[tokio::main]
@@ -278,7 +278,7 @@ async fn main() -> Result<()> {
         .node_id("rust-node")
         .serializer(serializer)
         .request_timeout(Duration::from_secs(5))
-        .disable_version_check(mixed())
+        .disable_version_check(no_version_check())
         // PROTOCOL_VERSION=4: the other node is Moleculer 0.14.
         .protocol_version(if v4() {
             ProtocolVersion::V4
@@ -452,9 +452,9 @@ async fn main() -> Result<()> {
         ..Default::default()
     };
     let echoed = broker.call_with("js-math.headers", json!({}), opts).await;
-    let ok = echoed
-        .as_ref()
-        .is_ok_and(|v| (v4() || mixed() || v["headers"]["h"] == "rs") && v["viaHook"] == true);
+    let ok = echoed.as_ref().is_ok_and(|v| {
+        (v4() || no_version_check() || v["headers"]["h"] == "rs") && v["viaHook"] == true
+    });
     check("headers to js, meta from call hook", ok, &echoed);
     let named = broker
         .mcall([("js-plain.hi", json!({})), ("js-bare-hi", json!({}))])
