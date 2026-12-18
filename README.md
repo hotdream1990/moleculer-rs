@@ -29,7 +29,7 @@ moleculer-rs is an independent Rust implementation of the Moleculer microservice
 - **Serializers**: JSON, Moleculer's JSONExt (JS dates, buffers, maps, sets and big integers arrive as plain JSON), MessagePack (also Moleculer's Notepack) and CBOR.
 - **Balancing**: round-robin, random, CPU usage, latency and shard strategies, or the transporter's own queues (`disable_balancer`, NATS and AMQP).
 - **Namespaces**: several projects can share one transporter without seeing each other.
-- **Discovery**: through the transporter, or through Redis or etcd3 keys like Moleculer's discoverers (`RedisDiscoverer`, `EtcdDiscoverer` with the `etcd` feature).
+- **Discovery**: through the transporter, or through Redis or etcd3 keys like Moleculer's discoverers (`RedisDiscoverer`, `EtcdDiscoverer` with the `etcd` feature, which needs `protoc` to build).
 - **Fault tolerance**: timeouts, retries, circuit breaker, bulkhead, fallbacks, a limit on waiting requests, graceful stop; per broker or per action (bulkhead also per event handler), and published so Moleculer callers follow an action's retry policy and circuit breaker.
 - **Caching**: memory, LRU and Redis (cluster too) cachers with Moleculer's cache keys and locks.
 - **API gateway** (`web` feature): routes (also added and removed at run time), aliases (`REST` too), whitelists, params from query, body and path, JSON, form, raw and text bodies, file uploads (`stream:` and `multipart:` aliases), streamed and binary responses, static files, `autoAliases` from the actions' `rest` property, ETag, CORS, rate limits, call hooks and `use` middlewares, HTTPS (client certificates too) and HTTP/2, answering as moleculer-web does.
