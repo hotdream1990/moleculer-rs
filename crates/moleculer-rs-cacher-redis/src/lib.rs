@@ -101,7 +101,9 @@ impl RedisCacher {
         }
     }
 
-    /// Sets the default time to live. Default: no expiry.
+    /// Sets the default time to live. Default: no expiry, as in Moleculer, so entries stay in
+    /// Redis until they are cleaned, and a service whose cached actions take many different
+    /// parameters should set one.
     pub fn ttl(mut self, ttl: Duration) -> Self {
         self.ttl = Some(ttl);
         self
