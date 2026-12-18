@@ -25,6 +25,8 @@ use moleculer_rs_core::{
 };
 use tokio::{sync::Mutex, task::JoinHandle};
 
+const DEFAULT_MAX_PACKET_SIZE: u64 = 16 * 1024 * 1024;
+
 /// AMQP 1.0 transporter, wire-compatible with the Moleculer JS `Amqp10Transporter`.
 ///
 /// Targeted packets go to a queue named like the topic, broadcasts to the address
@@ -33,6 +35,7 @@ use tokio::{sync::Mutex, task::JoinHandle};
 pub struct Amqp10 {
     url: String,
     prefetch: u32,
+    max_packet_size: u64,
     topic_prefix: String,
     event_ttl: Option<u32>,
     heartbeat_ttl: Option<u32>,
@@ -65,6 +68,7 @@ struct Target {
     node: String,
     prefix: String,
     prefetch: u32,
+    max_packet_size: u64,
     #[cfg(feature = "tls")]
     tls: open::TlsFiles,
 }
@@ -76,6 +80,7 @@ impl Amqp10 {
         Self {
             url: url.into(),
             prefetch: 1,
+            max_packet_size: DEFAULT_MAX_PACKET_SIZE,
             topic_prefix: "topic://".into(),
             event_ttl: None,
             heartbeat_ttl: None,
@@ -91,6 +96,15 @@ impl Amqp10 {
     #[must_use]
     pub fn prefetch(mut self, prefetch: u32) -> Self {
         self.prefetch = prefetch;
+        self
+    }
+
+    /// Largest incoming message to accept, in bytes (default 16 MiB, `0` means no limit). The
+    /// receivers advertise it and the client library detaches a link that gets a larger
+    /// message; the dropped message is logged at warn and the connection is rebuilt.
+    #[must_use]
+    pub fn max_packet_size(mut self, bytes: u64) -> Self {
+        self.max_packet_size = bytes;
         self
     }
 
@@ -152,6 +166,7 @@ impl Amqp10 {
             node: cluster.map(Cluster::node_id).unwrap_or_default(),
             prefix: self.topic_prefix.clone(),
             prefetch: self.prefetch,
+            max_packet_size: self.max_packet_size,
             #[cfg(feature = "tls")]
             tls: self.tls.clone(),
         }
@@ -332,6 +347,7 @@ async fn establish(
         Arc::new(Mutex::new(session)),
         target.node.clone(),
         cluster,
+        target.max_packet_size,
     ));
     let mut consumers = Vec::with_capacity(subscriptions.len());
     for Subscription { topic, kind } in subscriptions.clone() {

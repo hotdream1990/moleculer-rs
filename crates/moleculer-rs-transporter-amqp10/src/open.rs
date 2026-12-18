@@ -24,6 +24,13 @@ pub struct TlsFiles {
     pub key: Option<std::path::PathBuf>,
 }
 
+#[cfg(feature = "tls")]
+impl TlsFiles {
+    fn is_set(&self) -> bool {
+        self.ca.is_some() || self.cert.is_some() || self.key.is_some()
+    }
+}
+
 pub async fn open(
     url: &str,
     container: String,
@@ -36,6 +43,13 @@ pub async fn open(
         #[cfg(not(feature = "tls"))]
         return Err(moleculer_rs_core::Error::server(
             "AMQP 1.0: TLS URLs need the `tls` feature of moleculer-rs-transporter-amqp10",
+        ));
+    }
+    // On amqp:// the TLS options would be ignored and the connection would be plaintext.
+    #[cfg(feature = "tls")]
+    if tls.is_set() {
+        return Err(moleculer_rs_core::Error::server(
+            "AMQP 1.0: TLS options are set but the URL is not amqps:// or amqp10s://",
         ));
     }
     Connection::builder()

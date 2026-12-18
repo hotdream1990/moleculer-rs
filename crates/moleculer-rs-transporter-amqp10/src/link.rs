@@ -11,7 +11,7 @@ use std::{
 
 use fe2o3_amqp::{
     Receiver, Sender,
-    link::{DEFAULT_CREDIT, receiver::CreditMode},
+    link::{DEFAULT_CREDIT, RecvError, receiver::CreditMode},
     session::SessionHandle,
     types::{
         messaging::{Body, Header, Message},
@@ -23,6 +23,9 @@ use tokio::{
     sync::{Mutex, oneshot},
     task::JoinHandle,
 };
+
+/// Sender links kept open; beyond this an arbitrary one is closed, since peers pick addresses.
+const MAX_SENDERS: usize = 2048;
 
 /// The AMQP session all links share.
 pub(crate) type Session = Arc<Mutex<SessionHandle<()>>>;
@@ -52,17 +55,25 @@ pub(crate) struct Links {
     cluster: Option<Cluster>,
     /// Set when a receiver ended on its own, e.g. the broker detached it or ended the session.
     pub(crate) broken: Arc<AtomicBool>,
+    /// Largest message a receiver accepts; 0 means no limit.
+    max_message_size: u64,
     count: AtomicU64,
     senders: Mutex<HashMap<String, Arc<Mutex<Sender>>>>,
 }
 
 impl Links {
-    pub(crate) fn new(session: Session, id: String, cluster: Option<Cluster>) -> Self {
+    pub(crate) fn new(
+        session: Session,
+        id: String,
+        cluster: Option<Cluster>,
+        max_message_size: u64,
+    ) -> Self {
         Self {
             session,
             id,
             cluster,
             broken: Arc::default(),
+            max_message_size,
             count: AtomicU64::new(0),
             senders: Mutex::default(),
         }
@@ -91,6 +102,7 @@ impl Links {
             .name(self.name("r"))
             .source(address.clone())
             .credit_mode(mode)
+            .max_message_size(self.max_message_size)
             .auto_accept(!ack)
             .attach(&mut *self.session.lock().await)
             .await
@@ -104,6 +116,12 @@ impl Links {
                     _ = &mut stopped => break,
                     d = receiver.recv::<Body<Value>>() => match d {
                         Ok(d) => d,
+                        Err(RecvError::MessageSizeExceeded(e)) => {
+                            // The library detaches the link; the watcher rebuilds it.
+                            tracing::warn!("AMQP 1.0 message for {address} dropped: {e}");
+                            broken.store(true, Ordering::Release);
+                            break;
+                        }
                         Err(e) => {
                             tracing::error!("AMQP 1.0 receiver of {address} stopped: {e}");
                             broken.store(true, Ordering::Release);
@@ -159,10 +177,14 @@ impl Links {
             .await
             .map_err(amqp_error)?;
         let sender = Arc::new(Mutex::new(sender));
-        self.senders
-            .lock()
-            .await
-            .insert(address.to_owned(), sender.clone());
+        let mut senders = self.senders.lock().await;
+        if senders.len() >= MAX_SENDERS
+            && let Some(old) = senders.keys().next().cloned()
+        {
+            // Dropping a sender detaches its link.
+            senders.remove(&old);
+        }
+        senders.insert(address.to_owned(), sender.clone());
         Ok(sender)
     }
 
