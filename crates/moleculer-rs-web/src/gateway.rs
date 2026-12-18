@@ -21,6 +21,7 @@ use crate::{
     body, camel, cors,
     errors::not_found,
     hooks::{self, Ended},
+    pattern::Mask,
     query::parse_query,
     request::{State, log_lazy, request_of, split_url},
     response::{Resp, error_response, set_header},
@@ -41,6 +42,15 @@ pub(crate) struct Gateway {
     assets: Option<Assets>,
 }
 
+/// The route of a gateway with none configured: it serves every published action, except the
+/// internal services (`$node.*`, `$services`, ...), which would give away the process arguments,
+/// host name and addresses to anyone. A configured route serves what it is told to.
+fn default_route() -> RouteConfig {
+    let mut route = RouteConfig::new("/");
+    route.blacklist = Some(vec![Mask::test(|name| name.starts_with('$'))]);
+    route
+}
+
 /// Where a request goes: the action, how the body reaches it, and the body itself.
 struct Target<'a> {
     action: &'a str,
@@ -57,7 +67,7 @@ struct Target<'a> {
 impl Gateway {
     pub(crate) fn new(settings: &Settings) -> Self {
         let configs = match settings.routes.is_empty() {
-            true => vec![RouteConfig::new("/")],
+            true => vec![default_route()],
             false => settings.routes.clone(),
         };
         let (router, init_error) =

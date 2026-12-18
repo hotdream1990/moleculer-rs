@@ -35,7 +35,9 @@ pub struct Settings {
     pub ip: String,
     /// Path prefix of all routes.
     pub path: Option<String>,
-    /// Routes; one route at `/` when empty.
+    /// Routes. When empty, one route at `/` serves every published action except the internal
+    /// ones (names starting with `$`, such as `$node.health`); behaviour change from
+    /// moleculer-web, which serves those too. Configure a route to serve them.
     pub routes: Vec<RouteConfig>,
     /// Global CORS.
     pub cors: Option<Cors>,
