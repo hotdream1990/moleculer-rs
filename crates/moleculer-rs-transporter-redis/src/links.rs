@@ -129,23 +129,18 @@ async fn subscribe_single(
     Ok(pubsub.into_on_message().boxed())
 }
 
-/// A cluster client builder for `nodes`, trusting the PEM certificates in `ca_file` when given.
+/// A cluster client builder for `nodes`, with the CA and client certificate of `tls` when given.
 pub(crate) fn cluster_builder(
     nodes: &[String],
-    #[cfg(feature = "tls")] ca_file: Option<&std::path::Path>,
+    #[cfg(feature = "tls")] tls: &crate::tls::TlsFiles,
 ) -> Result<ClusterClientBuilder> {
     if nodes.is_empty() {
         return Err(redis_error("No nodes defined for cluster"));
     }
     let builder = ClusterClientBuilder::new(nodes.to_vec());
     #[cfg(feature = "tls")]
-    if let Some(path) = ca_file {
-        let root_cert = std::fs::read(path)
-            .map_err(|e| redis_error(format!("read {}: {e}", path.display())))?;
-        return Ok(builder.certs(redis::TlsCertificates {
-            client_tls: None,
-            root_cert: Some(root_cert),
-        }));
+    if let Some(certs) = tls.certs()? {
+        return Ok(builder.certs(certs));
     }
     Ok(builder)
 }

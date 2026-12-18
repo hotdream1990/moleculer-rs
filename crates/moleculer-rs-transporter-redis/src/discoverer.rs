@@ -29,7 +29,7 @@ pub struct RedisDiscoverer<T> {
     inner: T,
     url: String,
     #[cfg(feature = "tls")]
-    ca_file: Option<std::path::PathBuf>,
+    tls: crate::tls::TlsFiles,
     full_check: u32,
     scan_length: usize,
     cluster: Arc<OnceLock<Cluster>>,
@@ -47,7 +47,7 @@ impl<T> RedisDiscoverer<T> {
             inner,
             url: url.into(),
             #[cfg(feature = "tls")]
-            ca_file: None,
+            tls: crate::tls::TlsFiles::default(),
             full_check: 10,
             scan_length: 100,
             cluster: Arc::default(),
@@ -68,12 +68,8 @@ impl<T> RedisDiscoverer<T> {
         self
     }
 
-    /// Trusts the PEM certificates in `path` instead of the native roots (`rediss://` only).
     #[cfg(feature = "tls")]
-    pub fn tls_ca_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
-        self.ca_file = Some(path.into());
-        self
-    }
+    tls_setters!();
 }
 
 impl<T: Transporter> Transporter for RedisDiscoverer<T> {
@@ -106,7 +102,7 @@ impl<T: Transporter> Transporter for RedisDiscoverer<T> {
         let client = open_client(
             &self.url,
             #[cfg(feature = "tls")]
-            self.ca_file.as_deref(),
+            &self.tls,
         );
         let cluster = self.cluster.get().cloned();
         let (wake, full_check, scan_length) =

@@ -64,7 +64,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - NestJS microservices as a third benchmark subject.
 - Releases with release-plz and crates.io Trusted Publishing.
 - `CACHER` and `SKIPPROCESSEVENTREGISTRATION` environment variables, and `CacheOptions::enabled_if`, the function form of `cache.enabled`.
-- Client certificates for the MQTT, AMQP and AMQP 1.0 transporters, and several cluster URLs for AMQP.
+- Client certificates for the Redis (and its discoverer), MQTT, AMQP and AMQP 1.0 transporters, and several cluster URLs for AMQP.
 - `INFO` of services added or removed is debounced as in Moleculer.
 - `interop/chaos.sh`: a mixed Rust and Moleculer cluster under node restarts, for every wire format.
 

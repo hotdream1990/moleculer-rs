@@ -4,6 +4,10 @@
 
 // Ported from moleculerjs/moleculer src/transporters/redis.js
 
+#[cfg(feature = "tls")]
+#[macro_use]
+mod tls;
+
 mod discoverer;
 mod links;
 
@@ -23,7 +27,7 @@ use links::{Attached, Link, Publisher};
 pub struct Redis {
     target: Target,
     #[cfg(feature = "tls")]
-    ca_file: Option<std::path::PathBuf>,
+    tls: tls::TlsFiles,
     attached: Attached,
     state: Arc<Mutex<Option<State>>>,
 }
@@ -60,19 +64,14 @@ impl Redis {
         Self {
             target,
             #[cfg(feature = "tls")]
-            ca_file: None,
+            tls: tls::TlsFiles::default(),
             attached: Arc::new(OnceLock::new()),
             state: Arc::default(),
         }
     }
 
-    /// Trusts the PEM certificates in `path` instead of the native roots (`rediss://` only).
     #[cfg(feature = "tls")]
-    #[must_use]
-    pub fn tls_ca_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
-        self.ca_file = Some(path.into());
-        self
-    }
+    tls_setters!();
 
     fn state(&self) -> MutexGuard<'_, Option<State>> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
@@ -93,14 +92,14 @@ impl Transporter for Redis {
         let attached = self.attached.clone();
         let target = self.target.clone();
         #[cfg(feature = "tls")]
-        let ca_file = self.ca_file.clone();
+        let tls = self.tls.clone();
         Box::pin(async move {
             let Link { publisher, reader } = match target {
                 Target::Single(url) => {
                     let client = open_client(
                         &url,
                         #[cfg(feature = "tls")]
-                        ca_file.as_deref(),
+                        &tls,
                     )?;
                     links::connect_single(client, subscriptions, incoming, attached).await?
                 }
@@ -109,7 +108,7 @@ impl Transporter for Redis {
                         links::cluster_builder(
                             &nodes,
                             #[cfg(feature = "tls")]
-                            ca_file.as_deref(),
+                            &tls,
                         )
                     };
                     links::connect_cluster(builder, subscriptions, incoming, attached).await?
@@ -140,19 +139,13 @@ impl Transporter for Redis {
     }
 }
 
-/// A Redis client for `url`, trusting the PEM certificates in `ca_file` when given.
+/// A Redis client for `url`, with the CA and client certificate of `tls` when given.
 pub(crate) fn open_client(
     url: &str,
-    #[cfg(feature = "tls")] ca_file: Option<&std::path::Path>,
+    #[cfg(feature = "tls")] tls: &tls::TlsFiles,
 ) -> Result<redis::Client> {
     #[cfg(feature = "tls")]
-    if let Some(path) = ca_file {
-        let root_cert = std::fs::read(path)
-            .map_err(|e| Error::server(format!("Redis: read {}: {e}", path.display())))?;
-        let certs = redis::TlsCertificates {
-            client_tls: None,
-            root_cert: Some(root_cert),
-        };
+    if let Some(certs) = tls.certs()? {
         return redis::Client::build_with_tls(url, certs).map_err(redis_error);
     }
     redis::Client::open(url).map_err(redis_error)
