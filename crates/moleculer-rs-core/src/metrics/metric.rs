@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, RwLock},
+    sync::{Arc, OnceLock, RwLock},
     time::Duration,
 };
 
@@ -18,6 +18,11 @@ pub const DEFAULT_BUCKETS: [f64; 12] = [
 ];
 /// Quantiles of histograms that ask for the default ones.
 pub const DEFAULT_QUANTILES: [f64; 5] = [0.5, 0.9, 0.95, 0.99, 0.999];
+
+/// Most label sets one metric keeps. Label values can come from other nodes (a caller, an event
+/// name), so past this the new ones are counted in one series whose labels are all `other`.
+const MAX_SERIES: usize = 1_000;
+const OVERFLOW_LABEL: &str = "other";
 
 /// Metric type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,6 +184,8 @@ pub struct Metric {
     max_age: Duration,
     rate: bool,
     series: RwLock<BTreeMap<String, Arc<Series>>>,
+    /// The series that takes the label sets past `MAX_SERIES`.
+    overflow: OnceLock<Arc<Series>>,
 }
 
 /// Point-in-time state of a [`Metric`].
@@ -232,6 +239,7 @@ impl Metric {
             max_age: opts.max_age.unwrap_or(defaults.default_max_age),
             rate: opts.rate,
             series: RwLock::default(),
+            overflow: OnceLock::new(),
         }
     }
 
@@ -246,8 +254,9 @@ impl Metric {
     }
 
     /// Values of one label set, created on first use. Labels not declared on the metric are
-    /// ignored. Keep the handle to skip the lookup on hot paths. The values are strings; use
-    /// [`series_with`](Self::series_with) for numbers, booleans and `null`.
+    /// ignored. A metric keeps at most 1,000 label sets: the later ones share one series whose
+    /// labels are all `other`. Keep the handle to skip the lookup on hot paths. The values are
+    /// strings; use [`series_with`](Self::series_with) for numbers, booleans and `null`.
     pub fn series(&self, labels: &[(&str, &str)]) -> Arc<Series> {
         self.locate(|name| {
             let (_, v) = labels.iter().find(|(n, _)| *n == name)?;
@@ -269,12 +278,44 @@ impl Metric {
         if let Some(series) = read(&self.series).get(&key) {
             return series.clone();
         }
+        if let Some(other) = self.overflow.get() {
+            return other.clone();
+        }
+        let mut map = self.series.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(series) = map.get(&key) {
+            return series.clone();
+        }
+        if map.len() >= MAX_SERIES {
+            return self
+                .overflow
+                .get_or_init(|| {
+                    tracing::warn!(
+                        "metric {} has {MAX_SERIES} label sets; new ones count as {OVERFLOW_LABEL:?}",
+                        self.name
+                    );
+                    let other = |_: &str| Some(LabelValue::from(OVERFLOW_LABEL));
+                    let labels = self
+                        .label_names
+                        .iter()
+                        .map(|n| (n.clone(), LabelValue::from(OVERFLOW_LABEL)))
+                        .collect();
+                    let series = Arc::new(self.new_series(labels));
+                    map.entry(self.key(&other)).or_insert(series).clone()
+                })
+                .clone();
+        }
         let labels = self
             .label_names
             .iter()
             .filter_map(|name| Some((name.clone(), find(name)?.into_owned())))
             .collect();
-        let created = Arc::new(match self.kind {
+        let created = Arc::new(self.new_series(labels));
+        map.insert(key, created.clone());
+        created
+    }
+
+    fn new_series(&self, labels: Vec<(String, LabelValue<'static>)>) -> Series {
+        match self.kind {
             MetricKind::Counter | MetricKind::Gauge => Series::value(labels, self.rate),
             MetricKind::Info => Series::info(labels),
             MetricKind::Histogram => Series::histogram(
@@ -284,9 +325,7 @@ impl Metric {
                 self.max_age,
                 self.rate,
             ),
-        });
-        let mut map = self.series.write().unwrap_or_else(|e| e.into_inner());
-        map.entry(key).or_insert(created).clone()
+        }
     }
 
     /// Adds to a counter or gauge.
