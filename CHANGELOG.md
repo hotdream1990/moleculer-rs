@@ -4,6 +4,17 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.4.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.3.0...v0.4.0) - 2026-12-18
+
+### Added
+
+- *(core)* speak protocol version 4 to join a Moleculer 0.14 cluster
+
+### Other
+
+- *(bench)* publish the numbers of the new setup
+- *(interop)* run the interop suite against Moleculer 0.14
+
 ## [0.3.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.2.0...v0.3.0) - 2026-12-18
 
 ### Added
