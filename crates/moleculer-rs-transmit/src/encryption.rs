@@ -8,6 +8,11 @@ use crate::{Codec, Transmit};
 /// AES-CBC with PKCS7 padding, like Node's `createCipheriv("aes-256-cbc", password, iv)`.
 /// The password bytes are the key as-is, so no key derivation happens; its length picks
 /// AES-128, AES-192 or AES-256 (`aes-128-cbc` ... `aes-256-cbc` of Node).
+///
+/// Security: the IV is fixed and there is no MAC, as in Moleculer JS (needed for the wire to
+/// match). This keeps packets secret from passive readers but does not protect their
+/// integrity: an attacker who can write to the broker can tamper with or replay packets.
+/// Keep the cluster on a private network and use broker TLS and authentication as well.
 #[derive(Clone)]
 pub struct EncryptionCodec {
     key: Vec<u8>,
