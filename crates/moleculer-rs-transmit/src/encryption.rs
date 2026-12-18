@@ -1,7 +1,7 @@
 // Ported from moleculerjs/moleculer src/middlewares/transmit/encryption.js
 
 use aes::Aes256;
-use cbc::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
+use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 
 use crate::{Codec, Transmit};
 
@@ -36,12 +36,12 @@ impl<T> Transmit<T, EncryptionCodec> {
 
 impl Codec for EncryptionCodec {
     fn encode(&self, data: Vec<u8>) -> Result<Vec<u8>, String> {
-        Ok(Enc::new(&self.key.into(), &self.iv.into()).encrypt_padded_vec_mut::<Pkcs7>(&data))
+        Ok(Enc::new(&self.key.into(), &self.iv.into()).encrypt_padded_vec::<Pkcs7>(&data))
     }
 
     fn decode(&self, data: &[u8]) -> Result<Vec<u8>, String> {
         Dec::new(&self.key.into(), &self.iv.into())
-            .decrypt_padded_vec_mut::<Pkcs7>(data)
+            .decrypt_padded_vec::<Pkcs7>(data)
             .map_err(|e| e.to_string())
     }
 }
