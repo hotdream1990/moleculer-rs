@@ -12,7 +12,9 @@ url="${NATS_URL:-}"
 if [ -z "$url" ]; then
 	port="${NATS_PORT:-4350}"
 	url="nats://127.0.0.1:$port"
-	nats-server -a 127.0.0.1 -p "$port" >/dev/null 2>&1 &
+	pin=()
+	[ -z "${BENCH_NATS_CPUS:-}" ] || pin=(taskset -c "$BENCH_NATS_CPUS")
+	${pin[@]+"${pin[@]}"} nats-server -a 127.0.0.1 -p "$port" >/dev/null 2>&1 &
 	nats=$!
 	trap 'kill $nats 2>/dev/null' EXIT
 	sleep 0.5
