@@ -250,7 +250,11 @@ impl ServiceBroker {
             };
             names.iter().copied().map(available).collect()
         };
-        let deadline = (!timeout.is_zero()).then(|| tokio::time::Instant::now() + timeout);
+        // A timeout the clock cannot add to now (`Duration::MAX`) means no deadline.
+        let deadline = match timeout.is_zero() {
+            true => None,
+            false => tokio::time::Instant::now().checked_add(timeout),
+        };
         loop {
             let statuses = status();
             if statuses.iter().all(|s| s.available) {

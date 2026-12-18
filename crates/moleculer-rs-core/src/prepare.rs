@@ -81,7 +81,7 @@ pub(crate) fn prepare_with(
     let millis = |key: &str| {
         let ms = svc.settings.get(key).and_then(Value::as_f64);
         ms.filter(|ms| *ms > 0.0)
-            .map(|ms| Duration::from_secs_f64(ms / 1000.0))
+            .and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok())
     };
     let dependency_timeout = millis("$dependencyTimeout");
     let dependency_interval = millis("$dependencyInterval");
