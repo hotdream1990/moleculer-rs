@@ -151,24 +151,20 @@ impl Cluster {
             udp_address: None,
         }];
         let remote = lock(&transit.nodes);
-        list.extend(remote.iter().map(|(id, n)| ClusterNode {
-            id: id.clone(),
-            seq: n.seq,
-            cpu: n.cpu.unwrap_or_default(),
-            cpu_seq: n.cpu_seq,
-            available: n.available,
-            local: false,
-            hostname: n.hostname.clone(),
-            ip_list: n.ip_list.clone(),
-            port: n.port,
-            udp_address: n.udp_address.clone(),
-        }));
+        list.extend(remote.iter().map(|(id, n)| remote_node(id, n)));
         list
     }
 
-    /// One node of the table.
+    /// One node of the table. A remote node is read from the table directly, not by listing
+    /// all of them: a UDP datagram or a hello asks for one.
     pub fn node(&self, id: &str) -> Option<ClusterNode> {
-        self.nodes().into_iter().find(|n| &*n.id == id)
+        let broker = self.broker()?;
+        if id == broker.node_id() {
+            return self.nodes().into_iter().next();
+        }
+        let transit = broker.transit()?;
+        let remote = lock(&transit.nodes);
+        remote.get_key_value(id).map(|(id, n)| remote_node(id, n))
     }
 
     /// Registers a node that is known by address only. Does nothing if it exists.
@@ -343,5 +339,20 @@ impl Cluster {
             return Err(crate::Error::server("Broker is stopped"));
         };
         transit.decode(data)
+    }
+}
+
+fn remote_node(id: &Arc<str>, n: &Node) -> ClusterNode {
+    ClusterNode {
+        id: id.clone(),
+        seq: n.seq,
+        cpu: n.cpu.unwrap_or_default(),
+        cpu_seq: n.cpu_seq,
+        available: n.available,
+        local: false,
+        hostname: n.hostname.clone(),
+        ip_list: n.ip_list.clone(),
+        port: n.port,
+        udp_address: n.udp_address.clone(),
     }
 }
