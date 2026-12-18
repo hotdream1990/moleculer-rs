@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 
 use super::compile::{Compiled, compile};
-use super::messages::error_of;
+use super::messages::{error_of, full};
 use super::{Kind, Path, Rule, check, check_at, fail, js};
 
 type Limit = Option<(f64, Value)>;
@@ -348,13 +348,15 @@ impl Arr {
         // it: fastest-validator keeps that value, not a copy, in the error, and renders the
         // message at the end. `late` holds the error, its `expected`, and the item if not all.
         let mut late = Vec::new();
+        // A late error is only recorded while `fail` will push it: `errors[at]` must exist.
         if let Some(c) = &self.contains
+            && !full(errors)
             && !list.iter().any(|v| js::strict_eq(v, c))
         {
             late.push((errors.len(), "arrayContains", Some(c.clone()), None));
             fail(rule, errors, "arrayContains", path, None, None);
         }
-        if self.unique {
+        if self.unique && !full(errors) {
             let dups = duplicates(list);
             if !dups.is_empty() {
                 late.push((errors.len(), "arrayUnique", Some(Value::Array(dups)), None));
@@ -363,6 +365,9 @@ impl Arr {
         }
         if let Some((allowed, joined)) = &self.enumv {
             for (at, item) in list.iter().enumerate() {
+                if full(errors) {
+                    break;
+                }
                 if allowed.iter().any(|a| js::strict_eq(a, item)) {
                     continue;
                 }
@@ -382,6 +387,9 @@ impl Arr {
         }
         if let Some(items) = &self.items {
             for (i, item) in list.iter_mut().enumerate() {
+                if full(errors) {
+                    break;
+                }
                 let mut slot = Some(std::mem::take(item));
                 check_at(items, &mut slot, &path.idx(i), path, parent, errors);
                 *item = slot.unwrap_or(Value::Null);

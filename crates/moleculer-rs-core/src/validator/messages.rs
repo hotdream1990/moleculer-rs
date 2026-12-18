@@ -149,6 +149,16 @@ fn fill(template: &str, field: &str, expected: &str, actual: &str) -> String {
     out
 }
 
+/// Most errors one validation returns. A value with many bad items would otherwise build one
+/// error, with a copy of the item, per item; the first ones are kept and the rest dropped.
+/// Behaviour change: Moleculer JS returns every error.
+pub(super) const MAX_ERRORS: usize = 100;
+
+/// Whether `errors` holds all it may: loops stop and `fail` ignores what comes after.
+pub(super) fn full(errors: &[Value]) -> bool {
+    errors.len() >= MAX_ERRORS
+}
+
 /// Pushes one error item: `type`, `message`, `field`, `expected`, `actual`, `label`.
 /// `None` is `undefined` (key omitted); `Some(Null)` keeps an explicit null.
 pub(super) fn fail(
@@ -159,7 +169,9 @@ pub(super) fn fail(
     expected: Option<Value>,
     actual: Option<Value>,
 ) {
-    errors.push(error_of(rule, kind, path, expected, actual));
+    if !full(errors) {
+        errors.push(error_of(rule, kind, path, expected, actual));
+    }
 }
 
 pub(super) fn error_of(

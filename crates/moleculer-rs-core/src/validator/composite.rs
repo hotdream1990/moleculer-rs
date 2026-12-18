@@ -3,6 +3,7 @@
 use serde_json::{Map, Value, json};
 
 use super::compile::{Compiled, compile, compile_or, patch_key_messages};
+use super::messages::{MAX_ERRORS, full};
 use super::{Path, Rule, check, check_at, fail, js};
 
 pub(super) struct Tuple {
@@ -93,7 +94,13 @@ impl Record {
         let wants = self.key.wants_parent() || self.value.wants_parent();
         let parent = wants.then(|| obj.clone());
         let mut out = Map::new();
-        for (k, v) in std::mem::take(obj) {
+        let mut entries = std::mem::take(obj).into_iter();
+        for (k, v) in entries.by_ref() {
+            if full(errors) {
+                // Keep the rest as it is: the call fails anyway.
+                out.insert(k, v);
+                break;
+            }
             let child = path.key(&k);
             let mut key = Some(Value::String(k.clone()));
             check_at(&self.key, &mut key, &child, path, parent.as_ref(), errors);
@@ -111,6 +118,7 @@ impl Record {
                 out.insert(key, v);
             }
         }
+        out.extend(entries);
         *obj = out;
     }
 }
@@ -136,5 +144,8 @@ pub(super) fn multi(
         }
         all.extend(found);
     }
-    errors.extend(all);
+    errors.extend(
+        all.into_iter()
+            .take(MAX_ERRORS.saturating_sub(errors.len())),
+    );
 }
