@@ -3,7 +3,10 @@
 use clap::Args;
 use moleculer_rs::{CallOptions, ServiceBroker, Value, json};
 
-use crate::tables::{pretty, table};
+use crate::{
+    sanitize::clean,
+    tables::{pretty, table},
+};
 
 /// Options of `metrics`.
 #[derive(Args)]
@@ -41,8 +44,8 @@ pub async fn run(broker: &ServiceBroker, args: &MetricsArgs) -> Result<(), Strin
             Ok(list) if args.json => {
                 println!("{}", pretty(&json!({ "node": id, "metrics": list })))
             }
-            Ok(list) => println!("Node {id}\n{}\n", metrics(&list)),
-            Err(e) => eprintln!("Node {id}: {}", e.message),
+            Ok(list) => println!("Node {}\n{}\n", clean(&id), metrics(&list)),
+            Err(e) => eprintln!("Node {}: {}", clean(&id), clean(&e.message)),
         }
     }
     Ok(())

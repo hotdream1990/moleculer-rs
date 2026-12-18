@@ -7,6 +7,7 @@ use moleculer_rs::{Context, Event, Service, ServiceBroker};
 
 use crate::{
     repl::PROMPT,
+    sanitize::clean,
     tables::{pretty, table},
 };
 
@@ -80,8 +81,9 @@ impl Listeners {
 async fn print_event(ctx: Context) -> moleculer_rs::Result<()> {
     let name = ctx.event.as_ref().map_or("", |e| &*e.name);
     println!(
-        "\n>> Event '{name}' received from '{}':\n{}",
-        ctx.node_id,
+        "\n>> Event '{}' received from '{}':\n{}",
+        clean(name),
+        clean(&ctx.node_id),
         pretty(&ctx.params)
     );
     print!("{PROMPT}");

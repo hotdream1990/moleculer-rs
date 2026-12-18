@@ -4,7 +4,10 @@ use std::{collections::BTreeSet, time::Duration};
 
 use moleculer_rs::{CallOptions, ServiceBroker, Value, json};
 
-use crate::{connect::ConnectOpts, sanitize::redact};
+use crate::{
+    connect::ConnectOpts,
+    sanitize::{clean, redact},
+};
 
 const PING_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -25,7 +28,7 @@ fn secs(v: &Value) -> String {
 }
 
 fn show(label: &str, value: impl std::fmt::Display) {
-    println!("{label:<14}{value}");
+    println!("{label:<14}{}", clean(&value.to_string()));
 }
 
 /// What this node is, how it is set up, and how big the cluster is.
@@ -108,8 +111,12 @@ pub async fn ping(broker: &ServiceBroker, node: Option<String>) -> Result<(), St
     };
     for (id, pong) in results {
         match pong["elapsedTime"].as_f64() {
-            Some(ms) => println!("{id}: {ms} ms (time diff {} ms)", pong["timeDiff"]),
-            None => println!("{id}: timeout"),
+            Some(ms) => println!(
+                "{}: {ms} ms (time diff {} ms)",
+                clean(&id),
+                clean(&pong["timeDiff"].to_string())
+            ),
+            None => println!("{}: timeout", clean(&id)),
         }
     }
     Ok(())
