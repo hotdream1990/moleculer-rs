@@ -369,8 +369,11 @@ impl Gateway {
         (method, headers): (&str, &HeaderMap),
         out: &mut HeaderMap,
     ) -> Result<Option<Resp>, Error> {
-        let Some(cors) = cors else { return Ok(None) };
-        cors::write(cors, headers, out)?;
+        if let Some(cors) = cors {
+            cors::write(cors, headers, out)?;
+        }
+        // A preflight only asks whether a call is allowed and never makes it, with or without
+        // CORS options. Without them it gets no `Access-Control-*` headers: the browser refuses.
         if !cors::is_preflight(method, headers) {
             return Ok(None);
         }
