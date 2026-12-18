@@ -10,7 +10,10 @@ use serde_json::Value;
 
 use crate::{
     ActionDef, ActionHandler, Error, EventDef, EventHandler, FallbackHandler, Result, Strategy,
-    fault::Circuit, fxhash::FxHashMap, pattern::matches, strategy::Hint,
+    fault::Circuit,
+    fxhash::FxHashMap,
+    pattern::matches,
+    strategy::{Hint, Watch},
 };
 
 /// Anything a strategy can balance between.
@@ -100,13 +103,14 @@ struct EndpointList<T> {
     /// Some endpoint has a circuit breaker of its own: without one here or in the broker, every
     /// endpoint is usable and none needs a look.
     watched: bool,
+    /// Makes requests read the shard key of `strategy`, while the list lives.
+    _watch: Option<Watch>,
 }
 
 impl<T: Endpoint> EndpointList<T> {
-    fn new(name: &str, strategy: Option<Strategy>) -> Self {
-        if let Some(strategy) = &strategy {
-            strategy.watch();
-        }
+    /// `local`: the list is made for an endpoint of this node.
+    fn new(name: &str, strategy: Option<Strategy>, local: bool) -> Self {
+        let watch = strategy.as_ref().and_then(|s| s.watch(local));
         Self {
             all: Vec::new(),
             local: Vec::new(),
@@ -114,6 +118,7 @@ impl<T: Endpoint> EndpointList<T> {
             internal: name.starts_with('$'),
             strategy,
             watched: false,
+            _watch: watch,
         }
     }
 
@@ -258,7 +263,7 @@ impl Registry {
                 // The round-robin position survives a change, as the strategy does there.
                 Some(new) => new.keep_position(list),
                 None => {
-                    let empty = EndpointList::new(name, None);
+                    let empty = EndpointList::new(name, None, false);
                     catalog.actions.insert(name.clone(), empty);
                 }
             }
@@ -453,11 +458,14 @@ fn build(services: &[ServiceEntry]) -> Catalog {
                 None => catalog
                     .actions
                     .entry(ep.def.name.clone())
-                    .or_insert_with(|| EndpointList::new(&ep.def.name, ep.def.strategy.clone())),
+                    .or_insert_with(|| {
+                        EndpointList::new(&ep.def.name, ep.def.strategy.clone(), ep.local)
+                    }),
             };
             list.push(ep.clone(), ep.local);
         }
         for ep in &svc.events {
+            let local = ep.handler.is_some();
             let index = *event_at
                 .entry((&ep.def.name, &ep.def.group))
                 .or_insert_with(|| {
@@ -473,13 +481,11 @@ fn build(services: &[ServiceEntry]) -> Catalog {
                     catalog.events.push(EventList {
                         name: ep.def.name.clone(),
                         group: ep.def.group.clone(),
-                        endpoints: EndpointList::new(&ep.def.name, ep.def.strategy.clone()),
+                        endpoints: EndpointList::new(&ep.def.name, ep.def.strategy.clone(), local),
                     });
                     at
                 });
-            catalog.events[index]
-                .endpoints
-                .push(ep.clone(), ep.handler.is_some());
+            catalog.events[index].endpoints.push(ep.clone(), local);
         }
     }
     catalog

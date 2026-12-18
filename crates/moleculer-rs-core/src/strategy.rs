@@ -1,9 +1,10 @@
 // Ported from moleculerjs/moleculer src/strategies/*.js
 
 use std::{
+    collections::BTreeMap,
     fmt,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -119,11 +120,39 @@ impl Default for ShardOptions {
     }
 }
 
-/// Key specs (`user.id`, `#path`) of the shard strategies set on single actions or events.
-/// Every request reads these keys besides the global strategy's, as it cannot know which
-/// action it will pick; with none registered, which is the usual case, that is one flag check.
-static LISTED_SPECS: Mutex<Vec<Arc<str>>> = Mutex::new(Vec::new());
+/// Key specs (`user.id`, `#path`) of the shard strategies set on single actions or events, with
+/// the number of endpoint lists that use each. Every request reads these keys besides the
+/// global strategy's, as it cannot know which action it will pick; with none registered, which
+/// is the usual case, that is one flag check.
+static LISTED_SPECS: Mutex<BTreeMap<Arc<str>, usize>> = Mutex::new(BTreeMap::new());
 static LISTED_USED: AtomicBool = AtomicBool::new(false);
+static SKIP_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// Most specs that endpoints of other nodes may add, so a peer cannot make every request read
+/// a key per action it announces. The specs of this node's own services are not held to it.
+const MAX_REMOTE_SPECS: usize = 256;
+/// Longest spec taken.
+const MAX_SPEC_LEN: usize = 512;
+
+fn lock_specs() -> MutexGuard<'static, BTreeMap<Arc<str>, usize>> {
+    LISTED_SPECS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Keeps a key spec registered while the endpoint list that uses it lives.
+pub(crate) struct Watch(Arc<str>);
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let mut specs = lock_specs();
+        if let Some(count) = specs.get_mut(&self.0) {
+            *count -= 1;
+            if *count == 0 {
+                specs.remove(&self.0);
+            }
+        }
+        LISTED_USED.store(!specs.is_empty(), Ordering::Relaxed);
+    }
+}
 
 /// Shard keys of one request: the global strategy's, and those of the per-list strategies.
 #[derive(Default)]
@@ -183,16 +212,31 @@ impl Strategy {
         Keys { global, listed }
     }
 
-    /// Makes requests read the shard key of a strategy that serves one action or event only.
-    pub(crate) fn watch(&self) {
+    /// Makes requests read the shard key of a strategy that serves one action or event only,
+    /// until the returned guard drops. `local`: the list belongs to this node, whose specs are
+    /// not held to the cap.
+    pub(crate) fn watch(&self, local: bool) -> Option<Watch> {
         let Self::Shard(o) = self else {
-            return;
+            return None;
         };
-        let mut specs = LISTED_SPECS.lock().unwrap_or_else(|e| e.into_inner());
-        if !o.key.is_empty() && !specs.iter().any(|s| **s == *o.key) {
-            specs.push(o.key.as_str().into());
+        if o.key.is_empty() {
+            return None;
+        }
+        let spec: Arc<str> = o.key.as_str().into();
+        let mut specs = lock_specs();
+        if let Some(count) = specs.get_mut(&spec) {
+            *count += 1;
+        } else if spec.len() > MAX_SPEC_LEN || (!local && specs.len() >= MAX_REMOTE_SPECS) {
+            drop(specs);
+            if !SKIP_LOGGED.swap(true, Ordering::Relaxed) {
+                tracing::warn!("a shard key is too long or there are too many: requests ignore it");
+            }
+            return None;
+        } else {
+            specs.insert(spec.clone(), 1);
         }
         LISTED_USED.store(true, Ordering::Relaxed);
+        Some(Watch(spec))
     }
 
     /// Name as Moleculer knows it, e.g. `Shard`.
@@ -322,9 +366,8 @@ impl Strategy {
 /// Keys of the requests for the shard strategies of single actions and events.
 #[cold]
 fn listed_keys(params: &Value, meta: &Meta) -> Vec<(Arc<str>, String)> {
-    let specs = LISTED_SPECS.lock().unwrap_or_else(|e| e.into_inner());
     let key = |spec: &Arc<str>| Some((spec.clone(), key_at(spec, params, meta)?));
-    specs.iter().filter_map(key).collect()
+    lock_specs().keys().filter_map(key).collect()
 }
 
 /// Value at the key spec of a request, as JS `String(key)`; none for an empty spec.
