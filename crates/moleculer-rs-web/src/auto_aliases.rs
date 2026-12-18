@@ -13,6 +13,14 @@ use crate::{
     server::Server,
 };
 
+/// Most aliases one route gets from the services: the list comes from the peers of the cluster,
+/// and every request is matched against each alias.
+const MAX_ALIASES: usize = 2000;
+
+/// Most optional groups (`{...}`) in one generated path: each doubles the forms to match, and
+/// path-to-regexp's own limit is 256 forms.
+const MAX_GROUPS: usize = 4;
+
 /// The `$services.changed` handler: rebuilds the auto aliases, debounced like moleculer-web.
 pub(crate) fn event(server: &Arc<Server>, wait: Duration) -> Event {
     let server = server.clone();
@@ -50,7 +58,7 @@ pub(crate) async fn refresh(gateway: &Gateway, broker: &ServiceBroker) -> Result
 pub(crate) fn generate(idx: usize, route: &Route, services: &Value) -> Vec<Alias> {
     let mut out = Vec::new();
     let mut done = HashSet::new();
-    for svc in services.as_array().into_iter().flatten() {
+    'services: for svc in services.as_array().into_iter().flatten() {
         let Some(settings) = svc.get("settings").filter(|s| !s.is_null()) else {
             continue;
         };
@@ -71,12 +79,22 @@ pub(crate) fn generate(idx: usize, route: &Route, services: &Value) -> Vec<Alias
         for base in bases {
             let base = add_slashes(&base);
             for def in actions.into_iter().flat_map(|a| a.values()) {
+                if out.len() >= MAX_ALIASES {
+                    break 'services;
+                }
                 collect(idx, route, def, &base, &mut out);
             }
         }
         if actions.is_some_and(|a| !a.is_empty()) {
             done.insert(full_name.to_owned());
         }
+    }
+    if out.len() >= MAX_ALIASES {
+        tracing::warn!(
+            "Too many aliases for the '{}' route: kept {MAX_ALIASES}",
+            route.path
+        );
+        out.truncate(MAX_ALIASES);
     }
     out
 }
@@ -115,6 +133,14 @@ fn collect(idx: usize, route: &Route, def: &Value, base: &str, out: &mut Vec<Ali
             continue;
         };
         spec.path = remove_trailing_slashes(&normalize_path(&spec.path)).to_owned();
+        if spec.path.matches('{').count() > MAX_GROUPS {
+            tracing::warn!("Skipped the alias of the '{name}' action: too many optional groups");
+            continue;
+        }
+        // A peer's `fullPath` must stay under the route, or it could shadow the paths of others.
+        if spec.full.as_deref().is_some_and(|f| !under(&route.path, f)) {
+            spec.full = None;
+        }
         match Alias::new(idx, &route.path, spec, Target::Action(name.to_owned())) {
             Ok(mut alias) => {
                 alias.generated = true;
@@ -123,6 +149,13 @@ fn collect(idx: usize, route: &Route, def: &Value, base: &str, out: &mut Vec<Ali
             Err(err) => tracing::warn!("Skipped the alias of the '{name}' action: {err}"),
         }
     }
+}
+
+/// Whether `full` is the route path or below it, as the matcher reads paths (ignoring case).
+fn under(route_path: &str, full: &str) -> bool {
+    let full = normalize_path(&format!("/{full}")).to_lowercase();
+    let prefix = route_path.trim_end_matches('/').to_lowercase();
+    full == prefix || full.starts_with(&format!("{prefix}/"))
 }
 
 /// `"POST /import"`, `"/import"` or `{ method, path, basePath, fullPath, type }`.
