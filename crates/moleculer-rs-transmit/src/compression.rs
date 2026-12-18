@@ -22,15 +22,16 @@ pub enum CompressionMethod {
     Gzip,
 }
 
-/// The most a received packet may inflate to: a few bytes of deflate expand to gigabytes.
-/// (Packets are far smaller: NATS caps them at 64 MB, JS strings at 512 MB.)
-const MAX_INFLATED: u64 = 256 * 1024 * 1024;
+/// Default cap on what a received packet may inflate to: deflate expands about 1000 times,
+/// so a small packet could otherwise cost hundreds of MiB of memory and CPU.
+const DEFAULT_MAX_INFLATED: usize = 8 * 1024 * 1024;
 
 /// Wire format: 1 flag byte (`0` stored, `1` compressed) followed by the payload.
 #[derive(Debug, Clone)]
 pub struct CompressionCodec {
     method: CompressionMethod,
     threshold: Option<usize>,
+    max_inflated: usize,
 }
 
 /// Compresses packets like the JS `Compression` middleware.
@@ -40,7 +41,27 @@ impl<T> Transmit<T, CompressionCodec> {
     /// Wraps `inner`. Packets shorter than `threshold` bytes are sent stored
     /// (JS default is `Some(1024)`; `None` always compresses).
     pub fn new(inner: T, method: CompressionMethod, threshold: Option<usize>) -> Self {
-        Self::wrap(inner, CompressionCodec { method, threshold })
+        Self::wrap(
+            inner,
+            CompressionCodec {
+                method,
+                threshold,
+                max_inflated: DEFAULT_MAX_INFLATED,
+            },
+        )
+    }
+
+    /// Sets the most bytes a received packet may inflate to (default 8 MiB). A bigger packet
+    /// is dropped with a warning, like any packet that fails to decode. Raise it only if your
+    /// services really exchange packets above this size once uncompressed.
+    ///
+    /// Behaviour change: this cap used to be a fixed 256 MiB.
+    pub fn with_max_inflated(self, bytes: usize) -> Self {
+        let codec = CompressionCodec {
+            max_inflated: bytes,
+            ..(*self.codec).clone()
+        };
+        Self::wrap(self.inner, codec)
     }
 }
 
@@ -78,23 +99,24 @@ impl Codec for CompressionCodec {
         if *flag == 0 {
             return Ok(body.to_vec());
         }
-        let mut out = Vec::new();
+        let (mut out, max) = (Vec::new(), self.max_inflated);
         match self.method {
-            CompressionMethod::Deflate => inflate(ZlibDecoder::new(body), &mut out),
-            CompressionMethod::DeflateRaw => inflate(DeflateDecoder::new(body), &mut out),
-            CompressionMethod::Gzip => inflate(GzDecoder::new(body), &mut out),
+            CompressionMethod::Deflate => inflate(ZlibDecoder::new(body), &mut out, max),
+            CompressionMethod::DeflateRaw => inflate(DeflateDecoder::new(body), &mut out, max),
+            CompressionMethod::Gzip => inflate(GzDecoder::new(body), &mut out, max),
         }?;
         Ok(out)
     }
 }
 
-fn inflate(decoder: impl Read, out: &mut Vec<u8>) -> Result<(), String> {
+/// Reads at most `max + 1` bytes, so an oversized packet stops there and fails.
+fn inflate(decoder: impl Read, out: &mut Vec<u8>, max: usize) -> Result<(), String> {
     decoder
-        .take(MAX_INFLATED + 1)
+        .take(max as u64 + 1)
         .read_to_end(out)
         .map_err(|e| e.to_string())?;
-    match out.len() as u64 > MAX_INFLATED {
-        true => Err(format!("packet inflates to more than {MAX_INFLATED} bytes")),
+    match out.len() > max {
+        true => Err(format!("packet inflates to more than {max} bytes")),
         false => Ok(()),
     }
 }

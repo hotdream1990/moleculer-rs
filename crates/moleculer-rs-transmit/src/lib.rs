@@ -5,6 +5,11 @@
 //! (the reverse on receive). In Rust the outer wrapper runs first on send, so
 //! `[Compression, Encryption]` in JS is `Encryption::new(Compression::new(t, ..), ..)`.
 //!
+//! The order must match the cluster. JS `[Encryption, Compression]`, i.e.
+//! `Compression::new(Encryption::new(t, ..), ..)`, decrypts before it inflates, so whoever
+//! lacks the key cannot make a node inflate anything. With the other order the inflate cap
+//! (`Compression::with_max_inflated`) is the only guard.
+//!
 //! Moleculer also transforms the gossip packets of its TCP transporter; these wrappers leave
 //! them as they are, so do not use them around `Tcp` in a cluster with Moleculer nodes.
 

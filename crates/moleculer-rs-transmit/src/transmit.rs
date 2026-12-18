@@ -16,8 +16,8 @@ pub trait Codec: Send + Sync + 'static {
 
 /// Transporter wrapper that runs every packet through a [`Codec`].
 pub struct Transmit<T, C> {
-    inner: T,
-    codec: Arc<C>,
+    pub(crate) inner: T,
+    pub(crate) codec: Arc<C>,
 }
 
 impl<T, C> Transmit<T, C> {
