@@ -4,6 +4,24 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.1.0...v0.2.0) - 2026-12-18
+
+### Added
+
+- *(env)* read CACHER and SKIPPROCESSEVENTREGISTRATION, ignore variables that are not UTF-8
+
+### Fixed
+
+- *(debugging)* log only the calls made on this node, as Moleculer's ActionLogger does
+- *(core)* make start and stop idempotent, start services added during start, add a switch for signals, list services of all nodes
+
+### Other
+
+- *(core)* collapse a nested if, allow one complex return type, format the interop example
+- *(interop)* check tracing across nodes, odd throws, huge timeouts, node options, qs parsing and dotted namespaces
+- *(interop)* add a chaos check for a mixed Rust and Moleculer cluster
+- *(readme)* note that the etcd feature needs protoc to build
+
 ### Added
 
 - Workspace with the `moleculer-rs`, `moleculer-rs-core`, `moleculer-rs-macros` and `moleculer-rs-transporter-nats` crates.
