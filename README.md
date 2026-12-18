@@ -71,12 +71,12 @@ Linux in Docker, each server held to 2 CPUs while the load generator and NATS ru
 
 | | Moleculer (Node.js) | NestJS (Node.js) | moleculer-rs |
 |---|--:|--:|--:|
-| Local calls per second | 4.4 M | n/a | 4.7 M |
-| Local events per second | 1.4 M | n/a ¹ | 5.3 M |
-| Remote calls per second, 1000 in flight | 361 k | 215 k | 791 k |
-| Remote call p99 latency, 1000 in flight | 4,675 µs | 9,382 µs | 2,511 µs |
+| Local calls per second | 4.4 M | n/a | 4.5 M |
+| Local events per second | 1.4 M | n/a ¹ | 4.8 M |
+| Remote calls per second, 1000 in flight | 361 k | 215 k | 795 k |
+| Remote call p99 latency, 1000 in flight | 4,675 µs | 9,382 µs | 2,499 µs |
 | Server memory under load | 95 MB | 116 MB | 6 MB |
-| Startup | 66 ms | 154 ms | 2 ms |
+| Startup | 66 ms | 154 ms | 3 ms |
 | Installed size, runtime included | 128 MB | 126 MB | 4.8 MB |
 
 ¹ NestJS has no in-process service bus; see the benchmark notes.

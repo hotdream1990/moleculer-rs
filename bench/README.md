@@ -40,28 +40,28 @@ NestJS uses its NATS transport (`ClientProxy.send` to a `@MessagePattern` handle
 - Only the subject is held to 2 CPUs. The load generator (six client processes sharing the calls in flight) and nats-server have CPUs of their own, so they do not take time from the subject or limit the run: the "CPU use" row shows the subject at about 100% of a core, which means the run measures the subject. A client above about 90%, or NATS near its limit, makes the harness print a warning.
 - 1000 calls in flight, not 100: with 100 the subject idles on network round trips (about a third of a core) and the numbers hardly change with the CPUs it gets, so they say little about capacity.
 - The latency of a closed loop at saturation is mostly queueing, about the calls in flight divided by the throughput. With several clients the p50 and p99 shown are the means of the clients' percentiles.
-- NATS used about 85% of a core with NestJS and moleculer-rs (it may use two), so for the fastest subject NATS itself may be near what it gives one connection.
+- NATS used 80% to 85% of a core with NestJS and moleculer-rs (it may use two), so for the fastest subject NATS itself may be near what it gives one connection.
 - Size: the Node.js side counts what a normal install holds, so a Node.js program is small (9 to 11 MB with its dependencies) and most of what a host needs is the runtime (116.5 MB, the official Linux binary, with V8 and ICU). Only the binary is counted, not npm or the headers, so this is the least Node.js needs; a custom Node.js build without parts such as ICU is smaller. The Rust binary holds the program, its dependencies and the runtime in 4.8 MB. Nobody ships a Node.js program as one executable, so none is built here. The files are counted in bytes: `du` rounds each of the thousands of small files in `node_modules` up to a 4 KB block and would show 17.4 and 22.2 MB.
 - Results vary with load: run on an idle machine, or with `bench/docker.sh` to keep every subject on the same few CPUs, and compare runs from the same setup only. On macOS and Windows, Docker's CPUs still share the host's cores, so a busy host still adds noise.
 
 ## Sample results
 
-Linux in Docker on an Apple M4 Pro (14 cores): the subject on 2 CPUs, six client processes on 6 CPUs, NATS on 2 CPUs. Node.js 22.24, Moleculer 0.15.2, NestJS 12.7.2, rustc 1.100, 5 s per run, 1000 calls in flight, median of five full runs (Rust's local event ranges from 4.6 to 5.4 M ops/s between runs; the other figures stay within a few percent):
+Linux in Docker on an Apple M4 Pro (14 cores): the subject on 2 CPUs, six client processes on 6 CPUs, NATS on 2 CPUs. Node.js 22.24, Moleculer 0.15.2, NestJS 12.7.2, rustc 1.100.1, 5 s per run, 1000 calls in flight, median of five full runs (the moleculer-rs column was measured again after the security fixes, with the Node.js columns kept, since those subjects did not change; the local call ranges from 4.2 to 4.8 M ops/s between runs and the local event from 4.1 to 5.3 M; the other figures stay within a few percent):
 
 | | moleculer-js | NestJS | moleculer-rs | rs vs js | rs vs NestJS |
 |---|--:|--:|--:|--:|--:|
-| Local call (ops/s) | 4,373,709 | n/a | 4,696,371 | 1.1x | |
-| Local event (ops/s) | 1,433,446 | 9,551,872 ¹ | 5,340,672 | 3.7x | |
-| Remote call, 1 in flight (req/s) | 8,060 | 7,314 | 11,274 | 1.4x | 1.5x |
-| Remote call, 1 in flight, p50 / p99 (µs) | 118 / 205 | 128 / 273 | 84 / 147 | | |
-| Remote call, 1000 in flight (req/s) | 360,625 | 214,933 | 791,443 | 2.2x | 3.7x |
-| Remote call, 1000 in flight, p50 / p99 (µs) | 2,755 / 4,675 | 4,388 / 9,382 | 1,204 / 2,511 | | |
-| CPU use in that run: subject / client / NATS (% of one core) | 106 / 48 / 48 | 96 / 84 / 86 | 96 / 26 / 86 | | |
+| Local call (ops/s) | 4,373,709 | n/a | 4,505,498 | 1.0x | |
+| Local event (ops/s) | 1,433,446 | 9,551,872 ¹ | 4,780,390 | 3.3x | |
+| Remote call, 1 in flight (req/s) | 8,060 | 7,314 | 11,164 | 1.4x | 1.5x |
+| Remote call, 1 in flight, p50 / p99 (µs) | 118 / 205 | 128 / 273 | 85 / 144 | | |
+| Remote call, 1000 in flight (req/s) | 360,625 | 214,933 | 794,774 | 2.2x | 3.7x |
+| Remote call, 1000 in flight, p50 / p99 (µs) | 2,755 / 4,675 | 4,388 / 9,382 | 1,196 / 2,499 | | |
+| CPU use in that run: subject / client / NATS (% of one core) | 106 / 48 / 48 | 96 / 84 / 86 | 96 / 24 / 80 | | |
 | Server CPU per 10k requests (ms) | 35.2 | 52.9 | 14.4 | 2.4x | 3.7x |
-| Server memory idle / under load (MB) | 73.8 / 95.4 | 109.8 / 116.3 | 5.0 / 6.3 | | |
-| Startup to ready (ms) | 65.6 | 153.8 | 2.0 | 32.5x | 76.2x |
-| Program and dependencies (MB) | 11.2 | 9.2 | 4.8 | 2.4x | 1.9x |
+| Server memory idle / under load (MB) | 73.8 / 95.4 | 109.8 / 116.3 | 5.2 / 6.4 | | |
+| Startup to ready (ms) | 65.6 | 153.8 | 3.2 | 20.8x | 48.7x |
+| Program and dependencies (MB) | 11.2 | 9.2 | 4.8 | 2.3x | 1.9x |
 | Runtime to install on the host (MB) | 116.5 | 116.5 | none | | |
-| Installed in total (MB) | 127.7 | 125.7 | 4.8 | 26.9x | 26.4x |
+| Installed in total (MB) | 127.7 | 125.7 | 4.8 | 26.5x | 26.1x |
 
 ¹ NestJS has no service bus; this is a bare in-process EventEmitter2 call, without contexts or routing, so it is not compared.
