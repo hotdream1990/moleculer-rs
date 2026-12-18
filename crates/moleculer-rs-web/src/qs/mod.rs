@@ -49,7 +49,7 @@ impl Arr {
 
     pub(crate) fn set(&mut self, at: usize, value: J) {
         self.items.insert(at, value);
-        self.len = self.len.max(at + 1);
+        self.len = self.len.max(at.saturating_add(1));
     }
 
     pub(super) fn push(&mut self, value: J) {
@@ -152,10 +152,10 @@ fn append_overflow(mut target: Obj, offset: i64, source: Obj) -> J {
     for (key, value) in source.entries() {
         let at = key
             .parse::<i64>()
-            .map_or("NaN".to_owned(), |i| (offset + i).to_string());
+            .map_or("NaN".to_owned(), |i| offset.saturating_add(i).to_string());
         target.set(&at, value);
     }
-    target.overflow = Some(offset + max);
+    target.overflow = Some(offset.saturating_add(max));
     J::Obj(target)
 }
 
@@ -164,7 +164,7 @@ pub(crate) fn combine(a: J, b: J, limit: usize) -> J {
     match (a, b) {
         (J::Obj(obj), b) if obj.overflow.is_some() => match b {
             J::Obj(source) if source.overflow.is_some() => {
-                let offset = obj_max(&obj) + 1;
+                let offset = obj_max(&obj).saturating_add(1);
                 append_overflow(obj, offset, source)
             }
             other => push_values(obj, spread(other)),
@@ -178,6 +178,12 @@ pub(crate) fn combine(a: J, b: J, limit: usize) -> J {
     }
 }
 
+/// An index key as `i64`; a key too large for it is the largest one. Keys come from the URL, so
+/// index arithmetic saturates instead of overflowing.
+pub(crate) fn to_i64(index: u64) -> i64 {
+    i64::try_from(index).unwrap_or(i64::MAX)
+}
+
 pub(super) fn obj_max(obj: &Obj) -> i64 {
     obj.overflow.unwrap_or(-1)
 }
@@ -186,7 +192,7 @@ pub(super) fn obj_max(obj: &Obj) -> i64 {
 fn push_values(mut obj: Obj, values: Vec<J>) -> J {
     let mut next = obj_max(&obj);
     for value in values {
-        next += 1;
+        next = next.saturating_add(1);
         obj.set(&next.to_string(), value);
     }
     obj.overflow = Some(next);

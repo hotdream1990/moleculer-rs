@@ -2,7 +2,7 @@
 
 use super::{
     Arr, J, Obj, array_to_object, index_key, is_conflict, is_object, is_overflow, obj_max,
-    overflowed,
+    overflowed, to_i64,
 };
 
 /// `limitedPair`: `[first, second]`, an overflow object when `limit` is below 2.
@@ -90,23 +90,19 @@ pub(crate) fn merge(target: &mut J, source: J, limit: usize) {
             None => acc.set(&key, value),
         }
         if let (Some(max), None) = (from_overflow, acc.overflow) {
-            let top = acc
-                .order
-                .iter()
-                .filter_map(|k| index_key(k))
-                .map(|i| i as i64);
+            let top = acc.order.iter().filter_map(|k| index_key(k)).map(to_i64);
             acc.overflow = Some(top.fold(max, i64::max));
         }
         if let Some(max) = acc.overflow {
             acc.named = true;
-            if let Some(i) = index_key(&key).filter(|&i| i as i64 > max) {
-                acc.overflow = Some(i as i64);
+            if let Some(i) = index_key(&key).filter(|&i| to_i64(i) > max) {
+                acc.overflow = Some(to_i64(i));
             }
         }
         if let (Some(max), Some(i)) = (acc.conflict, index_key(&key))
-            && i as i64 > max
+            && to_i64(i) > max
         {
-            acc.conflict = Some(i as i64);
+            acc.conflict = Some(to_i64(i));
         }
     }
     *target = J::Obj(acc);
@@ -125,12 +121,12 @@ fn merge_string(target: &mut J, source: J, limit: usize) {
             }
         }
         J::Obj(t) if t.overflow.is_some() => {
-            let next = obj_max(t) + 1;
+            let next = obj_max(t).saturating_add(1);
             t.set(&next.to_string(), source);
             t.overflow = Some(next);
         }
         J::Obj(t) if t.conflict.is_some() => {
-            let next = t.conflict.unwrap_or(0) + 1;
+            let next = t.conflict.unwrap_or(0).saturating_add(1);
             t.set(&next.to_string(), source);
             t.conflict = Some(next);
         }
@@ -160,10 +156,10 @@ fn merge_into_string(target: &mut J, source: J, limit: usize) {
         for (key, value) in src.entries() {
             let at = key
                 .parse::<i64>()
-                .map_or("NaN".to_owned(), |i| (i + shift).to_string());
+                .map_or("NaN".to_owned(), |i| i.saturating_add(shift).to_string());
             result.set(&at, value);
         }
-        result.overflow = Some(max + shift);
+        result.overflow = Some(max.saturating_add(shift));
         *target = J::Obj(result);
         return;
     }
@@ -202,7 +198,7 @@ fn merge_into_overflow(target: &mut Obj, source: J, limit: usize) {
         match target.get_mut(&key) {
             Some(old) if is_object(old) && is_object(&item) => merge(old, item, limit),
             Some(_) => {
-                let next = obj_max(target) + 1;
+                let next = obj_max(target).saturating_add(1);
                 target.set(&next.to_string(), item);
                 target.overflow = Some(next);
             }
@@ -210,7 +206,7 @@ fn merge_into_overflow(target: &mut Obj, source: J, limit: usize) {
                 target.set(&key, item);
                 match index_key(&key) {
                     None => target.named = true,
-                    Some(i) if i as i64 > obj_max(target) => target.overflow = Some(i as i64),
+                    Some(i) if to_i64(i) > obj_max(target) => target.overflow = Some(to_i64(i)),
                     Some(_) => {}
                 }
             }

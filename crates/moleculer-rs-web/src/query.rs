@@ -4,7 +4,7 @@
 use moleculer_rs_core::{Map, Value};
 use percent_encoding::percent_decode_str;
 
-use crate::qs::{Arr, J, Obj, combine, index_key, into_value, is_overflow, merge};
+use crate::qs::{Arr, J, Obj, combine, index_key, into_value, is_overflow, merge, to_i64};
 
 /// The names of `Object.prototype`, which qs does not take as keys unless `allowPrototypes`.
 const PROTOTYPE_KEYS: [&str; 12] = [
@@ -331,7 +331,7 @@ fn parse_object(chain: &[String], val: J, opts: &QsOptions) -> J {
                 }
                 Some(i) => {
                     let mut obj = Obj::one(clean, leaf);
-                    obj.overflow = Some(i as i64);
+                    obj.overflow = Some(to_i64(i));
                     J::Obj(obj)
                 }
                 None if clean != "__proto__" => J::Obj(Obj::one(clean, leaf)),

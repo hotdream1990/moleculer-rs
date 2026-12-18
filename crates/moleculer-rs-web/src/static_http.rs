@@ -158,7 +158,8 @@ pub(crate) fn civil(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
-/// An HTTP date as seconds since the epoch; only the `toUTCString` form.
+/// An HTTP date as seconds since the epoch; only the `toUTCString` form. A date from a client
+/// header: out-of-range numbers are no date rather than an overflow.
 pub(crate) fn parse_http_date(text: &str) -> Option<u64> {
     let p: Vec<&str> = text.split_whitespace().collect();
     let [_, day, month, year, time, "GMT"] = p[..] else {
@@ -166,6 +167,9 @@ pub(crate) fn parse_http_date(text: &str) -> Option<u64> {
     };
     let month = MONTHS.iter().position(|m| *m == month)? as i64 + 1;
     let (year, day): (i64, i64) = (year.parse().ok()?, day.parse().ok()?);
+    if !(0..=9999).contains(&year) || !(1..=31).contains(&day) {
+        return None;
+    }
     let mut t = time.split(':').map(|n| n.parse::<u64>().ok());
     let (h, m, s) = (t.next()??, t.next()??, t.next()??);
     let y = year - i64::from(month <= 2);
@@ -173,10 +177,11 @@ pub(crate) fn parse_http_date(text: &str) -> Option<u64> {
     let yoe = y.rem_euclid(400);
     let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    u64::try_from(days)
-        .ok()
-        .map(|d| d * 86400 + h * 3600 + m * 60 + s)
+    let days = u64::try_from(era * 146_097 + doe - 719_468).ok()?;
+    days.checked_mul(86400)?
+        .checked_add(h.checked_mul(3600)?)?
+        .checked_add(m.checked_mul(60)?)?
+        .checked_add(s)
 }
 
 /// `encodeurl` 2: percent-encodes what a URL may not hold, keeping the escapes it has.
