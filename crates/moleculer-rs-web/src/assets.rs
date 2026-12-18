@@ -4,7 +4,7 @@
 use std::{
     fs::Metadata,
     io::SeekFrom,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -201,9 +201,16 @@ async fn locate(assets: &Assets, raw: &str) -> Option<Located> {
         }
     }
     let opts = &assets.options;
-    let climbs = |n: &&str| n.split('\\').any(|s| s == "..");
+    // On Windows `\`, `C:` and `\\?\` make `join` leave the folder: a name that is more than
+    // one plain component is a miss on every platform.
+    let leaves = |n: &&str| {
+        n.contains(['\\', ':'])
+            || Path::new(n)
+                .components()
+                .any(|c| !matches!(c, Component::Normal(_)))
+    };
     // `deny` answers 403 and `ignore` 404; moleculer-web sends its 404 for both.
-    if names.iter().any(climbs)
+    if names.iter().any(leaves)
         || (opts.dotfiles != Dotfiles::Allow && names.iter().any(|n| is_dotfile(n)))
     {
         return None;
