@@ -211,9 +211,9 @@ impl Regex {
                     );
                     ((before != after) != *neg).then_some((pc + 1, i))
                 }
-                Inst::Backref(n, back) => {
-                    self.backref(*n, *back, text, i, caps).map(|j| (pc + 1, j))
-                }
+                Inst::Backref(n, back) => self
+                    .backref(*n, *back, text, i, caps, run)
+                    .map(|j| (pc + 1, j)),
                 Inst::Look { negated, end } => {
                     let mut sub = caps.to_vec();
                     let hit = self.run(pc + 1, i, text, &mut sub, run).is_some();
@@ -337,6 +337,7 @@ impl Regex {
         text: &[T],
         i: u32,
         caps: &[u32],
+        run: &mut Exec,
     ) -> Option<u32> {
         let (Some(&s), Some(&e)) = (caps.get(2 * n), caps.get(2 * n + 1)) else {
             return Some(i);
@@ -358,10 +359,13 @@ impl Regex {
                 c
             }
         };
-        let same = ours
-            .iter()
-            .zip(theirs)
-            .all(|(a, b)| fold(a.get()) == fold(b.get()));
+        // The units compared are work too: `^(.+)\1$` would be quadratic outside the budget.
+        let mut compared = 0;
+        let same = ours.iter().zip(theirs).all(|(a, b)| {
+            compared += 1;
+            fold(a.get()) == fold(b.get())
+        });
+        run.steps += compared;
         same.then_some(if back { at as u32 } else { (at + len) as u32 })
     }
 }
