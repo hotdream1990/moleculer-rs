@@ -2,8 +2,9 @@
 // `api.rest`, so it gets a real context: meta, tracing and call options work as in Moleculer.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::RandomState},
     convert::Infallible,
+    hash::BuildHasher,
     net::SocketAddr,
     sync::{
         Arc, Mutex,
@@ -76,6 +77,8 @@ pub(crate) struct Server {
     idle_timeout: Option<Duration>,
     jobs: Mutex<HashMap<u64, Job>>,
     next: AtomicU64,
+    /// Keys the job IDs: `api.rest` can be called by any node, so an ID must not be guessable.
+    id_key: RandomState,
     running: Mutex<Option<Running>>,
     addr: Mutex<Option<SocketAddr>>,
     /// The broker the gateway runs in, once started; to read the services for auto aliases.
@@ -95,6 +98,7 @@ impl Server {
             idle_timeout: settings.http_server_timeout.filter(|t| !t.is_zero()),
             jobs: Mutex::default(),
             next: AtomicU64::new(0),
+            id_key: RandomState::new(),
             running: Mutex::default(),
             addr: Mutex::default(),
             broker: Mutex::default(),
@@ -129,6 +133,12 @@ impl Server {
         // `private` in moleculer-web, but a private action is not registered, so not callable.
         .visibility(Visibility::Protected)
         .timeout(Duration::ZERO)
+    }
+
+    /// A job ID: the counter under a keyed hash, cut to 53 bits so that it survives JSON.
+    fn next_id(&self) -> u64 {
+        let n = self.next.fetch_add(1, Ordering::Relaxed);
+        self.id_key.hash_one(n) & ((1 << 53) - 1)
     }
 
     fn take(&self, id: u64) -> Option<Job> {
@@ -308,7 +318,7 @@ async fn handle(
             .insert(Deadline(Instant::now() + server.request_timeout));
     }
     let correlation: Option<std::sync::Arc<str>> = request_id(&parts.headers).map(Into::into);
-    let id = server.next.fetch_add(1, Ordering::Relaxed);
+    let id = server.next_id();
     let (reply, wait) = oneshot::channel();
     // A client that goes away drops this future: the job must not stay behind.
     let _waiting = Waiting(&server, id);
@@ -355,12 +365,19 @@ impl Drop for Waiting<'_> {
     }
 }
 
-/// `x-correlation-id`, else `x-request-id`: the `requestID` of the root call.
+/// Longest request ID taken from a header.
+const MAX_REQUEST_ID: usize = 128;
+
+/// `x-correlation-id`, else `x-request-id`: the `requestID` of the root call. A value that is
+/// not 1 to 128 bytes of visible ASCII is not taken (the broker makes one): the ID goes into
+/// logs, metrics and the packets of every call of the request.
 fn request_id(headers: &HeaderMap) -> Option<&str> {
     ["x-correlation-id", "x-request-id"]
         .iter()
         .filter_map(|h| headers.get(*h)?.to_str().ok())
-        .find(|v| !v.is_empty())
+        .find(|v| {
+            (1..=MAX_REQUEST_ID).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_graphic())
+        })
 }
 
 /// A response body: whole bytes, or a file or stream read in chunks as the client takes them.
