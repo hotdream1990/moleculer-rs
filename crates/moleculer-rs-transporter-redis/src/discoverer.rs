@@ -18,6 +18,8 @@ use crate::{open_client, redis_error};
 /// INFO keys live this long and get the time back every round (JS: 30 min, refreshed every 20 min).
 const INFO_TTL: Duration = Duration::from_secs(30 * 60);
 
+const DEFAULT_MAX_PACKET_SIZE: usize = 16 * 1024 * 1024;
+
 /// How long `disconnect` waits for Redis to drop this node's keys.
 const CLEAN_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -32,6 +34,7 @@ pub struct RedisDiscoverer<T> {
     tls: crate::tls::TlsFiles,
     full_check: u32,
     scan_length: usize,
+    max_packet_size: usize,
     cluster: Arc<OnceLock<Cluster>>,
     wake: Arc<Notify>,
     task: Arc<Mutex<Option<Running>>>,
@@ -50,6 +53,7 @@ impl<T> RedisDiscoverer<T> {
             tls: crate::tls::TlsFiles::default(),
             full_check: 10,
             scan_length: 100,
+            max_packet_size: DEFAULT_MAX_PACKET_SIZE,
             cluster: Arc::default(),
             wake: Arc::default(),
             task: Arc::default(),
@@ -65,6 +69,14 @@ impl<T> RedisDiscoverer<T> {
     /// Keys per `SCAN` step (JS `scanLength`).
     pub fn scan_length(mut self, count: usize) -> Self {
         self.scan_length = count.max(1);
+        self
+    }
+
+    /// Largest INFO or heartbeat body to read from Redis, in bytes (default 16 MiB, `0` means
+    /// no limit). A larger one is ignored. Messages of the wrapped transporter have their own
+    /// limit.
+    pub fn max_packet_size(mut self, bytes: usize) -> Self {
+        self.max_packet_size = bytes;
         self
     }
 
@@ -105,24 +117,32 @@ impl<T: Transporter> Transporter for RedisDiscoverer<T> {
             &self.tls,
         );
         let cluster = self.cluster.get().cloned();
-        let (wake, full_check, scan_length) =
-            (self.wake.clone(), self.full_check, self.scan_length);
+        let (wake, full_check, scan_length, max_packet_size) = (
+            self.wake.clone(),
+            self.full_check,
+            self.scan_length,
+            self.max_packet_size,
+        );
         let slot = self.task.clone();
         Box::pin(async move {
             let cluster =
                 cluster.ok_or_else(|| redis_error("discoverer not attached to a broker"))?;
+            let (every, timeout) = cluster.heartbeat_times();
+            if every.is_zero() {
+                return Err(redis_error("the heartbeat interval must be above zero"));
+            }
             // Before the transporter: a failed attempt is tried again, and the wrapped
             // transporter must not be connected twice.
             let conn = ConnectionManager::new(client?).await.map_err(redis_error)?;
             inner.await?;
             let keys = Keys::new(&cluster);
-            let (every, timeout) = cluster.heartbeat_times();
             let round = Round {
                 conn: conn.clone(),
                 cluster,
                 keys: keys.clone(),
                 full_check,
                 scan_length,
+                max_packet_size,
                 timeout,
                 state: State::default(),
             };
@@ -149,7 +169,9 @@ impl<T: Transporter> Transporter for RedisDiscoverer<T> {
                 task.abort();
                 // As JS `localNodeDisconnected`: remove the INFO key and this instance's beats.
                 let clean = async {
-                    let beats = scan(&mut conn, &format!("{}*", keys.beat), 100).await?;
+                    // The node ID is free text, so its glob characters must match as they are.
+                    let pattern = format!("{}*", escape_glob(&keys.beat));
+                    let beats = scan(&mut conn, &pattern, 100).await?;
                     redis::cmd("DEL")
                         .arg(&keys.info)
                         .arg(beats)
@@ -212,6 +234,7 @@ struct Round {
     keys: Keys,
     full_check: u32,
     scan_length: usize,
+    max_packet_size: usize,
     timeout: Duration,
     state: State,
 }
@@ -228,6 +251,20 @@ impl Round {
                 tracing::warn!(%err, "Redis discoverer round failed");
             }
         }
+    }
+
+    /// Whether a body of `size` bytes is over the limit; it is then logged.
+    fn too_large(&self, size: usize) -> bool {
+        let max = self.max_packet_size;
+        let over = max > 0 && size > max;
+        if over {
+            tracing::warn!(
+                size,
+                max,
+                "Redis discovery value ignored: larger than max_packet_size"
+            );
+        }
+        over
     }
 
     async fn once(&mut self) -> Result<()> {
@@ -284,7 +321,8 @@ impl Round {
 
     async fn collect(&mut self) -> Result<()> {
         let beat_prefix = format!("{}-BEAT:", self.keys.prefix);
-        let keys = scan(&mut self.conn, &format!("{beat_prefix}*"), self.scan_length).await?;
+        let pattern = format!("{}*", escape_glob(&beat_prefix));
+        let keys = scan(&mut self.conn, &pattern, self.scan_length).await?;
         self.state.rounds += 1;
         let full = self.full_check > 0 && self.state.rounds.is_multiple_of(self.full_check);
         let bodies: Vec<Option<String>> = match full && !keys.is_empty() {
@@ -316,6 +354,7 @@ impl Round {
             }
             gone.remove(node);
             let cpu = body
+                .filter(|b| !self.too_large(b.len()))
                 .and_then(|b| serde_json::from_str::<Value>(&b).ok())
                 .and_then(|b| b["cpu"].as_f64());
             self.heartbeat(node, hash, seq.parse().unwrap_or(0), cpu)
@@ -334,16 +373,34 @@ impl Round {
             return;
         }
         let key = format!("{}-INFO:{node}", self.keys.prefix);
-        let info: Option<String> = redis::cmd("GET")
-            .arg(key)
-            .query_async(&mut self.conn)
-            .await
-            .unwrap_or_default();
-        match info.and_then(|i| serde_json::from_str::<Value>(&i).ok()) {
+        // One byte past the limit is enough to tell, and keeps a huge value out of memory.
+        let max = self.max_packet_size;
+        let mut read = redis::cmd(if max == 0 { "GET" } else { "GETRANGE" });
+        read.arg(key);
+        if max > 0 {
+            read.arg(0).arg(max);
+        }
+        let info: Option<String> = read.query_async(&mut self.conn).await.unwrap_or_default();
+        match info
+            .filter(|i| !self.too_large(i.len()))
+            .and_then(|i| serde_json::from_str::<Value>(&i).ok())
+        {
             Some(info) => self.cluster.process_info(node, info),
             None => tracing::warn!(node, "no INFO for node in Redis"),
         }
     }
+}
+
+/// `text` as a `MATCH` pattern that only matches itself.
+fn escape_glob(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '*' | '?' | '[' | ']' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Every key matching `pattern`, with `SCAN`.
