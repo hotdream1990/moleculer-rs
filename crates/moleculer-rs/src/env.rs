@@ -4,7 +4,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::Path,
     str::FromStr,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use moleculer_rs_core::{
@@ -54,7 +54,8 @@ use crate::transporter_from_url;
 pub trait BrokerBuilderEnv: Sized {
     /// A builder with the options of the environment variables, and of the file that
     /// `MOLECULER_CONFIG` names. A value that does not fit its option is an error that names
-    /// the variable or the key.
+    /// the variable or the key; the message masks the credentials of a URL and the value of a
+    /// password, token or key.
     fn from_env() -> Result<Self>;
 
     /// Applies the environment variables over the options already set, as the runner lets
@@ -286,12 +287,53 @@ fn mol_path(name: &str) -> String {
 
 fn duration(value: &str, unit: f64) -> Option<Duration> {
     let number: f64 = value.parse().ok()?;
-    (number.is_finite() && number >= 0.0).then(|| Duration::from_secs_f64(number * unit))
+    // Negative, NaN and out of range numbers fail here, and so does a time that the clock
+    // cannot add to now, which would panic wherever a deadline is computed.
+    let duration = Duration::try_from_secs_f64(number * unit).ok()?;
+    Instant::now().checked_add(duration).map(|_| duration)
 }
 
 fn invalid(var: &str, value: &str, expected: &str) -> Error {
+    let value = match secret_name(var) {
+        true => MASK.to_owned(),
+        false => redact(value),
+    };
     let message = format!("Invalid value '{value}' of {var}: expected {expected}.");
     Error::new(message, 500, "INVALID_CONFIG")
+}
+
+const MASK: &str = "***";
+
+/// Whether the value of a variable or key is a secret, by its name.
+fn secret_name(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    ["PASS", "SECRET", "TOKEN", "KEY", "CREDENTIAL"]
+        .iter()
+        .any(|word| name.contains(word))
+}
+
+/// `text` with the user and password of every `scheme://user:pass@host` masked, so that a
+/// message never carries a credential.
+fn redact(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (head, tail) = rest.split_at(at + 3);
+        out.push_str(head);
+        let end =
+            tail.find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '\'' | '"'));
+        let (authority, after) = tail.split_at(end.unwrap_or(tail.len()));
+        match authority.rfind('@') {
+            Some(i) => {
+                out.push_str(MASK);
+                out.push_str(&authority[i..]);
+            }
+            None => out.push_str(authority),
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 fn apply(builder: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
@@ -317,7 +359,11 @@ fn general(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
         env.text("transporter.type"),
     );
     if let Some(url) = url.or(options_url).or(kind) {
-        b = b.transporter(transporter_from_url(&url)?);
+        let transporter = transporter_from_url(&url).map_err(|mut e| {
+            e.message = redact(&e.message);
+            e
+        })?;
+        b = b.transporter(transporter);
     }
     if let Some((var, name)) = env.find("serializer") {
         b = b.serializer(serializer(&var, &name)?);
