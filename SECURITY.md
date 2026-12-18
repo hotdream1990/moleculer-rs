@@ -18,7 +18,7 @@ The Moleculer protocol has no authentication of its own. Anyone who can publish 
 - Encryption in `moleculer-rs-transmit` (AES-CBC, as in Moleculer JS) keeps packets secret from passive readers. It does not authenticate them.
 - The optional `mqtt-tls` feature comes with `rumqttc`, which still pulls `rustls-webpki` 0.102 with known advisories (see `deny.toml`). They affect certificate validation. If that matters, terminate TLS in front of the broker or use another transporter.
 
-What the crates do defend against is a peer or a client that sends malformed or oversized input: packets are decoded with depth and size limits, handler panics are caught, and the gateway bounds request heads, bodies, decompression and query strings. A crash, hang or unbounded memory growth caused by such input is a vulnerability: report it as described above.
+What the crates do defend against is a peer or a client that sends malformed or oversized input: packets are decoded with depth and size limits, node INFO packets are bounded in size and rate and the number of nodes is capped (`max_nodes`), handler panics are caught, and the gateway bounds request heads, bodies, decompression and query strings. A crash, hang or unbounded memory growth caused by such input is a vulnerability: report it as described above.
 
 Expose only what you mean to:
 

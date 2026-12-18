@@ -259,6 +259,13 @@ impl BrokerBuilder {
         self
     }
 
+    /// Sets [`BrokerOptions::max_nodes`], the most nodes that may be available at once; zero
+    /// turns the limit off. Default: 1000.
+    pub fn max_nodes(mut self, max: usize) -> Self {
+        self.options.max_nodes = max;
+        self
+    }
+
     /// How often to look for the services that a service depends on and that
     /// [`wait_for_services`](ServiceBroker::wait_for_services) waits for. Default: 1 s, as
     /// Moleculer's `dependencyInterval`.

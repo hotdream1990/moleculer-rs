@@ -8,7 +8,11 @@ use std::{
 
 use serde_json::{Map, Value, json};
 
-use super::{Transit, lock, nodes::Node, remote_handler};
+use super::{
+    Transit, lock,
+    nodes::{Admit, Node},
+    remote_handler,
+};
 use crate::{
     ActionDef, CacheOptions, CircuitBreaker, EventDef, HandlerTracing, Result, RetryPolicy,
     ServiceBroker, Strategy, Visibility,
@@ -85,6 +89,25 @@ impl ServiceBroker {
         }
         let register = {
             let mut nodes = lock(&transit.nodes);
+            match self.admit_info(&mut nodes, &info) {
+                Admit::Apply => {}
+                Admit::Drop(reason) => {
+                    drop(nodes);
+                    let sender: String = info.sender.chars().take(64).collect();
+                    tracing::warn!(node = %sender, reason, "node INFO dropped");
+                    return;
+                }
+                Admit::Defer(wait) => {
+                    let sender = info.sender.clone();
+                    let first = (nodes.get_mut(&sender))
+                        .is_some_and(|n| n.deferred.replace(info).is_none());
+                    drop(nodes);
+                    if first {
+                        self.apply_info_later(sender, wait);
+                    }
+                    return;
+                }
+            }
             let (node, fresh) = match nodes.entry(info.sender.clone()) {
                 Entry::Occupied(e) => (e.into_mut(), false),
                 Entry::Vacant(e) => (e.insert(Node::new()), true),

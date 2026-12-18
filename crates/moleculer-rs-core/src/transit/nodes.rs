@@ -1,6 +1,7 @@
 // Ported from moleculerjs/moleculer src/registry/node-catalog.js, node.js and discoverers/base.js
 
 use std::{
+    collections::HashMap,
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
@@ -12,11 +13,26 @@ use super::{info::describe, lock, spawn_logged};
 use crate::{
     Result, ServiceBroker,
     health::uptime_at,
-    packets::{ClientInfo, HeartbeatPacket, PacketType},
+    packets::{ClientInfo, HeartbeatPacket, InfoPacket, PacketType},
 };
 
 /// How often offline nodes are looked for.
 const OFFLINE_CHECK: Duration = Duration::from_secs(60);
+
+/// How many INFO packets that change a node's services are applied one after the other. A
+/// node sends one per change, and a burst of changes sends only the last.
+const INFO_BURST: f64 = 10.0;
+/// After a burst, one more INFO of a node is applied per this time. Each one rebuilds the
+/// catalog of the whole cluster; a faster node has only its newest INFO applied, later.
+const INFO_REFILL: Duration = Duration::from_secs(1);
+
+/// What to do with an INFO before it is applied.
+pub(super) enum Admit {
+    Apply,
+    Drop(&'static str),
+    /// Held back for this long: the node announces changes faster than the catalog may be rebuilt.
+    Defer(Duration),
+}
 
 /// A remote node.
 pub(crate) struct Node {
@@ -36,9 +52,65 @@ pub(crate) struct Node {
     pub metadata: Value,
     /// INFO as received, for gossip forwarding.
     pub raw_info: Option<Value>,
+    /// How many more INFO packets that change this node's services are applied at once; it
+    /// refills over time (see `INFO_REFILL`).
+    pub info_allowance: f64,
+    pub info_checked: Instant,
+    /// The newest INFO held back because the node announced changes too fast; applied later.
+    pub deferred: Option<InfoPacket>,
 }
 
 impl ServiceBroker {
+    /// Checks an INFO against the limit of nodes and the node's own rate of changes, so a peer
+    /// cannot make this node rebuild its catalog without end. Changes nothing when it drops.
+    pub(super) fn admit_info(
+        &self,
+        nodes: &mut HashMap<Arc<str>, Node>,
+        info: &InfoPacket,
+    ) -> Admit {
+        let joins = nodes.get(&info.sender).is_none_or(|n| !n.available);
+        let max = self.options().max_nodes;
+        if joins && max > 0 && nodes.values().filter(|n| n.available).count() >= max {
+            return Admit::Drop("too many nodes");
+        }
+        let Some(node) = nodes.get_mut(&info.sender) else {
+            return Admit::Apply;
+        };
+        let changes = joins || info.seq.max(1) > node.seq || info.instance_id != node.instance_id;
+        if !changes {
+            return Admit::Apply;
+        }
+        let now = Instant::now();
+        let earned = now
+            .duration_since(node.info_checked)
+            .div_duration_f64(INFO_REFILL);
+        node.info_checked = now;
+        node.info_allowance = (node.info_allowance + earned).min(INFO_BURST);
+        if node.info_allowance >= 1.0 {
+            node.info_allowance -= 1.0;
+            return Admit::Apply;
+        }
+        Admit::Defer(INFO_REFILL.mul_f64(1.0 - node.info_allowance))
+    }
+
+    /// Applies the INFO held back for `sender` once its allowance has refilled, unless the node
+    /// went away meanwhile.
+    pub(super) fn apply_info_later(&self, sender: Arc<str>, wait: Duration) {
+        let broker = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            let Some(transit) = broker.transit() else {
+                return;
+            };
+            let info = lock(&transit.nodes)
+                .get_mut(&sender)
+                .and_then(|n| n.deferred.take().filter(|_| n.available));
+            if let Some(info) = info {
+                broker.process_info(info);
+            }
+        });
+    }
+
     pub(super) fn heartbeat_received(&self, sender: &Arc<str>, cpu: Option<f64>) {
         let Some(transit) = self.transit() else {
             return;
@@ -231,6 +303,9 @@ impl Node {
             config: json!({}),
             metadata: json!({}),
             raw_info: None,
+            info_allowance: INFO_BURST,
+            info_checked: Instant::now(),
+            deferred: None,
         }
     }
 }
