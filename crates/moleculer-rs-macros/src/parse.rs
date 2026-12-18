@@ -264,7 +264,7 @@ pub fn handler_shape(method: &ImplItemFn) -> syn::Result<Option<Type>> {
         ));
     }
     let mut inputs = sig.inputs.iter();
-    if !matches!(inputs.next(), Some(FnArg::Receiver(r)) if r.reference.is_some() && r.mutability.is_none())
+    if !matches!(inputs.next(), Some(FnArg::Receiver(r)) if matches!(r.kind, syn::ReceiverKind::Reference(_, _, None)))
     {
         return Err(syn::Error::new_spanned(
             &sig.inputs,
