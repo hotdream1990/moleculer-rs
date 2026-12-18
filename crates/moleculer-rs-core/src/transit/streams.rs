@@ -1,6 +1,10 @@
 // Ported from moleculerjs/moleculer src/transit.js (request and response streams)
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap, hash_map::Entry},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -15,6 +19,15 @@ use crate::{
 
 const OBJECT_MODE: &str = "$streamObjectMode";
 const ERROR: &str = "$streamError";
+
+/// Most streams open at once, in each direction. A peer cannot make a node hold more.
+const MAX_OPEN_STREAMS: usize = 1024;
+/// Most chunks of one stream kept while an earlier one is missing.
+const MAX_POOLED_CHUNKS: usize = 256;
+/// Most estimated bytes of those chunks.
+const MAX_POOLED_BYTES: usize = 16 * 1024 * 1024;
+/// A stream that got no packet for this long is closed, as its sender is gone or stuck.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Where a packet carries the markers of a stream: `headers`, or `meta` in protocol version 4.
 fn markers<'a>(
@@ -41,7 +54,11 @@ pub(super) struct Inbound<T> {
     stream: Option<Stream>,
     object_mode: bool,
     next: u64,
-    pool: BTreeMap<u64, Piece<T>>,
+    /// Pieces that came before an earlier one, with their estimated size.
+    pool: BTreeMap<u64, (usize, Piece<T>)>,
+    pooled: usize,
+    /// Time of the last packet.
+    last: Instant,
 }
 
 impl<T> Inbound<T> {
@@ -55,21 +72,23 @@ impl<T> Inbound<T> {
             object_mode,
             next: 0,
             pool: BTreeMap::new(),
+            pooled: 0,
+            last: Instant::now(),
         }
     }
 
     /// Applies a packet. Returns the opening packet with the stream once seq 0 is in, and
     /// whether the stream is over.
     fn push(&mut self, seq: u64, piece: Piece<T>) -> (Option<(T, Stream)>, bool) {
+        self.last = Instant::now();
         if seq != self.next {
-            if seq > self.next {
-                self.pool.insert(seq, piece);
-            }
-            return (None, false);
+            // A pool that is full ends the stream.
+            let over = seq > self.next && !self.hold(seq, piece);
+            return (None, over);
         }
         let (mut started, mut piece) = (None, piece);
         loop {
-            self.next += 1;
+            self.next = self.next.saturating_add(1);
             match piece {
                 Piece::Start(packet) => started = self.stream.take().map(|s| (packet, s)),
                 Piece::Chunk(value) => {
@@ -82,14 +101,98 @@ impl<T> Inbound<T> {
                 }
             }
             match self.pool.remove(&self.next) {
-                Some(next) => piece = next,
+                Some((size, next)) => {
+                    self.pooled = self.pooled.saturating_sub(size);
+                    piece = next;
+                }
                 None => return (started, false),
             }
         }
     }
 
+    /// Keeps a piece until the ones before it come. Past the limits the piece is dropped, the
+    /// reader gets an error and this returns false.
+    fn hold(&mut self, seq: u64, piece: Piece<T>) -> bool {
+        if self.pool.contains_key(&seq) {
+            return true;
+        }
+        let size = match &piece {
+            Piece::Chunk(value) => weight(value),
+            _ => 0,
+        };
+        if self.pool.len() >= MAX_POOLED_CHUNKS
+            || self.pooled.saturating_add(size) > MAX_POOLED_BYTES
+        {
+            tracing::warn!(node = %self.sender, "stream closed, too many chunks out of order");
+            let _ = self
+                .tx
+                .send(Err(Error::server("Stream chunks arrived out of order")));
+            return false;
+        }
+        self.pooled += size;
+        self.pool.insert(seq, (size, piece));
+        true
+    }
+
     fn close(self, reason: Error) {
         let _ = self.tx.send(Err(reason));
+    }
+}
+
+/// Rough size of a value on the wire; a chunk of bytes is an array of numbers.
+fn weight(value: &Value) -> usize {
+    match value {
+        Value::String(text) => text.len(),
+        Value::Array(items) => items.iter().map(weight).sum::<usize>() + 2,
+        Value::Object(map) => map.iter().map(|(k, v)| k.len() + weight(v)).sum::<usize>() + 2,
+        _ => 4,
+    }
+}
+
+/// Closes the streams that got no packet for [`IDLE_TIMEOUT`]. Runs when a stream opens, so no
+/// timer or task is needed.
+fn sweep<T>(streams: &mut HashMap<Arc<str>, Inbound<T>>) {
+    let now = Instant::now();
+    let idle = |s: &Inbound<T>| now.duration_since(s.last) >= IDLE_TIMEOUT;
+    if !streams.values().any(idle) {
+        return;
+    }
+    let gone: Vec<_> = streams
+        .iter()
+        .filter(|(_, s)| idle(s))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for stream in gone.into_iter().filter_map(|id| streams.remove(&id)) {
+        stream.close(Error::server("Stream timed out"));
+    }
+}
+
+/// The stream a packet belongs to, opened when `may_open` and there is room. `None` drops the
+/// packet: its stream is not open (never was, or was closed), it comes from another node than
+/// the one that opened the stream, or there are too many streams.
+fn admit<'a, T>(
+    streams: &'a mut HashMap<Arc<str>, Inbound<T>>,
+    id: &Arc<str>,
+    sender: &Arc<str>,
+    may_open: bool,
+    headers: &Map<String, Value>,
+) -> Option<&'a mut Inbound<T>> {
+    if may_open && !streams.contains_key(id) {
+        sweep(streams);
+    }
+    let open = streams.len();
+    match streams.entry(id.clone()) {
+        Entry::Occupied(entry) if entry.get().sender == *sender => Some(entry.into_mut()),
+        Entry::Occupied(_) => {
+            tracing::debug!(node = %sender, %id, "stream packet dropped, it is from another node");
+            None
+        }
+        Entry::Vacant(_) if !may_open => None,
+        Entry::Vacant(_) if open >= MAX_OPEN_STREAMS => {
+            tracing::warn!(node = %sender, "stream refused, too many streams are open");
+            None
+        }
+        Entry::Vacant(slot) => Some(slot.insert(Inbound::new(sender.clone(), headers))),
     }
 }
 
@@ -105,9 +208,9 @@ impl Transit {
             return Some((p, None));
         }
         let id = p.id.clone();
-        let entry = streams.entry(id.clone()).or_insert_with(|| {
-            Inbound::new(p.sender.clone(), markers(self.v4, &p.meta, &p.headers))
-        });
+        // Only the opening packet makes a stream: a chunk of one that is not open is dropped.
+        let headers = markers(self.v4, &p.meta, &p.headers);
+        let entry = admit(&mut streams, &id, &p.sender, seq == 0, headers)?;
         let piece = match (seq, p.stream) {
             (0, _) => Piece::Start(p),
             (_, Some(true)) => Piece::Chunk(p.params),
@@ -134,9 +237,13 @@ impl Transit {
             return Some((p, None));
         }
         let id = p.id.clone();
-        let entry = streams.entry(id.clone()).or_insert_with(|| {
-            Inbound::new(p.sender.clone(), markers(self.v4, &p.meta, &p.headers))
-        });
+        // Only an answer to a call that waits for it, from the node asked, makes a stream.
+        // Locks are taken in this order: a stream map, then `pending`, never the other way.
+        let awaited = lock(&self.pending)
+            .get(&id)
+            .is_some_and(|waiting| waiting.expects(&p.sender));
+        let headers = markers(self.v4, &p.meta, &p.headers);
+        let entry = admit(&mut streams, &id, &p.sender, awaited, headers)?;
         let piece = match (seq, p.stream) {
             (0, _) => Piece::Start(p),
             (_, Some(true)) => Piece::Chunk(p.data),
@@ -195,7 +302,7 @@ pub(super) async fn pump<T: Serialize>(
         return;
     };
     let max = broker.options().max_chunk_size;
-    let mut seq = 0;
+    let mut seq: u64 = 0;
     loop {
         let (outs, last) = match stream.next().await {
             Some(Ok(Chunk::Bytes(bytes))) if max > 0 && bytes.len() > max => {
@@ -212,7 +319,7 @@ pub(super) async fn pump<T: Serialize>(
             None => (vec![Out::End], true),
         };
         for out in outs {
-            seq += 1;
+            seq = seq.saturating_add(1);
             if let Err(err) = transit
                 .publish(kind, Some(&target), &packet(seq, out))
                 .await

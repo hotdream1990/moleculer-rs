@@ -49,12 +49,32 @@ impl Drop for PendingGuard {
     }
 }
 
+impl Pending {
+    /// A request sent to a node is answered by that node only; one left to the balancer, which
+    /// picks the node, by any.
+    pub(super) fn expects(&self, sender: &str) -> bool {
+        self.node_id.is_empty() || *self.node_id == *sender
+    }
+}
+
 impl Transit {
     pub(super) fn resolve(&self, packet: ResponsePacket) {
         let Some(answer) = self.response_stream(packet) else {
             return;
         };
-        if let Some(pending) = lock(&self.pending).remove(&answer.0.id) {
+        let waiting = {
+            let mut pending = lock(&self.pending);
+            match pending.remove(&answer.0.id) {
+                // A RES from another node than the one asked is a stray or a forgery.
+                Some(waiting) if !waiting.expects(&answer.0.sender) => {
+                    tracing::debug!(node = %answer.0.sender, "response dropped, it is from another node");
+                    pending.insert(answer.0.id.clone(), waiting);
+                    None
+                }
+                found => found,
+            }
+        };
+        if let Some(pending) = waiting {
             let _ = pending.tx.send(answer);
         } else if let Some(registry) = self.metrics.get() {
             // Moleculer counts a response nobody waits for any more.
