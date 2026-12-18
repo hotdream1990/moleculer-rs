@@ -10,6 +10,8 @@ use moleculer_rs_core::Cluster;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::{net::UdpSocket, sync::watch, time::Instant};
 
+use crate::peers::{has_room, valid_endpoint};
+
 /// Binds the discovery socket and joins the multicast group, on the `interface` of this
 /// machine (`0.0.0.0` is the default one). Several nodes can share the port.
 pub(crate) fn bind(
@@ -45,6 +47,8 @@ pub(crate) struct Discovery {
     pub period: Duration,
     /// How many times to announce this node; `0` means no limit.
     pub max_announcements: u32,
+    /// Size of the node table at which unknown nodes are no longer added.
+    pub max_nodes: usize,
 }
 
 impl Discovery {
@@ -53,7 +57,7 @@ impl Discovery {
         let namespace = self.cluster.namespace();
         let message = format!("{namespace}|{}|{}", self.cluster.node_id(), self.tcp_port);
         let mut next = Some(Instant::now() + Duration::from_millis(fastrand::u64(500..1000)));
-        let mut announced = 0;
+        let mut announced = 0u32;
         let mut buf = [0u8; 1024];
         loop {
             tokio::select! {
@@ -62,7 +66,7 @@ impl Discovery {
                     Err(err) => tracing::debug!(%err, "UDP receive failed"),
                 },
                 () = until(next) => {
-                    announced += 1;
+                    announced = announced.saturating_add(1);
                     let done = self.max_announcements > 0 && announced >= self.max_announcements;
                     next = (!done).then(|| Instant::now() + self.period);
                     for destination in &self.destinations {
@@ -87,10 +91,18 @@ impl Discovery {
             return;
         }
         let address = from.ip().to_canonical().to_string();
-        match self.cluster.node(id) {
-            None => self.cluster.add_offline_node(id, &address, port),
+        if !valid_endpoint(&address, port) {
+            return;
+        }
+        // Anyone on the network can send this: it may add a node or move one that is offline,
+        // never move one that is connected (the next reconnect would go to the sender).
+        let nodes = self.cluster.nodes();
+        match nodes.iter().find(|n| &*n.id == id) {
+            None if has_room(nodes.len(), self.max_nodes) => {
+                self.cluster.add_offline_node(id, &address, port);
+            }
             Some(node) if !node.available => self.cluster.update_address(id, &address, port),
-            Some(_) => {}
+            _ => return,
         }
         self.cluster.set_udp_address(id, &address);
     }

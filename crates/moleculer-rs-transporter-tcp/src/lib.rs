@@ -8,6 +8,7 @@
 mod frame;
 mod gossip;
 mod options;
+mod peers;
 mod reader;
 mod socket;
 mod udp;
@@ -130,11 +131,16 @@ async fn start(options: TcpOptions, cluster: Cluster, incoming: Incoming) -> Res
         }
     }
 
-    let listener = match TcpListener::bind(("::", port)).await {
-        Ok(listener) => listener,
-        Err(_) => TcpListener::bind(("0.0.0.0", port))
+    let listener = match options.bind_address.as_deref().map(str::trim) {
+        Some(address) if !address.is_empty() => TcpListener::bind((address, port))
             .await
             .map_err(tcp_error)?,
+        _ => match TcpListener::bind(("::", port)).await {
+            Ok(listener) => listener,
+            Err(_) => TcpListener::bind(("0.0.0.0", port))
+                .await
+                .map_err(tcp_error)?,
+        },
     };
     let port = listener.local_addr().map_err(tcp_error)?.port();
     cluster.set_local_port(port);
@@ -150,11 +156,13 @@ async fn start(options: TcpOptions, cluster: Cluster, incoming: Incoming) -> Res
         options.max_connections.max(1),
         options.use_hostname,
     ));
-    let gossip = Gossip::new(cluster.clone(), writer.clone());
+    let gossip = Gossip::new(cluster.clone(), writer.clone(), options.max_nodes);
     let reader = Arc::new(Reader {
         gossip: gossip.clone(),
         incoming,
         max_packet_size: options.max_packet_size,
+        read_timeout: options.read_timeout,
+        max_connections: options.max_incoming_connections,
     });
     let mut tasks = vec![tokio::spawn(reader.serve(listener, signal.clone()))];
     tasks.push(tokio::spawn(gossip_timer(
@@ -219,6 +227,7 @@ fn discovery(
         tcp_port,
         period: options.udp_period.max(Duration::from_secs(1)),
         max_announcements: options.udp_max_discovery,
+        max_nodes: options.max_nodes,
     })
 }
 

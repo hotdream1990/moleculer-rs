@@ -95,6 +95,17 @@ impl Writer {
         slots.entry(node_id.into()).or_default().clone()
     }
 
+    /// Whether an outgoing connection to the node is open. It stays open only while the peer
+    /// takes writes and keep-alive probes, and a closed one marks the node as disconnected.
+    pub fn is_connected(&self, node_id: &str) -> bool {
+        let slot = {
+            let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            slots.get(node_id).cloned()
+        };
+        // A busy slot is being written to, or opened.
+        slot.is_some_and(|s| s.conn.try_lock().map_or(true, |conn| conn.is_some()))
+    }
+
     /// Sends a packet, connecting first if needed. A failure marks the node as disconnected.
     pub async fn send(&self, node_id: &str, kind: Kind, payload: &[u8]) -> io::Result<()> {
         let slot = self.slot(node_id);
@@ -119,7 +130,7 @@ impl Writer {
             slot.last_used.store(self.now(), Ordering::Relaxed);
         }
         let conn = guard.as_mut().expect("connected above");
-        let packet = frame::encode(kind, payload);
+        let packet = frame::encode(kind, payload)?;
         conn.writing = true;
         let written = conn.half.write_all(&packet);
         let written = match tokio::time::timeout(self.write_timeout, written).await {
@@ -153,7 +164,7 @@ impl Writer {
         socket::tune(&stream);
         let (read, mut half) = stream.into_split();
         // Tell the peer who we are before anything else (racing problem).
-        half.write_all(&frame::encode(Kind::GossipHello, &self.hello()?))
+        half.write_all(&frame::encode(Kind::GossipHello, &self.hello()?)?)
             .await?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         slot.last_used.store(self.now(), Ordering::Relaxed);

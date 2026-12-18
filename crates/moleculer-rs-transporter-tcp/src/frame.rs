@@ -1,6 +1,6 @@
 // Ported from moleculerjs/moleculer src/transporters/tcp/{constants,parser,tcp-writer}.js
 
-use std::io;
+use std::{io, time::Duration};
 
 use moleculer_rs_core::PacketType;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -71,28 +71,47 @@ impl Kind {
 }
 
 /// Header and payload of one packet.
-pub(crate) fn encode(kind: Kind, payload: &[u8]) -> Vec<u8> {
-    let len = (payload.len() + HEADER_SIZE) as i32;
-    let mut out = Vec::with_capacity(len as usize);
+pub(crate) fn encode(kind: Kind, payload: &[u8]) -> io::Result<Vec<u8>> {
+    let len = i32::try_from(payload.len().saturating_add(HEADER_SIZE))
+        .map_err(|_| invalid(format!("packet is too large ({} bytes)", payload.len())))?;
+    let mut out = Vec::with_capacity(payload.len() + HEADER_SIZE);
     out.push(0);
     out.extend_from_slice(&len.to_be_bytes());
     out.push(kind.id());
     out[0] = out[1..HEADER_SIZE].iter().fold(0, |crc, b| crc ^ b);
     out.extend_from_slice(payload);
-    out
+    Ok(out)
 }
 
-/// Reads one packet. `Ok(None)` means the peer closed the connection.
+/// Reads one packet. `Ok(None)` means the peer closed the connection. Waiting for a packet to
+/// begin has no limit; once its first byte is in, the rest gets `frame_timeout` (`ZERO`: no
+/// limit).
 pub(crate) async fn read<R: AsyncRead + Unpin>(
     reader: &mut R,
     max_packet_size: usize,
+    frame_timeout: Duration,
 ) -> io::Result<Option<(Kind, Vec<u8>)>> {
     let mut header = [0u8; HEADER_SIZE];
-    match reader.read_exact(&mut header).await {
-        Ok(_) => {}
-        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(err) => return Err(err),
+    if reader.read(&mut header[..1]).await? == 0 {
+        return Ok(None);
     }
+    let rest = read_frame(reader, header, max_packet_size);
+    if frame_timeout.is_zero() {
+        return rest.await.map(Some);
+    }
+    match tokio::time::timeout(frame_timeout, rest).await {
+        Ok(frame) => frame.map(Some),
+        Err(_) => Err(io::ErrorKind::TimedOut.into()),
+    }
+}
+
+/// The rest of a packet whose first header byte is in `header[0]`.
+async fn read_frame<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    mut header: [u8; HEADER_SIZE],
+    max_packet_size: usize,
+) -> io::Result<(Kind, Vec<u8>)> {
+    reader.read_exact(&mut header[1..]).await?;
     let crc = header[1..].iter().fold(0, |crc, b| crc ^ b);
     if crc != header[0] {
         return Err(invalid(format!("invalid packet CRC {crc}")));
@@ -119,7 +138,7 @@ pub(crate) async fn read<R: AsyncRead + Unpin>(
     if got < want {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
-    Ok(Some((kind, payload)))
+    Ok((kind, payload))
 }
 
 fn invalid(msg: String) -> io::Error {

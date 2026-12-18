@@ -1,10 +1,14 @@
 // Ported from moleculerjs/moleculer src/transporters/tcp.js (gossip part)
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use moleculer_rs_core::{Cluster, ClusterNode, Map, Value, json};
 
-use crate::{frame::Kind, writer::Writer};
+use crate::{
+    frame::Kind,
+    peers::{has_room, valid_endpoint, valid_host, vet_info},
+    writer::Writer,
+};
 
 type Payload = Map<String, Value>;
 
@@ -13,14 +17,21 @@ type Payload = Map<String, Value>;
 pub(crate) struct Gossip {
     cluster: Cluster,
     writer: Arc<Writer>,
+    max_nodes: usize,
 }
 
 fn uint(v: Option<&Value>) -> u64 {
     v.and_then(Value::as_u64).unwrap_or(0)
 }
 
+/// A CPU usage in percent; anything else is read as the nearest valid value.
 fn float(v: Option<&Value>) -> f64 {
-    v.and_then(Value::as_f64).unwrap_or(0.0)
+    let cpu = v.and_then(Value::as_f64).unwrap_or(0.0);
+    if cpu.is_finite() {
+        cpu.clamp(0.0, 100.0)
+    } else {
+        0.0
+    }
 }
 
 fn section<'a>(payload: &'a Payload, key: &str) -> Option<&'a Payload> {
@@ -39,8 +50,12 @@ fn payload(online: Payload, offline: Payload) -> Payload {
 }
 
 impl Gossip {
-    pub fn new(cluster: Cluster, writer: Arc<Writer>) -> Self {
-        Self { cluster, writer }
+    pub fn new(cluster: Cluster, writer: Arc<Writer>, max_nodes: usize) -> Self {
+        Self {
+            cluster,
+            writer,
+            max_nodes,
+        }
     }
 
     fn send(&self, kind: Kind, target: &str, payload: Payload) {
@@ -106,14 +121,28 @@ impl Gossip {
         let Some(sender) = hello.get("sender").and_then(Value::as_str) else {
             return;
         };
-        let known = self.cluster.node(sender);
-        if known.is_none() {
-            let host = hello.get("host").and_then(Value::as_str).unwrap_or(remote);
-            let port = uint(hello.get("port")) as u16;
-            self.cluster.add_offline_node(sender, host, port);
+        let local = self.cluster.node_id();
+        if sender.is_empty() || sender == local || !valid_host(remote) {
+            return;
         }
-        if known.is_none_or(|n| n.udp_address.is_none()) {
-            self.cluster.set_udp_address(sender, remote);
+        // Like UDP discovery, a hello may add a node, or say where an offline one is seen
+        // from, never move one that is connected.
+        let nodes = self.cluster.nodes();
+        match nodes.iter().find(|n| &*n.id == sender) {
+            None if has_room(nodes.len(), self.max_nodes) => {
+                let host = hello.get("host").and_then(Value::as_str);
+                let host = host.filter(|h| valid_host(h)).unwrap_or(remote);
+                let port = u16::try_from(uint(hello.get("port"))).unwrap_or(0);
+                if !valid_endpoint(host, port) {
+                    return tracing::debug!(node = sender, "GOSSIP_HELLO without a usable address");
+                }
+                self.cluster.add_offline_node(sender, host, port);
+                self.cluster.set_udp_address(sender, remote);
+            }
+            Some(node) if !node.available && node.udp_address.is_none() => {
+                self.cluster.set_udp_address(sender, remote);
+            }
+            _ => {}
         }
     }
 
@@ -124,9 +153,15 @@ impl Gossip {
         let Some(sender) = req.get("sender").and_then(Value::as_str) else {
             return;
         };
+        // A request from a node this node does not know gets no answer: it would cost a full
+        // encode of the table and a connection slot for whatever name the sender made up.
+        let nodes = self.cluster.nodes();
+        if !nodes.iter().any(|n| !n.local && &*n.id == sender) {
+            return tracing::debug!(node = sender, "GOSSIP_REQ from an unknown node");
+        }
         let (online, offline) = (section(&req, "online"), section(&req, "offline"));
         let (mut res_online, mut res_offline) = (Payload::new(), Payload::new());
-        for node in self.cluster.nodes() {
+        for node in nodes {
             let id = &*node.id;
             let off = uint(offline.and_then(|o| o.get(id)));
             let on = online.and_then(|o| o.get(id)).and_then(Value::as_array);
@@ -152,11 +187,14 @@ impl Gossip {
                         self.cluster.set_seq(id, seq);
                     }
                 } else if !node.local {
-                    self.cluster.disconnected(id);
-                    self.cluster.set_seq(id, seq);
+                    // An open connection outweighs what a peer says.
+                    if !self.writer.is_connected(id) {
+                        self.cluster.disconnected(id);
+                        self.cluster.set_seq(id, seq);
+                    }
                 } else {
                     // The requester thinks we are offline: answer with a newer `seq`.
-                    self.cluster.set_seq(id, seq + 1);
+                    self.cluster.set_seq(id, seq.saturating_add(1));
                     res_online.insert(id.into(), row(self.cluster.node_info(id)));
                 }
             } else if let Some(on) = on.filter(|_| node.available) {
@@ -178,6 +216,10 @@ impl Gossip {
             return tracing::warn!("invalid incoming GOSSIP_RES packet");
         };
         let local = self.cluster.node_id();
+        // One snapshot for all rows: a lookup per row would copy the whole table each time.
+        let nodes = self.cluster.nodes();
+        let mut count = nodes.len();
+        let table: HashMap<&str, &ClusterNode> = nodes.iter().map(|n| (&*n.id, n)).collect();
         for (id, row) in section(&res, "online").into_iter().flatten() {
             let Some(row) = row.as_array().filter(|_| *id != local) else {
                 continue;
@@ -188,28 +230,37 @@ impl Gossip {
                 [info, cpu_seq, cpu, ..] => (Some(info), uint(Some(cpu_seq)), float(Some(cpu))),
                 [] => continue,
             };
-            let node = self.cluster.node(id);
+            let node = table.get(id.as_str()).copied();
+            // The `cpuSeq` this node holds after the INFO below.
+            let mut known = node.map(|n| n.cpu_seq);
             let info_seq = info.map(|i| uint(i.get("seq")));
             if let (Some(info), Some(seq)) = (info.filter(|i| i.is_object()), info_seq)
-                && node.as_ref().is_none_or(|n| n.seq < seq)
+                && node.is_none_or(|n| n.seq < seq)
+                && (node.is_some() || has_room(count, self.max_nodes))
+                && let Some(info) = vet_info(node, info.clone())
             {
-                self.cluster.process_info(id, info.clone());
+                self.cluster.process_info(id, info);
+                if node.is_none() {
+                    count += 1;
+                    known = Some(0);
+                }
             }
-            let known = self.cluster.node(id);
-            if known.is_some_and(|n| cpu_seq > n.cpu_seq) {
+            if known.is_some_and(|n| cpu_seq > n) {
                 self.cluster.heartbeat(id, cpu, cpu_seq);
             }
         }
         for (id, seq) in section(&res, "offline").into_iter().flatten() {
             let seq = uint(Some(seq));
-            let Some(node) = self
-                .cluster
-                .node(id)
+            let Some(node) = table
+                .get(id.as_str())
                 .filter(|n| *id != local && n.seq < seq)
             else {
                 continue;
             };
             if node.available {
+                if self.writer.is_connected(id) {
+                    continue;
+                }
                 self.cluster.disconnected(id);
             }
             self.cluster.set_seq(id, seq);

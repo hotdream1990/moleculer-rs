@@ -37,6 +37,20 @@ pub struct TcpOptions {
     pub max_packet_size: usize,
     /// Largest number of open outgoing connections.
     pub max_connections: usize,
+    /// Address to listen on: an IP address or a host name. `None` listens on all interfaces,
+    /// because the transporter exists to reach nodes on other hosts. There is no TLS or
+    /// authentication, so expect a private network, or bind to the address of one interface.
+    pub bind_address: Option<String>,
+    /// Size of the node table at which UDP discovery, gossip and hello packets stop adding
+    /// unknown nodes. `0` means no limit. Nodes from `urls` are always added.
+    pub max_nodes: usize,
+    /// Time a packet gets to arrive in full once it has started, and the first one on a new
+    /// connection (a peer says hello at once). `Duration::ZERO` turns it off. Behaviour
+    /// change: Moleculer JS has no such limit.
+    pub read_timeout: Duration,
+    /// Largest number of open incoming connections; later ones are closed at once. `0` means
+    /// no limit. Behaviour change: Moleculer JS has no such limit.
+    pub max_incoming_connections: usize,
 }
 
 impl Default for TcpOptions {
@@ -56,6 +70,10 @@ impl Default for TcpOptions {
             gossip_period: Duration::from_secs(2),
             max_packet_size: 1024 * 1024,
             max_connections: 32,
+            bind_address: None,
+            max_nodes: 4096,
+            read_timeout: Duration::from_secs(60),
+            max_incoming_connections: 1024,
         }
     }
 }
