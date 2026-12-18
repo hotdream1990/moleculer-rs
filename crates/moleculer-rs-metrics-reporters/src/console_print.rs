@@ -15,10 +15,13 @@ pub(crate) struct Printer {
 }
 
 impl Printer {
+    /// Colors `s`. Control characters are dropped first: labels come from other nodes, and an
+    /// escape sequence or line break in one would forge log lines or drive the terminal.
     fn paint(&self, code: &str, s: &str) -> String {
+        let s: String = s.chars().filter(|c| !c.is_control()).collect();
         match self.colors {
             true => format!("\x1b[{code}m{s}\x1b[39m\x1b[22m"),
-            false => s.to_owned(),
+            false => s,
         }
     }
 

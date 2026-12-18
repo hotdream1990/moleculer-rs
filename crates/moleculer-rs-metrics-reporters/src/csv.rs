@@ -165,6 +165,21 @@ impl CsvReporter {
         }
     }
 
+    /// The fields joined by the delimiter; one that holds a delimiter, a quote or a line break
+    /// is quoted, so a label value cannot start a new field or row.
+    fn join(&self, fields: &[String]) -> String {
+        let quote = |f: &String| {
+            let holds = |d: &str| !d.is_empty() && f.contains(d);
+            if f.contains(['"', '\n', '\r']) || holds(&self.delimiter) || holds(&self.row_delimiter)
+            {
+                return format!("\"{}\"", f.replace('"', "\"\""));
+            }
+            f.clone()
+        };
+        let fields: Vec<_> = fields.iter().map(quote).collect();
+        fields.join(&self.delimiter)
+    }
+
     fn write_row(&self, path: &Path, headers: &[String], fields: &[String]) {
         let write = || -> std::io::Result<()> {
             if let Some(dir) = path.parent() {
@@ -173,19 +188,9 @@ impl CsvReporter {
             let new = !path.exists();
             let mut file = OpenOptions::new().create(true).append(true).open(path)?;
             if new {
-                write!(
-                    file,
-                    "{}{}",
-                    headers.join(&self.delimiter),
-                    self.row_delimiter
-                )?;
+                write!(file, "{}{}", self.join(headers), self.row_delimiter)?;
             }
-            write!(
-                file,
-                "{}{}",
-                fields.join(&self.delimiter),
-                self.row_delimiter
-            )
+            write!(file, "{}{}", self.join(fields), self.row_delimiter)
         };
         if let Err(err) = write() {
             tracing::error!(%err, file = %path.display(), "unable to write metrics values");
