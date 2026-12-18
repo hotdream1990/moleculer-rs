@@ -29,6 +29,15 @@ Also: alias forms next to the string aliases (`RouteConfig::alias_spec("POST up"
 
 Limits: a request head is at most 64 KiB (Node's default is 16 KiB) and must arrive within 60 s (`headersTimeout`); the header block of a multipart part is at most 256 KiB, and the fields kept in memory 16 MiB. A JSON body with a lone surrogate escape (a cut emoji) is read with U+FFFD in its place.
 
+Differences from moleculer-web that make the gateway safer:
+- A gateway with no routes serves `/` but never the internal `$` actions (`$node.health` and the like).
+- A preflight (`OPTIONS` with `Access-Control-Request-Method`) is always answered with 204 and never calls an action. CORS origins are compared whole: a string may list several, comma separated, and `*` globs work; `example.com` no longer matches `https://example.com`. `Vary` is appended to.
+- The default rate-limit key is the last `X-Forwarded-For` entry when it is a valid IP address, else the client address. A gateway that clients reach directly, without a reverse proxy, must set `RateLimit::trust_forwarded_for` to false (JSON `trustForwardedFor`), or a client can pick its own key.
+- Multipart fields never override path or query params. Without a `busboy_config` the limits are 10 files, 100 fields, 200 parts and 10 MiB per file; extra files and fields are skipped and a larger file answers 413.
+- Route paths nest at most 32 `{` groups; a route built from a peer's `rest` aliases has at most 2,000 aliases, and a peer's `fullPath` outside the route path is ignored.
+- A handler panic shows the client "Internal Server Error"; the reason stays in the log.
+
+
 JSON object keys are always sorted, so the ETag of a body can differ from the one a moleculer-web gateway makes for the same data.
 
 Not supported: WebSockets (moleculer-web has none either; that is moleculer-io).
