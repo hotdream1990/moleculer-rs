@@ -20,10 +20,14 @@ pub(crate) struct Tls {
 }
 
 impl Tls {
+    pub(crate) fn is_set(&self) -> bool {
+        self.ca.is_some() || self.cert.is_some() || self.key.is_some()
+    }
+
     /// The client config, or `None` when no option is set: rumqttc then trusts the native roots.
     #[allow(deprecated)]
     pub(crate) fn client_config(&self) -> Result<Option<Arc<ClientConfig>>> {
-        if self.ca.is_none() && self.cert.is_none() && self.key.is_none() {
+        if !self.is_set() {
             return Ok(None);
         }
         let mut roots = RootCertStore::empty();

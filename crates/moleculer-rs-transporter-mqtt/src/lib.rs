@@ -18,7 +18,9 @@ use moleculer_rs_core::{BoxFuture, Cluster, Error, Incoming, Result, Subscriptio
 use rumqttc::{AsyncClient, Event, EventLoop, MqttOptions, Packet, QoS};
 use tokio::task::JoinHandle;
 
-const MAX_PACKET_SIZE: usize = 256 * 1024 * 1024;
+/// The largest packet MQTT can carry (its remaining length field has 4 bytes of 7 bits).
+const MQTT_MAX_PACKET_SIZE: usize = 256 * 1024 * 1024;
+const DEFAULT_MAX_PACKET_SIZE: usize = 16 * 1024 * 1024;
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const DISCONNECT_WAIT: Duration = Duration::from_secs(2);
 
@@ -31,6 +33,7 @@ pub struct Mqtt {
     qos: u8,
     separator: String,
     credentials: Option<(String, String)>,
+    max_packet_size: usize,
     #[cfg(feature = "tls")]
     tls: tls::Tls,
     state: Arc<Mutex<Option<State>>>,
@@ -82,6 +85,7 @@ impl Mqtt {
             qos: 0,
             separator: ".".into(),
             credentials: None,
+            max_packet_size: DEFAULT_MAX_PACKET_SIZE,
             #[cfg(feature = "tls")]
             tls: tls::Tls::default(),
             state: Arc::default(),
@@ -136,6 +140,15 @@ impl Mqtt {
         self
     }
 
+    /// Largest incoming packet to accept, in bytes (default 16 MiB, `0` means the MQTT
+    /// maximum of 256 MiB). The client library closes the connection on a larger packet and
+    /// then reconnects, so the message is dropped (logged at warn).
+    #[must_use]
+    pub fn max_packet_size(mut self, bytes: usize) -> Self {
+        self.max_packet_size = bytes;
+        self
+    }
+
     fn setup(&self, cluster: Option<&Cluster>) -> Result<Setup> {
         let qos = match self.qos {
             0 => QoS::AtMostOnce,
@@ -162,6 +175,12 @@ impl Mqtt {
     }
 
     fn options(&self) -> Result<MqttOptions> {
+        #[cfg(not(feature = "tls"))]
+        if matches!(scheme(&self.url).as_str(), "mqtts" | "ssl") {
+            return Err(mqtt_error(
+                "mqtts:// and ssl:// URLs need the `tls` feature of moleculer-rs-transporter-mqtt",
+            ));
+        }
         let mut options = MqttOptions::parse_url(client_url(&self.url)).map_err(mqtt_error)?;
         // rumqttc keeps the user info percent-encoded.
         if let Some(login) = options.credentials() {
@@ -173,16 +192,26 @@ impl Mqtt {
         if let Some((user, pass)) = &self.credentials {
             options.set_credentials(user.clone(), pass.clone());
         }
-        // Only a TLS URL (`mqtts://`, `ssl://`) takes the options.
+        // Only a TLS URL (`mqtts://`, `ssl://`) takes the options; on `mqtt://` they would
+        // be dropped and the connection would go out in plaintext.
         #[cfg(feature = "tls")]
-        if matches!(options.transport(), rumqttc::Transport::Tls(_))
-            && let Some(config) = self.tls.client_config()?
-        {
-            options.set_transport(rumqttc::Transport::tls_with_config(
-                rumqttc::TlsConfiguration::Rustls(config),
-            ));
+        if self.tls.is_set() {
+            if !matches!(options.transport(), rumqttc::Transport::Tls(_)) {
+                return Err(mqtt_error(
+                    "TLS options are set but the URL is not mqtts:// or ssl://",
+                ));
+            }
+            if let Some(config) = self.tls.client_config()? {
+                options.set_transport(rumqttc::Transport::tls_with_config(
+                    rumqttc::TlsConfiguration::Rustls(config),
+                ));
+            }
         }
-        options.set_max_packet_size(MAX_PACKET_SIZE, MAX_PACKET_SIZE);
+        let incoming = match self.max_packet_size {
+            0 => MQTT_MAX_PACKET_SIZE,
+            bytes => bytes,
+        };
+        options.set_max_packet_size(incoming, MQTT_MAX_PACKET_SIZE);
         Ok(options)
     }
 
@@ -368,6 +397,14 @@ async fn wait_for(events: &mut EventLoop, want: impl Fn(&Packet) -> bool) -> Res
             return Ok(());
         }
     }
+}
+
+/// Lower-case scheme of `url`, empty if there is none.
+#[cfg(not(feature = "tls"))]
+fn scheme(url: &str) -> String {
+    url.split_once("://")
+        .map(|(scheme, _)| scheme.to_ascii_lowercase())
+        .unwrap_or_default()
 }
 
 /// `rumqttc` needs a client id in the URL; add a random one if missing.
