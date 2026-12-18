@@ -54,8 +54,8 @@ moleculer-rs-core.workspace = true
 moleculer-rs-macros = { workspace = true, optional = true }
 moleculer-rs-cacher-redis = { workspace = true, optional = true }
 moleculer-rs-metrics-prometheus = { workspace = true, optional = true }
-moleculer-rs-metrics-reporters = { path = "../moleculer-rs-metrics-reporters", version = "0.1.0", optional = true }
-moleculer-rs-discoverer-etcd = { path = "../moleculer-rs-discoverer-etcd", version = "0.1.0", optional = true }
+moleculer-rs-metrics-reporters = { path = "../moleculer-rs-metrics-reporters", version = "0.2.0", optional = true }
+moleculer-rs-discoverer-etcd = { path = "../moleculer-rs-discoverer-etcd", version = "0.2.0", optional = true }
 moleculer-rs-tracing-exporters = { workspace = true, optional = true }
 moleculer-rs-otel = { workspace = true, optional = true }
 moleculer-rs-transmit = { workspace = true, optional = true, default-features = false }
