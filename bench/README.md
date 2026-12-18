@@ -8,8 +8,11 @@ BENCH_SECS=10 ./bench/run.sh   # longer runs (default 5 s)
 BENCH_ONLY=moleculer-rs ./bench/run.sh   # measure one subject; the others reuse the newest saved numbers taken
                                          # under the same machine, versions and run length (they run if none)
 NATS_URL=nats://host:4222 ./bench/run.sh
-./bench/docker.sh              # the same run in Docker: Linux, 4 CPUs, 2 GB of memory
-BENCH_CPUS=0-1 ./bench/docker.sh   # two CPUs
+./bench/docker.sh              # the same run in Docker: Linux, the subject on 2 CPUs, six client processes on 6 CPUs,
+                               # NATS on 2 CPUs, 2 GB of memory for the subject
+BENCH_CPUS=0-3 ./bench/docker.sh   # four CPUs for the subject
+BENCH_SHARED=1 ./bench/docker.sh   # subject, clients and NATS all share BENCH_CPUS
+BENCH_INFLIGHT=100 ./bench/docker.sh   # calls in flight of the loaded run (default 1000)
 ```
 
 Each run also saves its raw numbers, with the machine, Node.js, Moleculer, NestJS and rustc versions, to `bench/results/` (not committed).
@@ -20,8 +23,9 @@ Each run also saves its raw numbers, with the machine, Node.js, Moleculer, NestJ
 |---|---|
 | Local call | Sequential `call("math.add", { a: 1, b: 2 })` on one broker, for the run length after a 1 s warmup. |
 | Local event | Sequential `emit` to one local handler. |
-| Remote call | A server node serves `math.add`; a client node of the same framework calls it over NATS with 1 and with 100 requests in flight. Throughput, p50 and p99 latency. |
-| Server CPU | CPU time the server process used per 10,000 requests in the 100-in-flight run. |
+| Remote call | A server node serves `math.add`; a client node of the same framework calls it over NATS with 1 and with 1000 requests in flight (closed loop: each in-flight call is a loop that awaits its answer). Throughput, p50 and p99 latency. |
+| Server CPU | CPU time the server process used per 10,000 requests in the loaded run. |
+| CPU use | How busy the subject, the busiest client process and NATS were during the loaded run, in % of one core (Linux). |
 | Server memory | Resident memory of the server process when idle and after the load. |
 | Startup | Time from spawning the process to a started broker with one service (median of 10). |
 | Size on disk | The release binary for Rust; `node_modules` for Node.js (Node.js itself not counted). |
@@ -33,23 +37,28 @@ NestJS uses its NATS transport (`ClientProxy.send` to a `@MessagePattern` handle
 - All run on one thread: Node.js by nature, Rust on Tokio's current-thread runtime.
 - All use the JSON serializer, NATS on localhost, and the code each framework's docs would suggest. The subjects are in `bench/sut/`.
 - The Rust subject uses the allocator a production build would pick: mimalloc on macOS, whose system allocator is several times slower, and glibc's on Linux, which measured faster than mimalloc here.
+- Only the subject is held to 2 CPUs. The load generator (six client processes sharing the calls in flight) and nats-server have CPUs of their own, so they do not take time from the subject or limit the run: the "CPU use" row shows the subject at about 100% of a core, which means the run measures the subject. A client above about 90%, or NATS near its limit, makes the harness print a warning.
+- 1000 calls in flight, not 100: with 100 the subject idles on network round trips (about a third of a core) and the numbers hardly change with the CPUs it gets, so they say little about capacity.
+- The latency of a closed loop at saturation is mostly queueing, about the calls in flight divided by the throughput. With several clients the p50 and p99 shown are the means of the clients' percentiles.
+- NATS used about 85% of a core with NestJS and moleculer-rs (it may use two), so for the fastest subject NATS itself may be near what it gives one connection.
 - Results vary with load: run on an idle machine, or with `bench/docker.sh` to keep every subject on the same few CPUs, and compare runs from the same setup only. On macOS and Windows, Docker's CPUs still share the host's cores, so a busy host still adds noise.
 
 ## Sample results
 
-Apple M4 Pro (14 cores), macOS 26, Node.js 22.23, Moleculer 0.15.2, NestJS 12.7.2, rustc 1.99, 5 s per run:
+Linux in Docker on an Apple M4 Pro (14 cores): the subject on 2 CPUs, six client processes on 6 CPUs, NATS on 2 CPUs. Node.js 22.24, Moleculer 0.15.2, NestJS 12.7.2, rustc 1.100, 5 s per run, 1000 calls in flight, median of five full runs (Rust's local event ranges from 4.6 to 5.4 M ops/s between runs; the other figures stay within a few percent):
 
 | | moleculer-js | NestJS | moleculer-rs | rs vs js | rs vs NestJS |
 |---|--:|--:|--:|--:|--:|
-| Local call (ops/s) | 5,446,093 | n/a | 7,242,957 | 1.3x | |
-| Local event (ops/s) | 1,666,099 | 11,524,352 ¹ | 8,036,813 | 4.8x | |
-| Remote call, 1 in flight (req/s) | 15,034 | 12,540 | 18,497 | 1.2x | 1.5x |
-| Remote call, 1 in flight, p50 / p99 (µs) | 65 / 94 | 78 / 123 | 53 / 77 | | |
-| Remote call, 100 in flight (req/s) | 246,126 | 142,809 | 417,825 | 1.7x | 2.9x |
-| Remote call, 100 in flight, p50 / p99 (µs) | 369 / 863 | 610 / 1429 | 236 / 395 | | |
-| Server CPU per 10k requests (ms) | 31.5 | 46.8 | 18.2 | 1.7x | 2.6x |
-| Server memory idle / under load (MB) | 62.3 / 78.7 | 86.3 / 107.6 | 8.0 / 8.6 | | |
-| Startup to ready (ms) | 89.9 | 169.7 | 9.0 | 10.0x | 18.9x |
-| Size on disk (MB) | 17.0 | 21.3 | 3.3 | 5.2x | 6.5x |
+| Local call (ops/s) | 4,373,709 | n/a | 4,696,371 | 1.1x | |
+| Local event (ops/s) | 1,433,446 | 9,551,872 ¹ | 5,340,672 | 3.7x | |
+| Remote call, 1 in flight (req/s) | 8,060 | 7,314 | 11,274 | 1.4x | 1.5x |
+| Remote call, 1 in flight, p50 / p99 (µs) | 118 / 205 | 128 / 273 | 84 / 147 | | |
+| Remote call, 1000 in flight (req/s) | 360,625 | 214,933 | 791,443 | 2.2x | 3.7x |
+| Remote call, 1000 in flight, p50 / p99 (µs) | 2,755 / 4,675 | 4,388 / 9,382 | 1,204 / 2,511 | | |
+| CPU use in that run: subject / client / NATS (% of one core) | 106 / 48 / 48 | 96 / 84 / 86 | 96 / 26 / 86 | | |
+| Server CPU per 10k requests (ms) | 35.2 | 52.9 | 14.4 | 2.4x | 3.7x |
+| Server memory idle / under load (MB) | 73.8 / 95.4 | 109.8 / 116.3 | 5.0 / 6.3 | | |
+| Startup to ready (ms) | 65.6 | 153.8 | 2.0 | 32.5x | 76.2x |
+| Size on disk (MB) | 17.4 | 22.2 | 4.8 | 3.7x | 4.7x |
 
 ¹ NestJS has no service bus; this is a bare in-process EventEmitter2 call, without contexts or routing, so it is not compared.

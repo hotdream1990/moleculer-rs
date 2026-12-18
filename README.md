@@ -67,16 +67,16 @@ More in [examples](https://github.com/hotdream1990/moleculer-rs/tree/main/crates
 
 ## Performance
 
-Same machine, one thread each, NATS on localhost, JSON ([details and how to run](https://github.com/hotdream1990/moleculer-rs/tree/main/bench)):
+Linux in Docker, each server held to 2 CPUs while the load generator and NATS run on their own, 1000 calls in flight, JSON, median of five runs of 5 s ([details and how to run](https://github.com/hotdream1990/moleculer-rs/tree/main/bench)):
 
 | | Moleculer (Node.js) | NestJS (Node.js) | moleculer-rs |
 |---|--:|--:|--:|
-| Local calls per second | 5.4 M | n/a | 7.2 M |
-| Local events per second | 1.7 M | n/a ¹ | 8.0 M |
-| Remote calls per second, 100 in flight | 246 k | 143 k | 418 k |
-| Remote call p99 latency, 100 in flight | 863 µs | 1,429 µs | 395 µs |
-| Server memory under load | 79 MB | 108 MB | 9 MB |
-| Startup | 90 ms | 170 ms | 9 ms |
+| Local calls per second | 4.4 M | n/a | 4.7 M |
+| Local events per second | 1.4 M | n/a ¹ | 5.3 M |
+| Remote calls per second, 1000 in flight | 361 k | 215 k | 791 k |
+| Remote call p99 latency, 1000 in flight | 4,675 µs | 9,382 µs | 2,511 µs |
+| Server memory under load | 95 MB | 116 MB | 6 MB |
+| Startup | 66 ms | 154 ms | 2 ms |
 
 ¹ NestJS has no in-process service bus; see the benchmark notes.
 
