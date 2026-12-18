@@ -4,6 +4,35 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.4.0...v0.5.0) - 2026-12-18
+
+### Security
+
+This release hardens the crates against hostile peers on the transporter, HTTP clients and unvalidated input. A few defaults change; the ones that can affect a running system are marked **default**.
+
+- *(core)* A peer's INFO is bounded in services, actions and events, and name length. `BrokerOptions::max_nodes` (default 1000, zero turns it off) caps the nodes available at once, and a node's INFO that changes its services is applied in a burst of 10, then one per second (the newest one is held back, not lost).
+- *(core)* The registry hashes the names a peer chooses with a randomly seeded foldhash, so colliding names cannot be planned.
+- *(core)* `protected` actions refuse calls from other nodes. Inbound streams are bounded (256 chunks, 16 MiB, 1024 streams), a response is accepted only from the node that was asked, an out-of-range TTL or timeout no longer panics, and the cluster node lookup no longer scans every node.
+- *(core)* The validator stops at 100 errors (**default**), fills error messages in one pass, and bounds regex scanning and back-reference compares.
+- *(core)* Metrics no longer export argv, USER and HOME (**default**), and a metric keeps at most 1,000 label sets. Prometheus connections are capped and a bearer token is optional.
+- *(transmit)* The inflated size is capped: `Compression::with_max_inflated`, 8 MiB by default (**default**, it was 256 MiB). Encryption has no integrity; the docs say so.
+- *(transporters)* NATS, MQTT, AMQP, AMQP 1.0, Kafka and Redis cap incoming packets and records, 16 MiB by default (**default**), and refuse stray TLS options (**default**: Redis `#insecure` URLs, `ssl://` without TLS). The Redis and etcd discoverers are hardened; etcd takes credentials.
+- *(tcp)* New `TcpOptions`: `bind_address`, `max_nodes` (4096), `read_timeout` (60 s) and `max_incoming_connections` (1024). Discovery, gossip and the reader are hardened (**default**: a peer must say hello within the read timeout).
+- *(web)* CORS origins are compared whole, a preflight never runs an action, and the default route hides `$` internal actions (**default**). `api.addRoute` and `api.removeRoute` are protected by default (**default**). The rate limit keys on the last forwarded address, with a `trust_forwarded_for` option (**default**). Multipart uploads have limits and request params win over fields (**default**). Backslash and drive names are refused in assets, peer auto aliases are capped, and panic text and query strings stay out of responses and logs.
+- *(tracing, reporters)* The span queue, span tags and the console exporter are bounded, Zipkin ids from packets are validated, and StatsD, CSV and console output is sanitised.
+- *(cli, env)* Credentials stay out of help, info, env errors and transporter errors; bad values and non-UTF-8 input no longer panic.
+- A threat model in `SECURITY.md`, and a weekly check of advisories in CI.
+
+Struct literals of `BrokerOptions`, `TcpOptions` and the gateway options need `..Default::default()` for the new fields.
+
+### Other
+
+- *(bench)* publish the numbers after the security fixes
+- *(bench)* correct the size figures and add the Node.js runtime
+- *(interop)* name the mixed-version switch after the option it turns on
+- describe protocol versions 5 and 4 and clusters that mix them
+- *(interop)* check a cluster that mixes Moleculer 0.14 and 0.15 nodes
+
 ## [0.4.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.3.0...v0.4.0) - 2026-12-18
 
 ### Added
