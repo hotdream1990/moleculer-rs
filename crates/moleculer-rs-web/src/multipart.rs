@@ -11,7 +11,11 @@ use std::{
 
 use bytes::Bytes;
 use http_body_util::{BodyDataStream, BodyExt, Limited};
-use hyper::{HeaderMap, body::Incoming, header::CONTENT_TYPE};
+use hyper::{
+    HeaderMap,
+    body::Incoming,
+    header::{CONTENT_LENGTH, CONTENT_TYPE},
+};
 use moleculer_rs_core::{
     CallOptions, Chunk, Context, Error, Map, Stream, StreamSender, Value, json,
 };
@@ -37,9 +41,10 @@ const HEADER_PAIRS: usize = 2000;
 /// busboy's default `fieldNameSize`, for urlencoded forms.
 const FIELD_NAME_SIZE: usize = 100;
 
-/// Limits of a multipart request, as busboy's `limits`. Behaviour change: busboy leaves `files`,
-/// `fields`, `parts` and `file_size` unlimited when unset, here they default to 10, 100, 200 and
-/// 10 MiB. Set `usize::MAX` (`u64::MAX` for `file_size`) to lift one.
+/// Limits of a multipart request, as busboy's `limits`, and `body_size`, which busboy has not.
+/// Behaviour change: busboy leaves `files`, `fields`, `parts` and `file_size` unlimited when unset,
+/// here they default to 10, 100, 200 and 10 MiB. Set `usize::MAX` (`u64::MAX` for `file_size`) to
+/// lift one.
 #[derive(Debug, Clone, Default)]
 pub struct BusboyLimits {
     /// Most files; more are skipped. Default 10.
@@ -50,6 +55,10 @@ pub struct BusboyLimits {
     pub parts: Option<usize>,
     /// Bytes of one file; more fails the request with 413. Default 10 MiB.
     pub file_size: Option<u64>,
+    /// Bytes of the whole request body, files, fields and boundaries together; more fails the
+    /// request with 413 and the files being read fail with it. A `Content-Length` over the limit
+    /// is refused before any of the body is read. Default: no limit besides the others.
+    pub body_size: Option<u64>,
     /// Bytes of one field value; more is cut off. Default 1 MiB.
     pub field_size: Option<usize>,
     /// Bytes of a field name in an urlencoded form; more is cut off. Default 100. As in
@@ -111,6 +120,7 @@ impl BusboyConfig {
                 fields: own.fields.or(all.fields),
                 parts: own.parts.or(all.parts),
                 file_size: own.file_size.or(all.file_size),
+                body_size: own.body_size.or(all.body_size),
                 field_size: own.field_size.or(all.field_size),
                 field_name_size: own.field_name_size.or(all.field_name_size),
                 header_pairs: own.header_pairs.or(all.header_pairs),
@@ -147,6 +157,18 @@ impl std::fmt::Display for TimedOut {
 }
 
 impl std::error::Error for TimedOut {}
+
+/// The error of a body that is over `body_size`.
+#[derive(Debug)]
+struct BodyTooLarge;
+
+impl std::fmt::Display for BodyTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Payload too large")
+    }
+}
+
+impl std::error::Error for BodyTooLarge {}
 
 /// The error of a part whose header never ends.
 #[derive(Debug)]
@@ -193,31 +215,44 @@ impl HeaderGate {
     }
 }
 
-/// The body's data, failing with `TimedOut` once `deadline` passes, and with `HeaderTooLong`
-/// when the gate is watching and more than `HEADER_LIMIT` bytes arrive.
+/// The body's data, failing with `TimedOut` once `deadline` passes, with `HeaderTooLong` when the
+/// gate is watching and more than `HEADER_LIMIT` bytes arrive, and with `BodyTooLarge` when more
+/// than `max` bytes arrive.
 fn data_stream(
     body: Incoming,
     deadline: Option<Instant>,
     gate: Arc<HeaderGate>,
+    max: u64,
 ) -> impl futures_util::Stream<Item = Result<Bytes, BoxError>> {
     use futures_util::StreamExt;
-    futures_util::stream::unfold(BodyDataStream::new(body), move |mut data| {
-        let gate = gate.clone();
-        async move {
-            let next = match deadline {
-                Some(at) => match tokio::time::timeout_at(at.into(), data.next()).await {
-                    Ok(next) => next,
-                    Err(_) => return Some((Err(Box::new(TimedOut) as BoxError), data)),
-                },
-                None => data.next().await,
-            };
-            let item = match next? {
-                Ok(chunk) if gate.over(chunk.len()) => Err(Box::new(HeaderTooLong) as BoxError),
-                other => other.map_err(|e| Box::new(e) as BoxError),
-            };
-            Some((item, data))
-        }
-    })
+    futures_util::stream::unfold(
+        (BodyDataStream::new(body), 0u64),
+        move |(mut data, mut read)| {
+            let gate = gate.clone();
+            async move {
+                let next = match deadline {
+                    Some(at) => match tokio::time::timeout_at(at.into(), data.next()).await {
+                        Ok(next) => next,
+                        Err(_) => {
+                            return Some((Err(Box::new(TimedOut) as BoxError), (data, read)));
+                        }
+                    },
+                    None => data.next().await,
+                };
+                let item = match next? {
+                    Ok(chunk) if read.saturating_add(chunk.len() as u64) > max => {
+                        Err(Box::new(BodyTooLarge) as BoxError)
+                    }
+                    Ok(chunk) if gate.over(chunk.len()) => Err(Box::new(HeaderTooLong) as BoxError),
+                    other => other.map_err(|e| Box::new(e) as BoxError),
+                };
+                if let Ok(chunk) = &item {
+                    read += chunk.len() as u64;
+                }
+                Some((item, (data, read)))
+            }
+        },
+    )
 }
 
 /// Reads the form, calls the action for each file; the data to answer with. The whole request
@@ -229,17 +264,25 @@ pub(crate) async fn handle(
     deadline: Option<Instant>,
 ) -> Result<Value, Error> {
     let mut run = Run::default();
+    let max = up.config.limits.body_size.unwrap_or(u64::MAX);
+    let announced = headers
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    if announced.is_some_and(|n| n > max) {
+        return Err(payload_too_large(None));
+    }
     if is_urlencoded(headers) {
         // busboy reads urlencoded forms too; a route body parser may have read the body first.
         if let Some(body) = body {
-            run.fields = url_fields(body, up.config, deadline).await?;
+            run.fields = url_fields(body, up.config, deadline, max).await?;
             run.has_field = !run.fields.is_empty();
         }
     } else {
         let boundary = boundary(headers)?;
         let body = body.ok_or_else(|| plain_error("Unexpected end of multipart data"))?;
         let gate = Arc::new(HeaderGate::default());
-        let mut form = Multipart::new(data_stream(body, deadline, gate.clone()), boundary);
+        let mut form = Multipart::new(data_stream(body, deadline, gate.clone(), max), boundary);
         loop {
             gate.watch();
             let next = form.next_field().await.map_err(parse_error)?;
@@ -535,16 +578,28 @@ async fn url_fields(
     body: Incoming,
     config: &BusboyConfig,
     deadline: Option<Instant>,
+    max: u64,
 ) -> Result<Map<String, Value>, Error> {
     let limits = &config.limits;
-    let read = Limited::new(body, FORM_LIMIT).collect();
+    let read = Limited::new(
+        body,
+        FORM_LIMIT.min(usize::try_from(max).unwrap_or(usize::MAX)),
+    )
+    .collect();
     let read = match deadline {
         Some(at) => tokio::time::timeout_at(at.into(), read)
             .await
             .map_err(|_| body_error("Request Timeout", 408, "request.timeout"))?,
         None => read.await,
     };
-    let bytes = read.map_err(|e| plain_error(&e.to_string()))?.to_bytes();
+    let bytes = read
+        .map_err(
+            |e| match e.downcast_ref::<http_body_util::LengthLimitError>() {
+                Some(_) => payload_too_large(None),
+                None => plain_error(&e.to_string()),
+            },
+        )?
+        .to_bytes();
     let decode = |s: &str| {
         let s = s.replace('+', " ");
         percent_decode_str(&s).decode_utf8_lossy().into_owned()
@@ -607,6 +662,9 @@ fn parse_error(err: multer::Error) -> Error {
         }
         if source.is::<HeaderTooLong>() {
             return plain_error("Malformed part header");
+        }
+        if source.is::<BodyTooLarge>() {
+            return payload_too_large(None);
         }
     }
     plain_error(&match err {
