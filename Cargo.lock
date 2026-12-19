@@ -2890,7 +2890,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-cron"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "croner",
@@ -2953,7 +2953,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-mail"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "lettre",
  "moleculer-rs-core",
