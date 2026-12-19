@@ -33,9 +33,30 @@ fn math() -> Service {
     }))
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
+/// One thread, as Node.js runs. `BENCH_SERVER_THREADS=N` gives the server N Tokio workers instead,
+/// for the note in bench/README.md that compares the two runtimes; the clients stay on one thread.
+fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let workers = std::env::var("BENCH_SERVER_THREADS")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+        .filter(|_| args.first().is_some_and(|a| a == "server"));
+    let mut runtime = match workers {
+        Some(n) => {
+            let mut builder = tokio::runtime::Builder::new_multi_thread();
+            builder.worker_threads(n);
+            builder
+        }
+        None => tokio::runtime::Builder::new_current_thread(),
+    };
+    let runtime = runtime
+        .enable_all()
+        .build()
+        .map_err(|e| Error::server(e.to_string()))?;
+    runtime.block_on(run(args))
+}
+
+async fn run(args: Vec<String>) -> Result<()> {
     let arg = |i: usize| args.get(i).map_or("", String::as_str);
     let secs = |i: usize| Duration::from_secs_f64(arg(i).parse().unwrap_or(5.0));
     match arg(0) {

@@ -21,5 +21,5 @@ else
 	cpus="$server,$client,$nats"
 	pins=(-e "BENCH_SERVER_CPUS=$server" -e "BENCH_CLIENT_CPUS=$client" -e "BENCH_NATS_CPUS=$nats" -e "BENCH_CLIENTS=${BENCH_CLIENTS:-6}")
 fi
-docker run --rm --cpuset-cpus "$cpus" --memory "${BENCH_MEMORY:-2g}" -e BENCH_SECS -e BENCH_INFLIGHT -e BENCH_ONLY \
+docker run --rm --cpuset-cpus "$cpus" --memory "${BENCH_MEMORY:-2g}" -e BENCH_SECS -e BENCH_INFLIGHT -e BENCH_ONLY -e BENCH_SERVER_THREADS \
 	${pins[@]+"${pins[@]}"} -v "$PWD/bench/results:/src/bench/results" moleculer-rs-bench

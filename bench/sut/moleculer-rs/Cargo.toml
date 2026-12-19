@@ -9,7 +9,7 @@ license.workspace = true
 
 [dependencies]
 moleculer-rs = { path = "../../../crates/moleculer-rs", default-features = false, features = ["nats", "simd-json"] }
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mimalloc = { version = "0.1", default-features = false }
