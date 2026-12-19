@@ -32,4 +32,4 @@ cargo test --workspace --all-features
 
 ## Releases
 
-Maintainers release with [release-plz](https://release-plz.dev): every push to `main` updates a release PR, and merging it publishes all crates to crates.io (Trusted Publishing, `crates-io` environment) and tags `vX.Y.Z`. The very first publish of each crate is done by hand with `cargo publish`, since Trusted Publishing needs the crate to exist.
+Maintainers release with [release-plz](https://release-plz.dev): every push to `main` updates a release PR, and merging it publishes the crates that changed to crates.io (Trusted Publishing, `crates-io` environment; each crate has its own version in its `Cargo.toml`) and tags the `moleculer-rs` release `vX.Y.Z`. The very first publish of each crate is done by hand with `cargo publish`, since Trusted Publishing needs the crate to exist.
