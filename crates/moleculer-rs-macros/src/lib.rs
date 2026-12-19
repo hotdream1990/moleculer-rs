@@ -121,7 +121,7 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                         let this = this.clone();
                         async move {
                             let res = #call?;
-                            ::moleculer_rs::serde_json::to_value(res).map_err(::moleculer_rs::Error::from)
+                            { use ::moleculer_rs::ReplyValue as _; ::moleculer_rs::Reply(res).into_value() }
                         }
                     }
                 }) #timeout #fallback #(#hooks)* #cache #params #visibility #(#options)*))
@@ -216,7 +216,7 @@ fn fallback_call(ident: &syn::Ident) -> Tokens {
             let this = this.clone();
             async move {
                 let res = this.#ident(ctx, err).await?;
-                ::moleculer_rs::serde_json::to_value(res).map_err(::moleculer_rs::Error::from)
+                { use ::moleculer_rs::ReplyValue as _; ::moleculer_rs::Reply(res).into_value() }
             }
         }
     }))

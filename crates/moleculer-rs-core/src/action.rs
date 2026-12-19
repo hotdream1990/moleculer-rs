@@ -11,6 +11,30 @@ use crate::{
     service::{defaults_deep, defaults_deep_value},
 };
 
+/// What `#[action]` wraps the value a handler returns in: a `Value` goes out as it is, any other
+/// type is turned into one. `Reply(v).into_value()` picks the first by method priority (an
+/// inherent method beats a trait method), so a handler returning `Value` does not pay for
+/// serialising the whole tree into a second one.
+#[doc(hidden)]
+pub struct Reply<T>(pub T);
+
+impl Reply<Value> {
+    pub fn into_value(self) -> Result<Value> {
+        Ok(self.0)
+    }
+}
+
+#[doc(hidden)]
+pub trait ReplyValue {
+    fn into_value(self) -> Result<Value>;
+}
+
+impl<T: serde::Serialize> ReplyValue for Reply<T> {
+    fn into_value(self) -> Result<Value> {
+        serde_json::to_value(self.0).map_err(Error::from)
+    }
+}
+
 /// Boxed `Send` future.
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 /// Type-erased action handler.

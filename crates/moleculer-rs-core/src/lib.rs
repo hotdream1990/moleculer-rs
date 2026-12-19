@@ -23,6 +23,7 @@ mod lifecycle;
 mod meta;
 pub mod metrics;
 mod middleware;
+mod object;
 mod outgoing;
 mod packets;
 mod pattern;
@@ -42,7 +43,7 @@ mod wire;
 
 pub use action::{
     Action, ActionHandler, BoxFuture, BulkheadOptions, CircuitBreakerOptions, Event, EventHandler,
-    FallbackHandler, RetryOptions,
+    FallbackHandler, Reply, ReplyValue, RetryOptions,
 };
 pub use broker::{BrokerOptions, EventListener, ServiceBroker};
 pub use builder::{BrokerBuilder, ErrorRegenerator, UidGenerator};
