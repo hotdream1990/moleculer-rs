@@ -1,13 +1,13 @@
 // Takes the messages that are due, hands each to its handler and records what came of it.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     future::Future,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use moleculer_rs_core::{BoxFuture, Error, Result, Service, ServiceBroker, Value};
@@ -22,6 +22,9 @@ use crate::{
 
 /// Finished messages are deleted once in this many runs of the worker.
 const SWEEP_EVERY: u64 = 100;
+
+/// How often the worker looks for due messages that no handler takes, to say so in the log.
+const UNHANDLED_CHECK_EVERY_SECS: u64 = 600;
 
 /// A message the worker is delivering.
 #[derive(Debug, Clone)]
@@ -48,6 +51,70 @@ pub enum Delivery {
     /// Failed for good, so trying again is no use (a recipient that does not exist); it is marked
     /// `failed` with this reason and not tried again until [`Outbox::requeue`].
     Fail(String),
+    /// Another delivery, and these columns of the message are emptied in the same `UPDATE` that
+    /// marks it. Made by [`blank`](Self::blank).
+    Blank {
+        /// What happens to the message.
+        then: Box<Delivery>,
+        /// The text columns set to `''`.
+        columns: Vec<String>,
+    },
+}
+
+impl Delivery {
+    /// [`Delivery::Sent`].
+    pub fn sent() -> Self {
+        Self::Sent
+    }
+
+    /// [`Delivery::Skip`].
+    pub fn skip(reason: impl Into<String>) -> Self {
+        Self::Skip(reason.into())
+    }
+
+    /// [`Delivery::Fail`].
+    pub fn fail(reason: impl Into<String>) -> Self {
+        Self::Fail(reason.into())
+    }
+
+    /// Also sets these text columns to `''` when the message is marked, in the same `UPDATE`: a
+    /// mail that was sent need not keep its body, one that was skipped must not. For a skipped
+    /// message the columns of [`Worker::blank_on_skip`] are emptied too.
+    ///
+    /// # Panics
+    ///
+    /// If a name has anything but letters, digits, `_` and `.`: it is put in SQL as it is.
+    #[must_use]
+    pub fn blank<S: AsRef<str>>(self, columns: impl IntoIterator<Item = S>) -> Self {
+        let more: Vec<String> = columns
+            .into_iter()
+            .map(|c| identifier(c.as_ref()))
+            .collect();
+        match self {
+            Self::Blank { then, mut columns } => {
+                columns.extend(more);
+                Self::Blank { then, columns }
+            }
+            other => Self::Blank {
+                then: Box::new(other),
+                columns: more,
+            },
+        }
+    }
+
+    /// The status the message gets, its note, and the columns to empty.
+    fn settle(self) -> (&'static str, Option<String>, Vec<String>) {
+        match self {
+            Self::Sent => ("sent", None, Vec::new()),
+            Self::Skip(reason) => ("skipped", Some(reason), Vec::new()),
+            Self::Fail(reason) => ("failed", Some(reason), Vec::new()),
+            Self::Blank { then, columns } => {
+                let (status, note, mut blank) = then.settle();
+                blank.extend(columns);
+                (status, note, blank)
+            }
+        }
+    }
 }
 
 type Handler = Arc<dyn Fn(Message, ServiceBroker) -> BoxFuture<Result<Delivery>> + Send + Sync>;
@@ -58,14 +125,17 @@ type Handler = Arc<dyn Fn(Message, ServiceBroker) -> BoxFuture<Result<Delivery>>
 pub struct Worker {
     outbox: Outbox,
     handlers: HashMap<String, Handler>,
+    default_handler: Option<Handler>,
     emit_events: bool,
     poll: Duration,
     batch: i64,
     retry: Vec<Duration>,
     stuck_after: Duration,
-    keep: Duration,
+    keep: Option<Duration>,
     blank_on_skip: Vec<String>,
+    claim_where: Vec<&'static str>,
     runs: Arc<AtomicU64>,
+    unhandled_checked: Arc<AtomicU64>,
 }
 
 impl Worker {
@@ -73,6 +143,7 @@ impl Worker {
         Self {
             outbox,
             handlers: HashMap::new(),
+            default_handler: None,
             emit_events: false,
             poll: Duration::from_secs(5),
             batch: 10,
@@ -80,9 +151,11 @@ impl Worker {
                 .map(Duration::from_secs)
                 .to_vec(),
             stuck_after: Duration::from_secs(300),
-            keep: Duration::from_secs(7 * 24 * 3600),
+            keep: Some(Duration::from_secs(7 * 24 * 3600)),
             blank_on_skip: Vec::new(),
+            claim_where: Vec::new(),
             runs: Arc::new(AtomicU64::new(0)),
+            unhandled_checked: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -95,6 +168,20 @@ impl Worker {
     {
         self.handlers
             .insert(topic.into(), Arc::new(move |m, b| Box::pin(handler(m, b))));
+        self
+    }
+
+    /// Delivers the messages of every topic that has no handler of its own with `handler`; it
+    /// tells the topic in [`Message::topic`]. It takes the place of [`emit_events`](Self::emit_events).
+    /// Without either, a message of another topic is not taken: it stays `pending` and the
+    /// worker says so in the log now and then (see [`unhandled_topics`](Self::unhandled_topics)).
+    #[must_use]
+    pub fn default_topic<F, Fut>(mut self, handler: F) -> Self
+    where
+        F: Fn(Message, ServiceBroker) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Delivery>> + Send + 'static,
+    {
+        self.default_handler = Some(Arc::new(move |m, b| Box::pin(handler(m, b))));
         self
     }
 
@@ -139,7 +226,28 @@ impl Worker {
     /// How long `sent` and `skipped` messages are kept. Default 7 days; `failed` ones stay.
     #[must_use]
     pub fn keep(mut self, keep: Duration) -> Self {
-        self.keep = keep;
+        self.keep = Some(keep);
+        self
+    }
+
+    /// Keeps `sent` and `skipped` messages for ever: the worker deletes nothing.
+    #[must_use]
+    pub fn no_sweep(mut self) -> Self {
+        self.keep = None;
+        self
+    }
+
+    /// Takes only the messages for which this condition on the row (alias `o`) is true, for
+    /// example `"o.tenant_id IS NOT NULL"`; a message that does not match stays `pending`, its
+    /// attempts untouched, and another worker with another condition can take it. Several calls
+    /// are all required.
+    ///
+    /// It is a `&'static str` on purpose: it is put in SQL as it is, so it can only be a literal of
+    /// your code and never data of a user. It cannot have `$` placeholders; use what Postgres has
+    /// (`now()`, a column).
+    #[must_use]
+    pub fn claim_where(mut self, condition: &'static str) -> Self {
+        self.claim_where.push(condition);
         self
     }
 
@@ -196,7 +304,72 @@ impl Worker {
         if (self.runs.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(SWEEP_EVERY) {
             self.sweep().await?;
         }
+        self.warn_unhandled().await;
         Ok(())
+    }
+
+    /// The topics of the messages that are due and that this worker does not take, with how many
+    /// there are of each: the topics that have neither a handler nor [`default_topic`](Self::default_topic)
+    /// or [`emit_events`](Self::emit_events) to take them. A message of such a topic stays
+    /// `pending`; use this in a health check, or to find a handler you forgot. At most 50 topics.
+    pub async fn unhandled_topics(&self) -> Result<Vec<(String, u64)>> {
+        if self.emit_events || self.default_handler.is_some() {
+            return Ok(Vec::new());
+        }
+        let pool = self.outbox.pg.pool()?;
+        let c = self.cols();
+        let sql = format!(
+            "SELECT {topic} AS topic, count(*)::bigint AS n FROM {t}
+             WHERE {status} = 'pending' AND {due} <= now() AND NOT ({topic} = ANY($1))
+             GROUP BY {topic} ORDER BY {topic} LIMIT 50",
+            t = self.outbox.table,
+            topic = c.topic,
+            status = c.status,
+            due = c.next_attempt_at,
+        );
+        let topics: Vec<String> = self.handlers.keys().cloned().collect();
+        let rows = sqlx::query(&sql)
+            .bind(topics)
+            .fetch_all(&pool)
+            .await
+            .map_db()?;
+        rows.iter()
+            .map(|row| {
+                let n: i64 = row.try_get("n").map_db()?;
+                Ok((
+                    row.try_get("topic").map_db()?,
+                    u64::try_from(n).unwrap_or_default(),
+                ))
+            })
+            .collect()
+    }
+
+    /// Says in the log, once in a while, that there are messages nobody takes.
+    async fn warn_unhandled(&self) {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let last = self.unhandled_checked.load(Ordering::Relaxed);
+        if now.saturating_sub(last) < UNHANDLED_CHECK_EVERY_SECS
+            || self
+                .unhandled_checked
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+        {
+            return;
+        }
+        match self.unhandled_topics().await {
+            Ok(topics) if !topics.is_empty() => {
+                let list: Vec<String> = topics.iter().map(|(t, n)| format!("{t} ({n})")).collect();
+                tracing::warn!(
+                    "outbox {}: messages wait for a topic with no handler: {}",
+                    self.outbox.table,
+                    list.join(", ")
+                );
+            }
+            Ok(_) => {}
+            Err(err) => tracing::debug!("outbox: cannot look for unhandled topics: {err}"),
+        }
     }
 
     /// Puts back what a dead node left `sending`.
@@ -231,12 +404,17 @@ impl Worker {
             .payload
             .as_ref()
             .map_or_else(|| "to_jsonb(o)".to_owned(), |p| format!("o.{p}"));
+        let extra: String = self
+            .claim_where
+            .iter()
+            .map(|condition| format!(" AND ({condition})"))
+            .collect();
         let sql = format!(
             "WITH due AS (
-               SELECT {id} FROM {t}
-               WHERE {status} = 'pending' AND {due} <= now()
-                 AND ($2 OR {topic} = ANY($3))
-               ORDER BY {due}, {id}
+               SELECT o.{id} FROM {t} o
+               WHERE o.{status} = 'pending' AND o.{due} <= now()
+                 AND ($2 OR o.{topic} = ANY($3)){extra}
+               ORDER BY o.{due}, o.{id}
                LIMIT $1
                FOR UPDATE SKIP LOCKED
              )
@@ -253,7 +431,7 @@ impl Worker {
         );
         let rows = sqlx::query(&sql)
             .bind(self.batch)
-            .bind(self.emit_events)
+            .bind(self.emit_events || self.default_handler.is_some())
             .bind(topics)
             .fetch_all(&pool)
             .await
@@ -274,9 +452,10 @@ impl Worker {
         let (id, attempt) = (message.id.clone(), message.attempt);
         let outcome = self.handle(message, broker).await;
         match outcome {
-            Ok(Delivery::Sent) => self.finish(&id, "sent", None).await,
-            Ok(Delivery::Skip(reason)) => self.finish(&id, "skipped", Some(&reason)).await,
-            Ok(Delivery::Fail(reason)) => self.finish(&id, "failed", Some(&reason)).await,
+            Ok(delivery) => {
+                let (status, note, blank) = delivery.settle();
+                self.finish(&id, status, note.as_deref(), &blank).await
+            }
             Err(err) => {
                 tracing::warn!("outbox message {id} failed (attempt {attempt}): {err}");
                 self.retry_or_fail(&id, attempt, &err).await
@@ -288,7 +467,11 @@ impl Worker {
     /// the worker.
     async fn handle(&self, message: Message, broker: &ServiceBroker) -> Result<Delivery> {
         let broker = broker.clone();
-        let task = match self.handlers.get(&message.topic) {
+        let task = match self
+            .handlers
+            .get(&message.topic)
+            .or(self.default_handler.as_ref())
+        {
             Some(handler) => tokio::spawn(handler(message, broker)),
             None => tokio::spawn(async move {
                 broker.emit(&message.topic, message.payload).await?;
@@ -299,7 +482,13 @@ impl Worker {
             .map_err(|err| Error::server(format!("handler panicked: {err}")))?
     }
 
-    async fn finish(&self, id: &str, status: &str, note: Option<&str>) -> Result<()> {
+    async fn finish(
+        &self,
+        id: &str,
+        status: &str,
+        note: Option<&str>,
+        blank: &[String],
+    ) -> Result<()> {
         let pool = self.outbox.pg.pool()?;
         let c = self.cols();
         let stamp = if c.stamp_only_sent {
@@ -307,14 +496,15 @@ impl Worker {
         } else {
             format!("{} = now()", c.finished_at)
         };
-        let blank = match status {
-            "skipped" => self
-                .blank_on_skip
-                .iter()
-                .map(|column| format!(", {column} = ''"))
-                .collect(),
-            _ => String::new(),
-        };
+        // What the handler asked for, and for a skipped message what the worker always empties.
+        let mut columns: BTreeSet<&str> = blank.iter().map(String::as_str).collect();
+        if status == "skipped" {
+            columns.extend(self.blank_on_skip.iter().map(String::as_str));
+        }
+        let blank: String = columns
+            .iter()
+            .map(|column| format!(", {column} = ''"))
+            .collect();
         let sql = format!(
             "UPDATE {t} SET {status} = $2, {last_error} = $3, {stamp}{blank} WHERE {id} = $1::text::{id_type}",
             t = self.outbox.table,
@@ -375,6 +565,9 @@ impl Worker {
     }
 
     async fn sweep(&self) -> Result<()> {
+        let Some(keep) = self.keep else {
+            return Ok(());
+        };
         let pool = self.outbox.pg.pool()?;
         let c = self.cols();
         // A column that only says when a message was sent says nothing of a skipped one.
@@ -392,7 +585,7 @@ impl Worker {
             finished = c.finished_at,
         );
         sqlx::query(&sql)
-            .bind(self.keep.as_secs_f64())
+            .bind(keep.as_secs_f64())
             .execute(&pool)
             .await
             .map_db()?;

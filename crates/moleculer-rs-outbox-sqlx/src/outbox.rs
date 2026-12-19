@@ -8,6 +8,7 @@ use sqlx::PgExecutor;
 
 use crate::{
     columns::{Columns, IdType, identifier},
+    requeue::{Requeue, shift_placeholders},
     worker::Worker,
 };
 
@@ -153,22 +154,57 @@ impl Outbox {
 
     /// Puts failed and skipped messages back in the queue, with their attempts counted again;
     /// returns how many. `id` and `topic` narrow it; only messages created within `within` are
-    /// taken, so an old backlog is not sent by mistake.
+    /// taken, so an old backlog is not sent by mistake. For more conditions, and for messages that
+    /// are `pending` after a failed try, see [`requeue_where`](Self::requeue_where).
     pub async fn requeue(
         &self,
         id: Option<&str>,
         topic: Option<&str>,
         within: Duration,
     ) -> Result<u64> {
+        let mut request = Requeue::within(within);
+        request.id = id.map(str::to_owned);
+        request.topic = topic.map(str::to_owned);
+        self.requeue_where(request).await
+    }
+
+    /// Puts the messages `request` selects back in the queue, due now, with their attempts counted
+    /// again; returns how many.
+    pub async fn requeue_where(&self, request: Requeue) -> Result<u64> {
         let pool = self.pg.pool()?;
         let c = &self.cols;
+        // $1 to $3 are the base conditions; the placeholders of each filter come after them.
+        let mut next = 3;
+        let mut filters = String::new();
+        let mut values = Vec::new();
+        for (condition, given) in &request.filters {
+            let (sql, used) = shift_placeholders(condition, next);
+            if used != given.len() {
+                return Err(Error::server(format!(
+                    "The requeue filter '{condition}' has {used} placeholder(s) and {} value(s)",
+                    given.len()
+                )));
+            }
+            filters.push_str(&format!(" AND ({sql})"));
+            values.extend(given.iter().cloned());
+            next += used;
+        }
+        let tried = if request.pending_tried {
+            format!(
+                " OR (o.{status} = 'pending' AND o.{} > 0)",
+                c.attempts,
+                status = c.status
+            )
+        } else {
+            String::new()
+        };
         let sql = format!(
-            "UPDATE {t} SET {status} = 'pending', {attempts} = 0, {due} = now(),
+            "UPDATE {t} o SET {status} = 'pending', {attempts} = 0, {due} = now(),
                 {last_error} = NULL, {finished} = NULL
-             WHERE {status} IN ('failed', 'skipped')
-               AND ($1::text IS NULL OR {id} = $1::text::{id_type})
-               AND ($2::text IS NULL OR {topic} = $2)
-               AND {created} > now() - make_interval(secs => $3)",
+             WHERE (o.{status} IN ('failed', 'skipped'){tried})
+               AND ($1::text IS NULL OR o.{id} = $1::text::{id_type})
+               AND ($2::text IS NULL OR o.{topic} = $2)
+               AND o.{created} > now() - make_interval(secs => $3){filters}",
             t = self.table,
             status = c.status,
             attempts = c.attempts,
@@ -180,13 +216,14 @@ impl Outbox {
             topic = c.topic,
             created = c.created_at,
         );
-        let done = sqlx::query(&sql)
-            .bind(id)
-            .bind(topic)
-            .bind(within.as_secs_f64())
-            .execute(&pool)
-            .await
-            .map_db()?;
+        let mut query = sqlx::query(&sql)
+            .bind(request.id)
+            .bind(request.topic)
+            .bind(request.within.as_secs_f64());
+        for value in values {
+            query = query.bind(value);
+        }
+        let done = query.execute(&pool).await.map_db()?;
         Ok(done.rows_affected())
     }
 

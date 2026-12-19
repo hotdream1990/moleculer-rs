@@ -38,8 +38,10 @@
 
 mod columns;
 mod outbox;
+mod requeue;
 mod worker;
 
 pub use columns::{Columns, IdType};
 pub use outbox::Outbox;
+pub use requeue::Requeue;
 pub use worker::{Delivery, Message, Worker};
