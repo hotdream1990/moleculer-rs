@@ -13,6 +13,9 @@ use moleculer_rs_core::{
     RetryPolicy, Service, ServiceBroker, Stream, Value, json,
 };
 
+mod common;
+use common::eventually;
+
 type Log = Arc<Mutex<Vec<Value>>>;
 
 /// A broker in its own namespace with fast heartbeats.
@@ -23,6 +26,21 @@ fn node(ns: &str, id: &str) -> BrokerBuilder {
         .transporter(Fake::new())
         .heartbeat_interval(Duration::from_millis(100))
         .heartbeat_timeout(Duration::from_millis(300))
+}
+
+/// Waits until `client` knows `service` on every one of `nodes`.
+async fn known_on(client: &ServiceBroker, service: &str, nodes: &[&str]) {
+    let name = format!("\"name\":\"{service}\"");
+    eventually(&format!("{service} known on {nodes:?}"), || async {
+        let params = json!({ "onlyAvailable": true, "withServices": true });
+        let list = client.call("$node.list", params).await.unwrap();
+        let list = list.as_array().cloned().unwrap_or_default();
+        nodes.iter().all(|id| {
+            list.iter()
+                .any(|n| n["id"] == json!(id) && n["services"].to_string().contains(&name))
+        })
+    })
+    .await;
 }
 
 fn recorder(log: &Log, name: &str, tag: &'static str) -> Event {
@@ -93,6 +111,11 @@ async fn remote_calls_events_and_streams() {
 
     client.emit("user.created", json!(1)).await.unwrap();
     client.broadcast("user.created", json!(2)).await.unwrap();
+    eventually("the four deliveries", || async {
+        log.lock().unwrap().len() >= 4
+    })
+    .await;
+    // A fifth one would be a bug: give it a moment to show.
     tokio::time::sleep(Duration::from_millis(50)).await;
     let mut seen: Vec<String> = log.lock().unwrap().iter().map(Value::to_string).collect();
     seen.sort();
@@ -110,7 +133,10 @@ async fn remote_calls_events_and_streams() {
     let pong = client.ping("server", Duration::from_secs(1)).await.unwrap();
     assert_eq!(pong["nodeID"], json!("server"));
     server.stop().await.unwrap();
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    eventually("connected and disconnected", || async {
+        node_events.lock().unwrap().len() >= 2
+    })
+    .await;
     let events = node_events.lock().unwrap().clone();
     assert_eq!(events[0][0], json!("connected"));
     assert_eq!(events[0][1]["node"]["id"], json!("server"));
@@ -133,7 +159,12 @@ async fn silent_node_expires_after_heartbeat_timeout() {
         .await
         .unwrap();
     drop(server); // no DISCONNECT, heartbeats stop
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    eventually("the silent node expires", || async {
+        !log.lock().unwrap().is_empty()
+    })
+    .await;
+    // Once only: a second event would come within another heartbeat timeout.
+    tokio::time::sleep(Duration::from_millis(400)).await;
     let events = log.lock().unwrap().clone();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0][1]["unexpected"], json!(true));
@@ -169,7 +200,7 @@ async fn balancing_retry_and_remote_errors() {
         .wait_for_services(&["flaky"], Duration::from_secs(2))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await; // both nodes known
+    known_on(&client, "flaky", &["a", "b"]).await;
     let res = client.call("flaky.run", json!({})).await.unwrap();
     assert!(res == json!("a") || res == json!("b"));
     assert_eq!(calls.load(Ordering::SeqCst), 3, "two retries");
@@ -221,7 +252,7 @@ async fn circuit_breaker_skips_failing_node() {
         .wait_for_services(&["svc"], Duration::from_secs(2))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    known_on(&client, "svc", &["bad", "good"]).await;
     for _ in 0..6 {
         let _ = client.call("svc.run", json!({})).await;
     }
@@ -229,7 +260,10 @@ async fn circuit_breaker_skips_failing_node() {
         let res = client.call("svc.run", json!({})).await;
         assert_eq!(res.unwrap(), json!("good"), "open circuit is skipped");
     }
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    eventually("the breaker opened", || async {
+        !log.lock().unwrap().is_empty()
+    })
+    .await;
     let events = log.lock().unwrap().clone();
     assert_eq!(events[0][1]["nodeID"], json!("bad"));
 }
