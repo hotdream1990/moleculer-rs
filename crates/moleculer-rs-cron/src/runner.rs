@@ -10,7 +10,7 @@ use moleculer_rs_core::{Service, ServiceBroker};
 use tokio::{sync::watch, task::JoinHandle, time::timeout};
 
 use crate::{
-    job::{Job, Schedule},
+    job::{Job, Schedule, Shutdown},
     lock::CronLock,
 };
 
@@ -181,7 +181,10 @@ async fn run(
                 }
             }
         }
-        let mut task = AbortOnDrop(tokio::spawn((job.handler)(broker.clone())));
+        let mut task = AbortOnDrop(tokio::spawn((job.handler)(
+            broker.clone(),
+            Shutdown(stop.clone()),
+        )));
         match (&mut task.0).await {
             Ok(Ok(())) => {}
             Ok(Err(err)) => tracing::error!("job '{}' failed: {err}", job.name),

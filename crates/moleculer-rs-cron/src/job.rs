@@ -2,9 +2,33 @@ use std::{future::Future, str::FromStr, sync::Arc, time::Duration};
 
 use croner::Cron as Expression;
 use moleculer_rs_core::{BoxFuture, Error, Result, ServiceBroker};
+use tokio::sync::watch;
 
 /// What a job runs: it gets the broker, to call actions and emit events.
 pub type Handler = Arc<dyn Fn(ServiceBroker) -> BoxFuture<Result<()>> + Send + Sync>;
+
+/// What the runner calls: the broker and the signal that the service is stopping.
+pub(crate) type Run = Arc<dyn Fn(ServiceBroker, Shutdown) -> BoxFuture<Result<()>> + Send + Sync>;
+
+/// Tells a running job that its service is stopping. A run that can be long (a sweep over many
+/// rows) takes one with [`Job::every_with_shutdown`] or [`Job::at_with_shutdown`] and ends early
+/// when it fires; the stop would otherwise wait for it, up to the stop timeout, and then abandon it.
+#[derive(Clone)]
+pub struct Shutdown(pub(crate) watch::Receiver<bool>);
+
+impl Shutdown {
+    /// True once the service has started to stop.
+    pub fn is_stopping(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    /// Resolves when the service starts to stop, at once if it already has. Use it in a
+    /// `tokio::select!` next to the work.
+    pub async fn stopped(&self) {
+        // An error means the service is gone, which is a stop too.
+        let _ = self.0.clone().wait_for(|stopping| *stopping).await;
+    }
+}
 
 pub(crate) enum Schedule {
     Every(Duration),
@@ -15,7 +39,7 @@ pub(crate) enum Schedule {
 pub struct Job {
     pub(crate) name: String,
     pub(crate) schedule: Schedule,
-    pub(crate) handler: Handler,
+    pub(crate) handler: Run,
     pub(crate) run_on_start: bool,
 }
 
@@ -26,6 +50,20 @@ impl Job {
     pub fn every<F, Fut>(name: impl Into<String>, period: Duration, handler: F) -> Self
     where
         F: Fn(ServiceBroker) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        Self::every_with_shutdown(name, period, move |broker, _| handler(broker))
+    }
+
+    /// Like [`every`](Self::every), and the handler also gets a [`Shutdown`] to end early when
+    /// the service stops.
+    pub fn every_with_shutdown<F, Fut>(
+        name: impl Into<String>,
+        period: Duration,
+        handler: F,
+    ) -> Self
+    where
+        F: Fn(ServiceBroker, Shutdown) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
         Self::new(
@@ -42,6 +80,20 @@ impl Job {
         F: Fn(ServiceBroker) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
+        Self::at_with_shutdown(name, expression, move |broker, _| handler(broker))
+    }
+
+    /// Like [`at`](Self::at), and the handler also gets a [`Shutdown`] to end early when the
+    /// service stops.
+    pub fn at_with_shutdown<F, Fut>(
+        name: impl Into<String>,
+        expression: &str,
+        handler: F,
+    ) -> Result<Self>
+    where
+        F: Fn(ServiceBroker, Shutdown) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
         let parsed = Expression::from_str(expression).map_err(|err| {
             Error::new(
                 format!("Cron expression '{expression}' is not valid: {err}"),
@@ -54,13 +106,13 @@ impl Job {
 
     fn new<F, Fut>(name: impl Into<String>, schedule: Schedule, handler: F) -> Self
     where
-        F: Fn(ServiceBroker) -> Fut + Send + Sync + 'static,
+        F: Fn(ServiceBroker, Shutdown) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
         Self {
             name: name.into(),
             schedule,
-            handler: Arc::new(move |broker| Box::pin(handler(broker))),
+            handler: Arc::new(move |broker, shutdown| Box::pin(handler(broker, shutdown))),
             run_on_start: false,
         }
     }
