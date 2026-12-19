@@ -45,7 +45,7 @@ mol emit __NAME__.greeted '{\"name\":\"Rust\"}'
 ";
 
 fn cargo_toml(name: &str) -> String {
-    let version = env!("CARGO_PKG_VERSION");
+    let version = moleculer_rs::VERSION;
     format!(
         "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
          [dependencies]\nmoleculer-rs = {{ version = \"{version}\", features = [\"macros\", \"nats\"] }}\n\

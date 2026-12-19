@@ -32,6 +32,10 @@ pub use logging::init_logging;
 pub use moleculer_rs_core::*;
 pub use transporter::{AnyTransporter, transporter_from_url};
 
+/// The version of this crate. `mol init` writes it into the `Cargo.toml` it generates, because
+/// the command line tool has a version of its own.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 #[cfg(feature = "macros")]
 pub use moleculer_rs_macros::service;
 
