@@ -2901,7 +2901,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-cron-sqlx"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-cron",
@@ -2933,7 +2933,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-jobs-sqlx"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-jobs",
@@ -2996,7 +2996,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-outbox-sqlx"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-cron",
@@ -3007,7 +3007,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-rate-limit-sqlx"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-sqlx",
