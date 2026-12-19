@@ -4,6 +4,20 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+Plugin crates that change: `moleculer-rs-jobs`, `moleculer-rs-jobs-sqlx` and `moleculer-rs-outbox-sqlx` take a new minor version (0.2.0) because of the breaking changes below; `moleculer-rs-cron` and `moleculer-rs-mail` only add.
+
+### Added
+
+- *(cron)* A job can take a `Shutdown` (`Job::every_with_shutdown`, `Job::at_with_shutdown`) and end early when the service stops, instead of the stop waiting for it up to `stop_timeout`. Jobs that take only the broker work as before.
+- *(mail)* A connection that cannot be secured (the `Security` does not match the port, a server without STARTTLS, a refused certificate) fails with its own kind, `MAIL_TLS` (502, not retryable), where it was `MAIL_UNAVAILABLE` (retryable).
+- *(jobs)* `Jobs::running_count(kind, owner)` and `Jobs::peek(kind, owner, limits)` read the limits without starting a job. `Jobs::start_with_meta` keeps data of the app with a job, and `on_orphans` gets it back in `Job::meta`. The nodes that stay mark the jobs of a node that left the cluster failed (`JOB_NODE_STOPPED`, from `$node.disconnected`); `Jobs::fail_jobs_of_lost_nodes(false)` turns it off.
+- *(outbox-sqlx)* `Outbox::columns(Columns)` uses a table that exists already: other column names, a `uuid` or `text` id (`IdType`), a column set only when a message is sent (`sent_at`), or no payload column, so that the handler gets the whole row (`row_as_payload`). `Worker::blank_on_skip` empties text columns of a skipped message.
+
+### Changed
+
+- *(jobs)* **Breaking**: `JobStore` has a new required method `count_running`, and `Job` and `NewJob` have a new public field `meta`. `moleculer-rs-jobs-sqlx` adds a `meta jsonb` column to its table when the service starts (a table made by a migration needs the column).
+- *(outbox-sqlx)* **Breaking**: ids are text: `Message::id` is a `String`, `Outbox::enqueue` and `enqueue_after` return the id as a `String`, and `Outbox::requeue` takes `Option<&str>`.
+
 ## [0.7.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.6.0...v0.7.0) - 2026-12-19
 
 Each crate has its own version now, and only a crate that changed is published again: `moleculer-rs-core` 0.6.1, `moleculer-rs-web` 0.7.0 and `moleculer-rs` 0.7.0 (the other crates stay at 0.6.0 and work with them). `moleculer-rs-web` and `moleculer-rs` take a new minor version because `RateLimit`, `RouteConfig` and `BusboyLimits` have new public fields, which breaks a struct literal. The ten plugin crates below are new, each at 0.1.0.

@@ -51,7 +51,7 @@ let users = Service::new("users").mixin(cron.service());
 ```
 
 - A job gets the broker, so it can call actions and emit events. It never overlaps itself; a run that fails or panics is logged and the job goes on. `run_on_start()` also runs it once at start.
-- When the broker stops, no new run starts and the runs in progress are let finish, up to `stop_timeout` (30 s).
+- When the broker stops, no new run starts and the runs in progress are let finish, up to `stop_timeout` (30 s). A run that can be long takes a `Shutdown` (`Job::every_with_shutdown`, `Job::at_with_shutdown`) and ends early: `shutdown.is_stopping()` in a loop, or `shutdown.stopped()` in a `tokio::select!` next to the work.
 - On several nodes every node runs the job. `Cron::lock(..)` takes a `CronLock`; with the `cron-sqlx` feature, `PgCronLock::new(pg)` gives each scheduled run to one node. A cron expression gives every node the same slot, so the run is exactly once; for an interval the slot is the epoch time divided by the period, so a run may be doubled or missed at the edge of a period.
 
 ## Outbox and mail
@@ -76,7 +76,8 @@ tx.commit().await?;
 
 - A handler returns `Sent`, `Skip(reason)` (not an error; for example an expired link), `Fail(reason)` (no retry) or an error, which is retried after the next of `retry(..)` (default 30 s, 2 min, 10 min, 1 h, 6 h, then `failed`). A panic counts as an error.
 - Several nodes can run the worker on one table: each message goes to one node (`FOR UPDATE SKIP LOCKED`). A message left `sending` by a node that died is put back after `stuck_after` (default 5 min; keep it above the longest handler). `sent` and `skipped` rows are deleted after `keep` (7 days); `failed` ones stay, and `Outbox::requeue(id, topic, within)` puts them back.
-- `enqueue_after(.., delay)` delivers later. `Outbox::table("name")` uses another table.
+- `enqueue_after(.., delay)` delivers later. `Outbox::table("name")` uses another table. Ids are text (`Message.id`, the id `enqueue` returns).
+- A table that exists already, with its own column names or columns, is used with `Outbox::columns(Columns::new().id_type(IdType::Uuid).topic("template_key").sent_at("sent_at").row_as_payload())`. With `row_as_payload` the handler gets the whole row as a JSON object and you write the rows with your own `INSERT` (in your transaction); `Worker::blank_on_skip(["html_body", "text_body"])` empties the text columns of a skipped message. `sent_at(..)` names a column set only when a message is sent; `finished_at(..)` one set when it ends any way.
 
 The `mail` feature (crate `moleculer-rs-mail`) sends over SMTP with `lettre`: `Smtp::new(SmtpOptions::new(host, from).security(Security::StartTls).credentials(..))`, then `smtp.send(&Mail::new(to, subject, html, text))`. A `Mail` is `Serialize`/`Deserialize`, so it goes in an outbox as the payload:
 
@@ -90,7 +91,7 @@ The `mail` feature (crate `moleculer-rs-mail`) sends over SMTP with `lettre`: `S
 }})
 ```
 
-- Errors say whether to retry: `MAIL_INVALID` (400) and `MAIL_REJECTED` (502, a 5xx from the server) are not retryable; `MAIL_UNAVAILABLE` (503, connection, timeout or 4xx) is.
+- Errors say whether to retry: `MAIL_INVALID` (400), `MAIL_REJECTED` (502, a 5xx from the server) and `MAIL_TLS` (502, the connection cannot be secured: the `Security` does not match the port, the server has no STARTTLS, the certificate is refused) are not retryable; `MAIL_UNAVAILABLE` (503, connection, timeout or 4xx) is.
 - `timeout` (30 s) limits a whole send. STARTTLS is required unless you choose `Security::None`. Subject and names cannot inject headers.
 - For a server that a user typed in, resolve the name yourself, refuse private addresses, and pass the address that passed to `connect_to(..)`; the TLS handshake still checks the certificate against `host`.
 
@@ -111,11 +112,15 @@ match jobs.start(&broker, "transcribe", &user_id, limits, |job_id| async move { 
 }
 // the action that answers the poll: only the owner sees the job
 let job = jobs.status(&id, &user_id).await?;      // job.status_json(): running | done + result | failed + error
+
+// before the work of reading a big body: would a job start now? Nothing is created.
+if jobs.peek("transcribe", &user_id, limits).await? != Admission::Created { /* your 429 */ }
+let running = jobs.running_count("transcribe", None).await?;   // or Some(&user_id) for one owner
 ```
 
 - The work returns a `Result<Value>`: an error fails the job with its `kind` as the code, a panic with `JOB_PANIC`. A job is kept 30 minutes from its start, running or done (`ttl`).
 - The limits are checked and the job recorded in one step, so two nodes cannot both take the last place (in Postgres, an advisory lock per kind).
-- A job runs on the node that started it. When that node stops, `stop_timeout` (30 s) lets the running jobs finish and the rest is marked failed; after a crash they are marked failed when the node starts again, which needs the same node id as before (otherwise they stay `running` until they expire). `on_orphans(|jobs| ..)` gets the jobs that were lost, for example to give back a quota.
+- A job runs on the node that started it. When that node stops, `stop_timeout` (30 s) lets the running jobs finish and the rest is marked failed; after a crash the other nodes mark them failed when they see the node leave the cluster (`fail_jobs_of_lost_nodes(false)` turns that off), or the node does when it starts again with the same node id. `start_with_meta(.., meta, ..)` keeps data of yours with the job, and `on_orphans(|jobs| ..)` gets the lost jobs with it, for example to give back a quota.
 - The mixin added last starts first and stops last, so mix the database in after the jobs.
 
 ## Storage
