@@ -10,6 +10,7 @@ use std::{
 
 use bytes::Bytes;
 use hyper::{HeaderMap, Method, header::HeaderValue, http::request::Parts};
+use moleculer_rs_core::Error;
 use tokio::io::AsyncSeekExt;
 
 use crate::{
@@ -26,6 +27,26 @@ use crate::callback::Callback;
 
 /// serve-static's `setHeaders(res, path, stat)`: sets headers before the defaults are added.
 pub type SetHeaders = Callback<dyn Fn(&mut HeaderMap, &Path, &Metadata) + Send + Sync>;
+
+/// What a `before_serve` hook returns: a boxed future that may borrow the file's data.
+pub type ServeFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// What `before_serve` is told about the file a request is about to get.
+#[derive(Debug, Clone, Copy)]
+pub struct AssetServe<'a> {
+    /// The request.
+    pub parts: &'a Parts,
+    /// The file on disk, as resolved from the URL (an index file or an extension is included).
+    pub path: &'a Path,
+    /// Its size, time and kind.
+    pub metadata: &'a Metadata,
+}
+
+/// Called with the file of a request before anything of it is sent: a `GET`, a `HEAD`, a `Range` or a
+/// conditional request alike. An `Err` answers the request with that error, through the gateway's
+/// error handling; on `Ok` the file is served. See [`AssetsOptions::before_serve`].
+pub type BeforeServe =
+    Callback<dyn for<'a> Fn(AssetServe<'a>) -> ServeFuture<'a, Result<(), Error>> + Send + Sync>;
 
 /// What send does with a file or folder that starts with a dot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -69,6 +90,36 @@ pub struct AssetsOptions {
     pub fallthrough: bool,
     /// Called for each file before the default headers are added.
     pub set_headers: Option<SetHeaders>,
+    /// Called for each file before it is served, and may refuse it. Not in serve-static.
+    pub before_serve: Option<BeforeServe>,
+}
+
+impl AssetsOptions {
+    /// Sets the hook that runs for each file before it is served; an `Err` answers the request with
+    /// that error instead. Use it to hide files (answer a 404), to check a quota (answer a 403) or
+    /// to count what is served: the hook can await a database or any other call.
+    ///
+    /// ```
+    /// use moleculer_rs_web::{AssetsOptions, errors::not_found};
+    ///
+    /// // A file that is still being uploaded answers like one that does not exist.
+    /// let options = AssetsOptions::default().before_serve(|serve| {
+    ///     Box::pin(async move {
+    ///         match serve.path.extension().is_some_and(|e| e == "upload") {
+    ///             true => Err(not_found(None, None)),
+    ///             false => Ok(()),
+    ///         }
+    ///     })
+    /// });
+    /// ```
+    #[must_use]
+    pub fn before_serve<F>(mut self, hook: F) -> Self
+    where
+        F: for<'a> Fn(AssetServe<'a>) -> ServeFuture<'a, Result<(), Error>> + Send + Sync + 'static,
+    {
+        self.before_serve = Some(Callback(std::sync::Arc::new(hook)));
+        self
+    }
 }
 
 impl Default for AssetsOptions {
@@ -86,6 +137,7 @@ impl Default for AssetsOptions {
             redirect: true,
             fallthrough: true,
             set_headers: None,
+            before_serve: None,
         }
     }
 }
@@ -107,6 +159,16 @@ impl Assets {
             options: AssetsOptions::default(),
         }
     }
+
+    /// Sets the [`before_serve`](AssetsOptions::before_serve) hook.
+    #[must_use]
+    pub fn before_serve<F>(mut self, hook: F) -> Self
+    where
+        F: for<'a> Fn(AssetServe<'a>) -> ServeFuture<'a, Result<(), Error>> + Send + Sync + 'static,
+    {
+        self.options = self.options.before_serve(hook);
+        self
+    }
 }
 
 struct Found {
@@ -120,6 +182,8 @@ pub(crate) enum Served {
     Hit(Resp),
     /// No answer; the headers to keep on the 404, as send had already set them.
     Miss(HeaderMap),
+    /// `before_serve` refused the file: answer with this error, keeping these headers.
+    Refused(Error, HeaderMap),
 }
 
 /// Serves the request from the folder. A miss gives back the headers: moleculer-web sends its
@@ -146,10 +210,22 @@ pub(crate) async fn serve(
     let path = served_path(parts, route);
     let slash = path.ends_with('/');
     match locate(assets, &path).await {
-        Some(Located::File(found)) => match send(opts, parts, headers, found).await {
-            Ok(resp) => Served::Hit(resp),
-            Err(out) => Served::Miss(out),
-        },
+        Some(Located::File(found)) => {
+            if let Some(hook) = &opts.before_serve {
+                let info = AssetServe {
+                    parts,
+                    path: &found.path,
+                    metadata: &found.meta,
+                };
+                if let Err(err) = (hook.0)(info).await {
+                    return Served::Refused(err, headers);
+                }
+            }
+            match send(opts, parts, headers, found).await {
+                Ok(resp) => Served::Hit(resp),
+                Err(out) => Served::Miss(out),
+            }
+        }
         Some(Located::Dir) => match redirect(assets, parts, slash, headers) {
             Ok(resp) => Served::Hit(resp),
             Err(out) => Served::Miss(out),

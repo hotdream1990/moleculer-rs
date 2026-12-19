@@ -53,7 +53,9 @@ pub use alias_spec::AliasSpec;
 pub use query::QsOptions;
 pub use rate_limit::{MemoryStore, RateLimitStore, StoreFactory, StoreFuture};
 
-pub use assets::{Assets, AssetsOptions, Dotfiles, SetHeaders};
+pub use assets::{
+    AssetServe, Assets, AssetsOptions, BeforeServe, Dotfiles, ServeFuture, SetHeaders,
+};
 pub use callback::Callback;
 pub use etag::{Etag, EtagFn};
 pub use multipart::{BusboyConfig, BusboyLimits, FileSizeHook, LimitHook};
