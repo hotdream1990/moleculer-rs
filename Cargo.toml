@@ -25,11 +25,11 @@ moleculer-rs-sqlx = { path = "crates/moleculer-rs-sqlx", version = "0.1" }
 moleculer-rs-rate-limit-sqlx = { path = "crates/moleculer-rs-rate-limit-sqlx", version = "0.1" }
 moleculer-rs-cron = { path = "crates/moleculer-rs-cron", version = "0.1" }
 moleculer-rs-cron-sqlx = { path = "crates/moleculer-rs-cron-sqlx", version = "0.1" }
-moleculer-rs-outbox-sqlx = { path = "crates/moleculer-rs-outbox-sqlx", version = "0.1" }
+moleculer-rs-outbox-sqlx = { path = "crates/moleculer-rs-outbox-sqlx", version = "0.2" }
 moleculer-rs-mail = { path = "crates/moleculer-rs-mail", version = "0.1" }
 moleculer-rs-storage = { path = "crates/moleculer-rs-storage", version = "0.1" }
-moleculer-rs-jobs = { path = "crates/moleculer-rs-jobs", version = "0.1" }
-moleculer-rs-jobs-sqlx = { path = "crates/moleculer-rs-jobs-sqlx", version = "0.1" }
+moleculer-rs-jobs = { path = "crates/moleculer-rs-jobs", version = "0.2" }
+moleculer-rs-jobs-sqlx = { path = "crates/moleculer-rs-jobs-sqlx", version = "0.2" }
 moleculer-rs-storage-s3 = { path = "crates/moleculer-rs-storage-s3", version = "0.1" }
 moleculer-rs-transporter-kafka = { path = "crates/moleculer-rs-transporter-kafka", version = "0.6" }
 moleculer-rs-transporter-mqtt = { path = "crates/moleculer-rs-transporter-mqtt", version = "0.6" }
