@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use moleculer_rs_core::{BoxFuture, Result, Service, ServiceBroker, Value};
+use moleculer_rs_core::{BoxFuture, Context, Event, Result, Service, ServiceBroker, Value};
 
 use crate::{
     job::{Job, JobError},
@@ -32,6 +32,7 @@ struct Inner {
     ttl: Duration,
     stop_timeout: Duration,
     orphans: Option<OrphanHook>,
+    fail_lost_nodes: bool,
     running: AtomicUsize,
 }
 
@@ -59,6 +60,7 @@ impl Jobs {
                 ttl: Duration::from_secs(30 * 60),
                 stop_timeout: Duration::from_secs(30),
                 orphans: None,
+                fail_lost_nodes: true,
                 running: AtomicUsize::new(0),
             }),
         }
@@ -82,9 +84,21 @@ impl Jobs {
         self.edit(|inner| inner.stop_timeout = timeout)
     }
 
-    /// Called with the jobs of this node that a previous run left `running` and that are now marked
-    /// failed, and with those that did not finish within [`stop_timeout`](Self::stop_timeout) when
-    /// the node stops.
+    /// Whether the jobs of a node that leaves the cluster are marked failed (`JOB_NODE_STOPPED`) by
+    /// the nodes that stay, from the `$node.disconnected` event. Default `true`: without it a job
+    /// of a node that is gone for good stays `running` until it expires and holds its place in the
+    /// limits. A node that only lost the network for a moment has its jobs marked failed too, and
+    /// the result of one that then finishes is dropped; set `false` to leave that to the ttl.
+    #[must_use]
+    pub fn fail_jobs_of_lost_nodes(self, fail: bool) -> Self {
+        self.edit(|inner| inner.fail_lost_nodes = fail)
+    }
+
+    /// Called with the jobs that are now marked failed because their node is gone: the ones of this
+    /// node that a previous run left `running`, the ones of a node that left the cluster (see
+    /// [`fail_jobs_of_lost_nodes`](Self::fail_jobs_of_lost_nodes)), and the ones that did not
+    /// finish within [`stop_timeout`](Self::stop_timeout) when the node stops. Each job comes
+    /// back with the `meta` it was started with.
     #[must_use]
     pub fn on_orphans<F, Fut>(self, hook: F) -> Self
     where
@@ -109,12 +123,33 @@ impl Jobs {
         F: FnOnce(String) -> Fut,
         Fut: Future<Output = Result<Value>> + Send + 'static,
     {
+        self.start_with_meta(broker, kind, owner, Value::Null, limits, work)
+            .await
+    }
+
+    /// Like [`start`](Self::start), and `meta` is kept with the job: [`on_orphans`](Self::on_orphans)
+    /// gets it back, so the app knows what to give back (a quota, a reserved place) for a job that
+    /// was lost.
+    pub async fn start_with_meta<F, Fut>(
+        &self,
+        broker: &ServiceBroker,
+        kind: &str,
+        owner: &str,
+        meta: Value,
+        limits: Limits,
+        work: F,
+    ) -> Result<Start>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: Future<Output = Result<Value>> + Send + 'static,
+    {
         let id = format!("{:032x}", fastrand::u128(..));
         let new = NewJob {
             id: id.clone(),
             kind: kind.to_owned(),
             owner: owner.to_owned(),
             node_id: broker.node_id().to_owned(),
+            meta,
             ttl: self.inner.ttl,
         };
         match self.inner.store.create(&new, limits).await? {
@@ -158,6 +193,31 @@ impl Jobs {
         Ok(Start::Started(id))
     }
 
+    /// How many jobs of `kind` are running on all nodes that share the store, of `owner` only when
+    /// it is given. Nothing is started. The answer is of this moment: [`start`](Self::start)
+    /// checks again, atomically.
+    pub async fn running_count(&self, kind: &str, owner: Option<&str>) -> Result<usize> {
+        self.inner.store.count_running(kind, owner).await
+    }
+
+    /// What [`start`](Self::start) would do now for a job of `kind` and `owner` with `limits`,
+    /// without starting anything: [`Admission::Created`] means there is room. Use it to refuse a
+    /// request before the work of reading its body, and still handle what `start` answers: another
+    /// request may have taken the place in between.
+    pub async fn peek(&self, kind: &str, owner: &str, limits: Limits) -> Result<Admission> {
+        if let Some(max) = limits.per_owner
+            && self.running_count(kind, Some(owner)).await? >= max
+        {
+            return Ok(Admission::OwnerBusy);
+        }
+        if let Some(max) = limits.per_kind
+            && self.running_count(kind, None).await? >= max
+        {
+            return Ok(Admission::AtCapacity);
+        }
+        Ok(Admission::Created)
+    }
+
     /// The job `id`, if it is there and belongs to `owner`: whoever asks for the id of a job of
     /// someone else gets the same answer as for an id that does not exist.
     pub async fn status(&self, id: &str, owner: &str) -> Result<Option<Job>> {
@@ -176,8 +236,8 @@ impl Jobs {
     /// database after this one: the mixin added last starts first and stops last, so the pool is
     /// open while the jobs run.
     pub fn service(&self) -> Service {
-        let (start, stop) = (self.inner.clone(), self.inner.clone());
-        Service::new("$jobs")
+        let (start, stop, lost) = (self.inner.clone(), self.inner.clone(), self.inner.clone());
+        let service = Service::new("$jobs")
             .on_started(move |broker| {
                 let inner = start.clone();
                 async move {
@@ -208,7 +268,28 @@ impl Jobs {
                     inner.report(lost).await;
                     Ok(())
                 }
-            })
+            });
+        if !self.inner.fail_lost_nodes {
+            return service;
+        }
+        service.event(Event::new("$node.disconnected", move |ctx: Context| {
+            let inner = lost.clone();
+            async move {
+                let node = ctx.params["node"]["id"].as_str().unwrap_or_default();
+                if node.is_empty() || node == ctx.broker.node_id() {
+                    return Ok(());
+                }
+                let error = JobError {
+                    code: "JOB_NODE_STOPPED".into(),
+                    message: "The job was lost when the server stopped".into(),
+                };
+                match inner.store.fail_node(node, error).await {
+                    Ok(jobs) => inner.report(jobs).await,
+                    Err(err) => tracing::error!("cannot fail the jobs of node {node}: {err}"),
+                }
+                Ok(())
+            }
+        }))
     }
 }
 
@@ -217,7 +298,7 @@ impl Inner {
         if lost.is_empty() {
             return;
         }
-        tracing::warn!("{} job(s) of this node were lost", lost.len());
+        tracing::warn!("{} job(s) were lost with their node", lost.len());
         if let Some(hook) = &self.orphans {
             hook(lost).await;
         }

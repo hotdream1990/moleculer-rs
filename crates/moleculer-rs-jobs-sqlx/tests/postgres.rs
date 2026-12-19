@@ -235,6 +235,7 @@ async fn a_restart_fails_the_jobs_its_node_left_running_and_no_other_node_s() {
         kind: "stt".into(),
         owner: "ann".into(),
         node_id: node.into(),
+        meta: json!({ "from": node }),
         ttl: Duration::from_secs(60),
     };
     assert_eq!(
@@ -324,4 +325,177 @@ async fn stop_waits_for_a_running_job_and_after_stop_timeout_fails_it_for_good()
         Status::Failed,
         "a late result does not bring it back"
     );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres, see tests/README.md"]
+async fn a_table_of_version_0_1_gets_the_meta_column_and_meta_comes_back_with_the_job() {
+    let table = "t_jobs_upgrade";
+    let pg = open(table, true).await;
+    let pool = pg.pool().unwrap();
+    // What 0.1 created: no `meta`.
+    sqlx::query(&format!(
+        "CREATE TABLE {table} (id text PRIMARY KEY, kind text NOT NULL, owner text NOT NULL,
+           node_id text NOT NULL, status text NOT NULL DEFAULT 'running', result jsonb,
+           error_code text, error_message text, created_at timestamptz NOT NULL DEFAULT now(),
+           expires_at timestamptz NOT NULL)"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(&format!(
+        "INSERT INTO {table} (id, kind, owner, node_id, expires_at)
+         VALUES ('old', 'stt', 'ann', 'other', now() + interval '1 hour')"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let jobs = Jobs::new(store(&pg, table));
+    let lost = Arc::new(Mutex::new(Vec::new()));
+    let log = lost.clone();
+    let jobs = jobs.on_orphans(move |gone| {
+        let log = log.clone();
+        async move {
+            log.lock()
+                .unwrap()
+                .extend(gone.into_iter().map(|j| (j.id, j.meta)));
+        }
+    });
+    let broker = node("upgrade-a", &jobs, &pg);
+    broker.start().await.unwrap();
+    let old = jobs.status("old", "ann").await.unwrap().unwrap();
+    assert_eq!(
+        old.meta,
+        json!(null),
+        "a row from before the column has no meta"
+    );
+
+    let gate = Arc::new(Semaphore::new(0));
+    let g = gate.clone();
+    let id = started(
+        jobs.start_with_meta(
+            &broker,
+            "stt",
+            "ann",
+            json!({ "quota_id": 7, "seconds": 90 }),
+            Limits::default(),
+            move |_| async move {
+                let _ = g.acquire().await;
+                Ok(json!("text"))
+            },
+        )
+        .await
+        .unwrap(),
+    );
+    let job = jobs.status(&id, "ann").await.unwrap().unwrap();
+    assert_eq!(job.meta, json!({ "quota_id": 7, "seconds": 90 }));
+    let plain = started(
+        jobs.start(&broker, "stt", "bob", Limits::default(), |_| async {
+            Ok(json!(1))
+        })
+        .await
+        .unwrap(),
+    );
+    wait_for(&jobs, &plain, "bob", Status::Done).await;
+    assert_eq!(
+        jobs.status(&plain, "bob").await.unwrap().unwrap().meta,
+        json!(null)
+    );
+
+    // The same node id starts again: the job it left running comes back through on_orphans with its meta.
+    let again = Jobs::new(store(&pg, table));
+    let log = lost.clone();
+    let again = again.on_orphans(move |gone| {
+        let log = log.clone();
+        async move {
+            log.lock()
+                .unwrap()
+                .extend(gone.into_iter().map(|j| (j.id, j.meta)));
+        }
+    });
+    let restarted = node("upgrade-a", &again, &pg);
+    restarted.start().await.unwrap();
+    let seen = lost.lock().unwrap().clone();
+    assert!(
+        seen.contains(&(id.clone(), json!({ "quota_id": 7, "seconds": 90 }))),
+        "{seen:?}"
+    );
+    gate.add_permits(10);
+    broker.stop().await.unwrap();
+    restarted.stop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres, see tests/README.md"]
+async fn running_count_and_peek_count_across_nodes_and_ignore_expired_jobs() {
+    let table = "t_jobs_count";
+    let pg_a = open(table, true).await;
+    let pg_b = open(table, false).await;
+    let (jobs_a, jobs_b) = (
+        Jobs::new(store(&pg_a, table)),
+        Jobs::new(store(&pg_b, table)),
+    );
+    let (a, b) = (
+        node("count-a", &jobs_a, &pg_a),
+        node("count-b", &jobs_b, &pg_b),
+    );
+    a.start().await.unwrap();
+    b.start().await.unwrap();
+    let limits = Limits {
+        per_owner: Some(1),
+        per_kind: Some(2),
+    };
+    let gate = Arc::new(Semaphore::new(0));
+    let begin = |jobs: Jobs, broker: ServiceBroker, owner: &'static str| {
+        let gate = gate.clone();
+        async move {
+            started(
+                jobs.start(&broker, "stt", owner, limits, move |_| async move {
+                    let _ = gate.acquire().await;
+                    Ok(json!(null))
+                })
+                .await
+                .unwrap(),
+            )
+        }
+    };
+    assert_eq!(
+        jobs_b.peek("stt", "ann", limits).await.unwrap(),
+        Admission::Created
+    );
+    begin(jobs_a.clone(), a.clone(), "ann").await;
+    assert_eq!(
+        jobs_b.running_count("stt", None).await.unwrap(),
+        1,
+        "seen from the other node"
+    );
+    assert_eq!(jobs_b.running_count("stt", Some("ann")).await.unwrap(), 1);
+    assert_eq!(jobs_b.running_count("stt", Some("bob")).await.unwrap(), 0);
+    assert_eq!(jobs_b.running_count("other", None).await.unwrap(), 0);
+    assert_eq!(
+        jobs_b.peek("stt", "ann", limits).await.unwrap(),
+        Admission::OwnerBusy
+    );
+    begin(jobs_b.clone(), b.clone(), "bob").await;
+    assert_eq!(
+        jobs_a.peek("stt", "cat", limits).await.unwrap(),
+        Admission::AtCapacity
+    );
+    assert_eq!(jobs_a.running_count("stt", None).await.unwrap(), 2);
+    // Expired: not counted.
+    sqlx::query(&format!(
+        "UPDATE {table} SET expires_at = now() - interval '1 second'"
+    ))
+    .execute(&pg_a.pool().unwrap())
+    .await
+    .unwrap();
+    assert_eq!(jobs_a.running_count("stt", None).await.unwrap(), 0);
+    assert_eq!(
+        jobs_a.peek("stt", "ann", limits).await.unwrap(),
+        Admission::Created
+    );
+    gate.add_permits(10);
+    a.stop().await.unwrap();
+    b.stop().await.unwrap();
 }

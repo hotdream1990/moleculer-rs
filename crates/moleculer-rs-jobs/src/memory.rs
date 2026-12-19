@@ -62,6 +62,7 @@ impl JobStore for MemoryJobStore {
                         kind: job.kind.clone(),
                         owner: job.owner.clone(),
                         node_id: job.node_id.clone(),
+                        meta: job.meta.clone(),
                         status: Status::Running,
                         result: None,
                         error: None,
@@ -70,6 +71,18 @@ impl JobStore for MemoryJobStore {
                 },
             );
             Ok(Admission::Created)
+        })
+    }
+
+    fn count_running<'a>(&'a self, kind: &'a str, owner: Option<&'a str>) -> JobFuture<'a, usize> {
+        Box::pin(async move {
+            let now = Instant::now();
+            Ok(self
+                .lock()
+                .values()
+                .filter(|e| e.expires > now && e.job.status == Status::Running)
+                .filter(|e| e.job.kind == kind && owner.is_none_or(|o| e.job.owner == o))
+                .count())
         })
     }
 
