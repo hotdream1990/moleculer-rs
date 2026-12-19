@@ -1,0 +1,36 @@
+# Replacing a Moleculer JS service with a Rust node
+
+A Rust node joins a Moleculer cluster like any other node, so you can move one service at a time. Check these
+points before the switch.
+
+## Before you start
+
+1. **The cluster needs a transporter.** If the JS gateway and its services run in one process with no transporter,
+   add one (NATS, Redis, ...) to both sides. A Rust node only talks to others through a transporter.
+2. **Pick the protocol of the cluster.** Moleculer 0.14 speaks v4, 0.15 speaks v5. Set the Rust node to the same one
+   (`.protocol_version(ProtocolVersion::V4)` or `MOL_TRANSIT__PROTOCOL_VERSION=4`). A cluster that mixes the two
+   needs the version check off on every node; see the README.
+3. **Take the old service off the JS node.** `preferLocal` is on by default: a JS node that still runs the old
+   service answers its own calls and never sends them to the Rust node. Stop the service there, or set
+   `preferLocal: false` while both run.
+4. **Make shared actions visible.** An action with `protected` visibility is not announced to other nodes, so a JS
+   node cannot call a Rust one, and a Rust node cannot call a JS one. If another service needs it, make it
+   `published` (the default), or copy its logic.
+
+## Differences you can see
+
+- **Error names.** `Error::client(message, kind)` gives the name `MoleculerClientError`. To get a JS class name such
+  as `NotFoundError` with its code and type, declare it once with `error_class!` (next release).
+- **JSON key order.** Replies keep keys in alphabetical order; Moleculer JS keeps the order they were written in
+  (`success` first). The JSON means the same; do not compare raw bytes, compare parsed values.
+- **Cache keys.** Keys are built from sorted params, so a Rust node and a JS node share cache entries only when the
+  action lists `keys`, or its params are already in alphabetical order.
+- **Headers.** Version 4 has no request or event headers; they are dropped on a v4 link.
+- **Types.** `use moleculer_rs::prelude::*;` gives `Value`, `Map` and `json!`; the whole crate is at
+  `moleculer_rs::serde_json`, so you do not need to add `serde_json` to `Cargo.toml` for them.
+
+## Cost
+
+A service that reads a database and returns JSON spends its CPU on the database and on building the reply, so
+expect about the same CPU as Node.js and a much smaller memory footprint. See [tuning.md](tuning.md) for the
+settings that decide it.

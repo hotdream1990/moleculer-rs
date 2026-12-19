@@ -81,6 +81,18 @@ Linux in Docker, each server held to 2 CPUs while the load generator and NATS ru
 
 ¹ NestJS has no in-process service bus; see the benchmark notes.
 
+### Tuning a service
+
+The numbers above run on one thread, as Node.js does. For a service of your own:
+
+- Choose the Tokio runtime by how you scale: `#[tokio::main(flavor = "current_thread")]` for several small instances (the cheapest per request, but a blocking call stops the process), the default multi-thread runtime for one process that should use all cores.
+- Try [mimalloc](https://crates.io/crates/mimalloc) as the global allocator: 10 to 35 percent less CPU on replies with data.
+- Build replies with `object!`, which moves values in, instead of `json!`, which copies them.
+
+Measurements and details: [docs/tuning.md](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/tuning.md).
+
+Moving a service off Moleculer JS: [docs/replacing-a-js-service.md](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/replacing-a-js-service.md).
+
 ## Roadmap
 
 See [ROADMAP.md](https://github.com/hotdream1990/moleculer-rs/blob/main/ROADMAP.md).
