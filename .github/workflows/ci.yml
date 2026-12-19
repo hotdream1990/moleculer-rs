@@ -52,7 +52,12 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install 1.91 --profile minimal
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
-      - run: cargo +1.91 check --workspace --all-features
+      # moleculer-rs-storage-s3 needs Rust 1.94.1 (aws-sdk-s3), so the facade is checked on 1.91
+      # with every feature but `storage-s3`.
+      - run: cargo +1.91 check --workspace --exclude moleculer-rs --exclude moleculer-rs-storage-s3 --all-features
+      - run: |
+          features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "moleculer-rs") | .features | keys | map(select(. != "storage-s3")) | join(",")')
+          cargo +1.91 check -p moleculer-rs --features "$features"
 
   interop:
     runs-on: ubuntu-24.04
