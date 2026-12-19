@@ -52,6 +52,10 @@ pub struct Job {
     pub owner: String,
     /// The node it runs on.
     pub node_id: String,
+    /// What was given to [`Jobs::start_with_meta`](crate::Jobs::start_with_meta), `null` when
+    /// nothing was: data of the app that [`Jobs::on_orphans`](crate::Jobs::on_orphans) gets back
+    /// with the job.
+    pub meta: Value,
     /// Where it is.
     pub status: Status,
     /// What the work returned, once [`Status::Done`].

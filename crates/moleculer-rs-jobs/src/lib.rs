@@ -34,9 +34,10 @@
 //!
 //! A job runs on the node that started it. If that node stops while it runs, the job is marked
 //! failed: gracefully, after the jobs in progress had [`Jobs::stop_timeout`] to finish; after a
-//! crash, when the node starts again, which needs the same node id as before (a node with a new
-//! id leaves its jobs `running` until they expire). [`Jobs::on_orphans`] tells you which jobs were
-//! lost, for example to give back what they used.
+//! crash, by the nodes that stay when they see it leave the cluster (the `$node.disconnected`
+//! event, see [`Jobs::fail_jobs_of_lost_nodes`]) or, at the latest, when a node with the same id
+//! starts again. [`Jobs::on_orphans`] tells you which jobs were lost, with the `meta` given to
+//! [`Jobs::start_with_meta`], for example to give back what they used.
 
 mod job;
 mod jobs;

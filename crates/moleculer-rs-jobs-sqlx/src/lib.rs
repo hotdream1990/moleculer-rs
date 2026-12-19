@@ -67,9 +67,10 @@ impl PgJobStore {
         self
     }
 
-    /// Creates the table and its indexes if they are not there. The service of
-    /// [`Jobs`](moleculer_rs_jobs::Jobs) does it when it starts when the table is missing; call
-    /// it yourself to create the table at another time.
+    /// Creates the table and its indexes if they are not there, and adds the column `meta` to a
+    /// table made by version 0.1. The service of [`Jobs`](moleculer_rs_jobs::Jobs) does it when it
+    /// starts when the table or the column is missing; call it yourself to do it at another time.
+    /// A table made by a migration needs `meta jsonb`.
     pub async fn ensure_table(&self) -> Result<()> {
         let pool = self.pg.pool()?;
         let (t, index) = (&self.table, self.table.replace('.', "_"));
@@ -80,6 +81,7 @@ impl PgJobStore {
                    kind text NOT NULL,
                    owner text NOT NULL,
                    node_id text NOT NULL,
+                   meta jsonb,
                    status text NOT NULL DEFAULT 'running',
                    result jsonb,
                    error_code text,
@@ -95,6 +97,8 @@ impl PgJobStore {
                 "CREATE INDEX IF NOT EXISTS {index}_node ON {t} (node_id) WHERE status = 'running'"
             ),
             format!("CREATE INDEX IF NOT EXISTS {index}_expires ON {t} (expires_at)"),
+            // A table of version 0.1 has no `meta`.
+            format!("ALTER TABLE {t} ADD COLUMN IF NOT EXISTS meta jsonb"),
         ];
         // One node at a time: two `CREATE TABLE IF NOT EXISTS` at once can fail on a new database.
         let mut tx = pool.begin().await.map_db()?;
@@ -127,7 +131,7 @@ impl PgJobStore {
     }
 
     fn columns() -> &'static str {
-        "id, kind, owner, node_id, status, result, error_code, error_message"
+        "id, kind, owner, node_id, meta, status, result, error_code, error_message"
     }
 }
 
@@ -142,6 +146,10 @@ fn job(row: &PgRow) -> Result<Job> {
         kind: row.try_get("kind").map_db()?,
         owner: row.try_get("owner").map_db()?,
         node_id: row.try_get("node_id").map_db()?,
+        meta: row
+            .try_get::<Option<Value>, _>("meta")
+            .map_db()?
+            .unwrap_or(Value::Null),
         status,
         result: row.try_get::<Option<Value>, _>("result").map_db()?,
         error: code.map(|code| JobError {
@@ -154,14 +162,17 @@ fn job(row: &PgRow) -> Result<Job> {
 impl JobStore for PgJobStore {
     fn init(&self) -> JobFuture<'_, ()> {
         Box::pin(async move {
-            // A table made by a migration is left alone: the role may not be allowed to create.
+            // A table that has what is needed is left alone: the role may not be allowed to create.
             let pool = self.pg.pool()?;
-            let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
-                .bind(&self.table)
-                .fetch_one(&pool)
-                .await
-                .map_db()?;
-            if !exists {
+            let ready: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_attribute
+                   WHERE attrelid = to_regclass($1) AND attname = 'meta' AND NOT attisdropped)",
+            )
+            .bind(&self.table)
+            .fetch_one(&pool)
+            .await
+            .map_db()?;
+            if !ready {
                 self.ensure_table().await?;
             }
             if self.sweep_due() {
@@ -184,8 +195,8 @@ impl JobStore for PgJobStore {
                  FROM {t} WHERE kind = $1 AND status = 'running' AND expires_at > now()"
             );
             let insert = format!(
-                "INSERT INTO {t} (id, kind, owner, node_id, expires_at)
-                 VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))"
+                "INSERT INTO {t} (id, kind, owner, node_id, meta, expires_at)
+                 VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6))"
             );
             let admission = self
                 .pg
@@ -216,6 +227,7 @@ impl JobStore for PgJobStore {
                             .bind(&new_job.kind)
                             .bind(&new_job.owner)
                             .bind(&new_job.node_id)
+                            .bind((!new_job.meta.is_null()).then_some(&new_job.meta))
                             .bind(new_job.ttl.as_secs_f64())
                             .execute(&mut **tx)
                             .await
@@ -234,6 +246,24 @@ impl JobStore for PgJobStore {
                 });
             }
             Ok(admission)
+        })
+    }
+
+    fn count_running<'a>(&'a self, kind: &'a str, owner: Option<&'a str>) -> JobFuture<'a, usize> {
+        Box::pin(async move {
+            let pool = self.pg.pool()?;
+            let sql = format!(
+                "SELECT count(*)::bigint FROM {} WHERE kind = $1 AND status = 'running'
+                 AND expires_at > now() AND ($2::text IS NULL OR owner = $2)",
+                self.table
+            );
+            let count: i64 = sqlx::query_scalar(&sql)
+                .bind(kind)
+                .bind(owner)
+                .fetch_one(&pool)
+                .await
+                .map_db()?;
+            Ok(usize::try_from(count).unwrap_or_default())
         })
     }
 

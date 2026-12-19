@@ -18,6 +18,8 @@ pub struct NewJob {
     pub owner: String,
     /// The node that runs it.
     pub node_id: String,
+    /// Data of the app, kept with the job; `null` when there is none.
+    pub meta: Value,
     /// How long the job, running or finished, is kept before it expires.
     pub ttl: Duration,
 }
@@ -54,6 +56,9 @@ pub trait JobStore: Send + Sync {
     /// Records a running job when the limits allow it, atomically: two nodes cannot both take the
     /// last place.
     fn create<'a>(&'a self, job: &'a NewJob, limits: Limits) -> JobFuture<'a, Admission>;
+
+    /// How many jobs of `kind` are running, of `owner` only when it is given. Nothing is created.
+    fn count_running<'a>(&'a self, kind: &'a str, owner: Option<&'a str>) -> JobFuture<'a, usize>;
 
     /// The job, if there is one.
     fn get<'a>(&'a self, id: &'a str) -> JobFuture<'a, Option<Job>>;
