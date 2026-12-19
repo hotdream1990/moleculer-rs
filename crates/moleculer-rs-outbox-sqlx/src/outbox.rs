@@ -65,12 +65,19 @@ impl Outbox {
                finished_at timestamptz
              )"
         );
-        sqlx::query(&create).execute(&pool).await.map_db()?;
         let due = format!(
             "CREATE INDEX IF NOT EXISTS {index}_due ON {t} (next_attempt_at) WHERE status = 'pending'"
         );
-        sqlx::query(&due).execute(&pool).await.map_db()?;
-        Ok(())
+        // One node at a time: two `CREATE TABLE IF NOT EXISTS` at once can fail on a new database.
+        let mut tx = pool.begin().await.map_db()?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+            .bind(format!("moleculer-rs:ensure:{t}"))
+            .execute(&mut *tx)
+            .await
+            .map_db()?;
+        sqlx::query(&create).execute(&mut *tx).await.map_db()?;
+        sqlx::query(&due).execute(&mut *tx).await.map_db()?;
+        tx.commit().await.map_db()
     }
 
     /// Writes a message to deliver as soon as possible. Give it the connection of your

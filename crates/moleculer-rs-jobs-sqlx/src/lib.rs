@@ -96,10 +96,17 @@ impl PgJobStore {
             ),
             format!("CREATE INDEX IF NOT EXISTS {index}_expires ON {t} (expires_at)"),
         ];
+        // One node at a time: two `CREATE TABLE IF NOT EXISTS` at once can fail on a new database.
+        let mut tx = pool.begin().await.map_db()?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+            .bind(format!("moleculer-rs:ensure:{t}"))
+            .execute(&mut *tx)
+            .await
+            .map_db()?;
         for sql in statements {
-            sqlx::query(&sql).execute(&pool).await.map_db()?;
+            sqlx::query(&sql).execute(&mut *tx).await.map_db()?;
         }
-        Ok(())
+        tx.commit().await.map_db()
     }
 
     fn sweep_sql(&self) -> String {
