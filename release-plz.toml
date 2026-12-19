@@ -2,18 +2,32 @@
 # release when that PR is merged.
 #
 # Every crate has its own version in its Cargo.toml, and only a crate that changed is raised (the
-# others are not published again): a patch for a fix, a minor for a feature or a breaking change
-# while the major is 0, as `semver_check` finds. The version a dependent asks of a crate in
-# [workspace.dependencies] follows it. The crates that came with 0.6.0 started together; the
-# plugin crates (moleculer-rs-sqlx, -rate-limit-sqlx, -cron, -cron-sqlx, -outbox-sqlx, -mail,
-# -storage, -storage-s3, -jobs, -jobs-sqlx) start at 0.1.0, which crates.io needs a token for (a
-# trusted publisher can only be set for a crate that exists). Only the `moleculer-rs` crate has a
-# changelog and a GitHub release, tagged v<version>; the others get a tag with the crate name.
+# others are not published again).
+#
+# * release_commits: a crate is raised only for a feat, fix or perf commit that touched it. Without
+#   it any commit does (a build, ci or docs commit that edits its Cargo.toml too). A crate with
+#   no such commit is raised only when a crate it depends on gets a version its requirement does
+#   not accept.
+# * The version a crate asks of another one is written as major.minor ("0.6"), in
+#   [workspace.dependencies] and in every path dependency. release-plz rewrites a requirement
+#   that has three numbers ("0.6.0") at each patch release of the dependency and raises the
+#   crate that has it, so one patch of moleculer-rs-core would raise every crate.
+# * A version raised by hand in Cargo.toml (above the one on crates.io) is kept: release-plz only
+#   writes the changelog for it. That is how a breaking change is marked, as the release PR
+#   chose 0.6.1 for the new pub fields of RateLimit, RouteConfig and BusboyLimits: moleculer-rs-web
+#   and moleculer-rs (it re-exports the web crate) are at 0.7.0.
+# * The plugin crates (moleculer-rs-sqlx, -rate-limit-sqlx, -cron, -cron-sqlx, -outbox-sqlx,
+#   -mail, -storage, -storage-s3, -jobs, -jobs-sqlx) start at 0.1.0. crates.io does not take a
+#   crate that does not exist from a trusted publisher, so the first version of each is
+#   published by hand with a token.
+# * Only the `moleculer-rs` crate has a changelog and a GitHub release, tagged v<version>; the
+#   others get a tag with the crate name.
 
 [workspace]
 changelog_update = false
 git_release_enable = false
 semver_check = true
+release_commits = "^(feat|fix|perf)[(!:]"
 dependencies_update = false
 
 [[package]]

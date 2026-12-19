@@ -2801,7 +2801,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "moleculer-rs-cacher-redis",
  "moleculer-rs-core",
@@ -3154,7 +3154,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-web"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.23.1",
  "brotli-decompressor",
