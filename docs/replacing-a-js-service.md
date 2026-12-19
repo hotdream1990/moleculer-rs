@@ -16,6 +16,11 @@ points before the switch.
 4. **Make shared actions visible.** An action with `protected` visibility is not announced to other nodes, so a JS
    node cannot call a Rust one, and a Rust node cannot call a JS one. If another service needs it, make it
    `published` (the default), or copy its logic.
+5. **Stop the node with `broker.run()`.** `run` stops the node on Ctrl+C and on SIGTERM, which Docker and
+   Kubernetes send, and a stopping node tells the others (DISCONNECT) that it is gone. A node that only waits for
+   `tokio::signal::ctrl_c()` is killed by SIGTERM without a word: the other nodes keep sending calls to it until
+   its heartbeat times out, and those calls fail with a timeout, even when a new process has started under the
+   same node ID.
 
 ## Differences you can see
 
