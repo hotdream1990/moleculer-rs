@@ -1,0 +1,29 @@
+[package]
+name = "moleculer-rs-sqlx"
+description = "Postgres through sqlx for moleculer-rs: a pool tied to the service life cycle, transactions with after-commit hooks, typed dynamic filters."
+readme = "README.md"
+keywords = ["microservices", "moleculer", "postgres", "sqlx", "database"]
+categories = ["network-programming", "asynchronous", "database"]
+# Own version, not the workspace one: a crate is raised only when it changes.
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[features]
+# What `sqlx` offers for column types and TLS; turn on what the service reads and writes.
+uuid = ["sqlx/uuid"]
+chrono = ["sqlx/chrono"]
+json = ["sqlx/json"]
+tls-rustls = ["sqlx/tls-rustls"]
+
+[dependencies]
+moleculer-rs-core.workspace = true
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres"] }
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

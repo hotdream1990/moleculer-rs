@@ -1,0 +1,23 @@
+[package]
+name = "moleculer-rs-cron"
+description = "Background jobs on an interval or a cron schedule, tied to the life cycle of a moleculer-rs service."
+readme = "README.md"
+keywords = ["microservices", "moleculer", "cron", "scheduler", "jobs"]
+categories = ["network-programming", "asynchronous"]
+# Own version, not the workspace one: a crate is raised only when it changes.
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+moleculer-rs-core.workspace = true
+chrono.workspace = true
+croner = "5.1"
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

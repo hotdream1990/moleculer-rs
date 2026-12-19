@@ -1,0 +1,22 @@
+[package]
+name = "moleculer-rs-jobs"
+description = "Background jobs with an id and a status that any node can read: start on one node, ask from another."
+readme = "README.md"
+keywords = ["microservices", "moleculer", "jobs", "background", "queue"]
+categories = ["network-programming", "asynchronous"]
+# Own version, not the workspace one: a crate is raised only when it changes.
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+moleculer-rs-core.workspace = true
+fastrand.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

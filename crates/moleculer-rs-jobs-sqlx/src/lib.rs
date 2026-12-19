@@ -1,0 +1,306 @@
+//! A Postgres [`JobStore`] for [moleculer-rs](https://github.com/hotdream1990/moleculer-rs): with
+//! the same database, a job started on one node can be read, and counted against the limits, from
+//! every node.
+//!
+//! Use it through the `moleculer-rs` crate (`jobs-sqlx` feature).
+//!
+//! ```no_run
+//! use std::sync::Arc;
+//! use moleculer_rs_core::Service;
+//! use moleculer_rs_jobs::Jobs;
+//! use moleculer_rs_jobs_sqlx::PgJobStore;
+//! use moleculer_rs_sqlx::{Pg, PgOptions};
+//!
+//! let pg = Pg::new(PgOptions::new("postgres://localhost/app"));
+//! let jobs = Jobs::new(Arc::new(PgJobStore::new(pg.clone())));
+//! // The database last: it starts first and stops last, around the jobs.
+//! let service = Service::new("transcripts").mixin(jobs.service()).mixin(pg.service());
+//! # let _ = service;
+//! ```
+
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use moleculer_rs_core::{Error, Result, Value};
+use moleculer_rs_jobs::{Admission, Job, JobError, JobFuture, JobStore, Limits, NewJob, Status};
+use moleculer_rs_sqlx::{DbResultExt, Pg, sqlx};
+use sqlx::{Row, postgres::PgRow};
+
+/// Expired jobs are deleted when a job is created and none was deleted for this long (and when
+/// the service starts), so a result does not stay in the table for days on a quiet service.
+const SWEEP_EVERY_SECS: u64 = 600;
+
+/// Jobs in the table `jobs` (or another, with [`table`](Self::table)).
+pub struct PgJobStore {
+    pg: Pg,
+    table: String,
+    /// When expired jobs were last deleted, in epoch seconds.
+    swept: AtomicU64,
+}
+
+impl PgJobStore {
+    /// Jobs in the table `jobs` of the database of `pg`.
+    pub fn new(pg: Pg) -> Self {
+        Self {
+            pg,
+            table: "jobs".into(),
+            swept: AtomicU64::new(0),
+        }
+    }
+
+    /// Uses another table, e.g. `app.jobs`.
+    ///
+    /// # Panics
+    ///
+    /// If `name` has anything but letters, digits, `_` and `.`: it is put in SQL as it is.
+    #[must_use]
+    pub fn table(mut self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        let valid = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+        assert!(valid, "jobs table name '{name}' is not a plain identifier");
+        self.table = name;
+        self
+    }
+
+    /// Creates the table and its indexes if they are not there. The service of
+    /// [`Jobs`](moleculer_rs_jobs::Jobs) does it when it starts when the table is missing; call
+    /// it yourself to create the table at another time.
+    pub async fn ensure_table(&self) -> Result<()> {
+        let pool = self.pg.pool()?;
+        let (t, index) = (&self.table, self.table.replace('.', "_"));
+        let statements = [
+            format!(
+                "CREATE TABLE IF NOT EXISTS {t} (
+                   id text PRIMARY KEY,
+                   kind text NOT NULL,
+                   owner text NOT NULL,
+                   node_id text NOT NULL,
+                   status text NOT NULL DEFAULT 'running',
+                   result jsonb,
+                   error_code text,
+                   error_message text,
+                   created_at timestamptz NOT NULL DEFAULT now(),
+                   expires_at timestamptz NOT NULL
+                 )"
+            ),
+            format!(
+                "CREATE INDEX IF NOT EXISTS {index}_running ON {t} (kind, owner) WHERE status = 'running'"
+            ),
+            format!(
+                "CREATE INDEX IF NOT EXISTS {index}_node ON {t} (node_id) WHERE status = 'running'"
+            ),
+            format!("CREATE INDEX IF NOT EXISTS {index}_expires ON {t} (expires_at)"),
+        ];
+        for sql in statements {
+            sqlx::query(&sql).execute(&pool).await.map_db()?;
+        }
+        Ok(())
+    }
+
+    fn sweep_sql(&self) -> String {
+        format!("DELETE FROM {} WHERE expires_at < now()", self.table)
+    }
+
+    /// Whether expired jobs should be deleted now; true once for each interval.
+    fn sweep_due(&self) -> bool {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let last = self.swept.load(Ordering::Relaxed);
+        now.saturating_sub(last) >= SWEEP_EVERY_SECS
+            && self
+                .swept
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+    }
+
+    fn columns() -> &'static str {
+        "id, kind, owner, node_id, status, result, error_code, error_message"
+    }
+}
+
+fn job(row: &PgRow) -> Result<Job> {
+    let status: String = row.try_get("status").map_db()?;
+    let status = Status::parse(&status)
+        .ok_or_else(|| Error::server(format!("A job has the unknown status '{status}'")))?;
+    let code: Option<String> = row.try_get("error_code").map_db()?;
+    let message: Option<String> = row.try_get("error_message").map_db()?;
+    Ok(Job {
+        id: row.try_get("id").map_db()?,
+        kind: row.try_get("kind").map_db()?,
+        owner: row.try_get("owner").map_db()?,
+        node_id: row.try_get("node_id").map_db()?,
+        status,
+        result: row.try_get::<Option<Value>, _>("result").map_db()?,
+        error: code.map(|code| JobError {
+            code,
+            message: message.unwrap_or_default(),
+        }),
+    })
+}
+
+impl JobStore for PgJobStore {
+    fn init(&self) -> JobFuture<'_, ()> {
+        Box::pin(async move {
+            // A table made by a migration is left alone: the role may not be allowed to create.
+            let pool = self.pg.pool()?;
+            let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+                .bind(&self.table)
+                .fetch_one(&pool)
+                .await
+                .map_db()?;
+            if !exists {
+                self.ensure_table().await?;
+            }
+            if self.sweep_due() {
+                sqlx::query(&self.sweep_sql())
+                    .execute(&pool)
+                    .await
+                    .map_db()?;
+            }
+            Ok(())
+        })
+    }
+
+    fn create<'a>(&'a self, new: &'a NewJob, limits: Limits) -> JobFuture<'a, Admission> {
+        Box::pin(async move {
+            // The work of a transaction cannot borrow from `self` or `new`: it gets copies.
+            let (t, new_job) = (self.table.clone(), new.clone());
+            let lock = format!("moleculer-jobs:{t}:{}", new.kind);
+            let counts = format!(
+                "SELECT count(*) FILTER (WHERE owner = $2)::bigint AS owner, count(*)::bigint AS kind
+                 FROM {t} WHERE kind = $1 AND status = 'running' AND expires_at > now()"
+            );
+            let insert = format!(
+                "INSERT INTO {t} (id, kind, owner, node_id, expires_at)
+                 VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))"
+            );
+            let admission = self
+                .pg
+                .transaction(move |tx| {
+                    Box::pin(async move {
+                        // One writer at a time per kind, so two nodes cannot both take the last place.
+                        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                            .bind(lock)
+                            .execute(&mut **tx)
+                            .await
+                            .map_db()?;
+                        let row = sqlx::query(&counts)
+                            .bind(&new_job.kind)
+                            .bind(&new_job.owner)
+                            .fetch_one(&mut **tx)
+                            .await
+                            .map_db()?;
+                        let owner: i64 = row.try_get("owner").map_db()?;
+                        let kind: i64 = row.try_get("kind").map_db()?;
+                        if limits.per_owner.is_some_and(|max| owner >= max as i64) {
+                            return Ok(Admission::OwnerBusy);
+                        }
+                        if limits.per_kind.is_some_and(|max| kind >= max as i64) {
+                            return Ok(Admission::AtCapacity);
+                        }
+                        sqlx::query(&insert)
+                            .bind(&new_job.id)
+                            .bind(&new_job.kind)
+                            .bind(&new_job.owner)
+                            .bind(&new_job.node_id)
+                            .bind(new_job.ttl.as_secs_f64())
+                            .execute(&mut **tx)
+                            .await
+                            .map_db()?;
+                        Ok(Admission::Created)
+                    })
+                })
+                .await?;
+            if admission == Admission::Created && self.sweep_due() {
+                let pool = self.pg.pool()?;
+                let sql = self.sweep_sql();
+                tokio::spawn(async move {
+                    if let Err(err) = sqlx::query(&sql).execute(&pool).await {
+                        tracing::warn!("jobs: cannot delete expired jobs: {err}");
+                    }
+                });
+            }
+            Ok(admission)
+        })
+    }
+
+    fn get<'a>(&'a self, id: &'a str) -> JobFuture<'a, Option<Job>> {
+        Box::pin(async move {
+            let pool = self.pg.pool()?;
+            let sql = format!(
+                "SELECT {} FROM {} WHERE id = $1 AND expires_at > now()",
+                Self::columns(),
+                self.table
+            );
+            let row = sqlx::query(&sql)
+                .bind(id)
+                .fetch_optional(&pool)
+                .await
+                .map_db()?;
+            row.as_ref().map(job).transpose()
+        })
+    }
+
+    fn finish<'a>(&'a self, id: &'a str, result: Value) -> JobFuture<'a, ()> {
+        Box::pin(async move {
+            let pool = self.pg.pool()?;
+            let sql = format!(
+                "UPDATE {} SET status = 'done', result = $2 WHERE id = $1 AND status = 'running'",
+                self.table
+            );
+            sqlx::query(&sql)
+                .bind(id)
+                .bind(result)
+                .execute(&pool)
+                .await
+                .map_db()?;
+            Ok(())
+        })
+    }
+
+    fn fail<'a>(&'a self, id: &'a str, error: JobError) -> JobFuture<'a, ()> {
+        Box::pin(async move {
+            let pool = self.pg.pool()?;
+            let sql = format!(
+                "UPDATE {} SET status = 'failed', error_code = $2, error_message = $3
+                 WHERE id = $1 AND status = 'running'",
+                self.table
+            );
+            sqlx::query(&sql)
+                .bind(id)
+                .bind(error.code)
+                .bind(error.message)
+                .execute(&pool)
+                .await
+                .map_db()?;
+            Ok(())
+        })
+    }
+
+    fn fail_node<'a>(&'a self, node_id: &'a str, error: JobError) -> JobFuture<'a, Vec<Job>> {
+        Box::pin(async move {
+            let pool = self.pg.pool()?;
+            let sql = format!(
+                "UPDATE {t} SET status = 'failed', error_code = $2, error_message = $3
+                 WHERE node_id = $1 AND status = 'running' AND expires_at > now()
+                 RETURNING {columns}",
+                t = self.table,
+                columns = Self::columns()
+            );
+            let rows = sqlx::query(&sql)
+                .bind(node_id)
+                .bind(error.code)
+                .bind(error.message)
+                .fetch_all(&pool)
+                .await
+                .map_db()?;
+            rows.iter().map(job).collect()
+        })
+    }
+}

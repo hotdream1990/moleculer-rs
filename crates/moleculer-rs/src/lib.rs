@@ -80,6 +80,46 @@ pub use moleculer_rs_tracing_exporters as tracing_exporters;
 #[cfg(feature = "redis-cacher")]
 pub use moleculer_rs_cacher_redis as redis_cacher;
 
+/// Postgres through sqlx: the pool, transactions, filters.
+#[cfg(feature = "sqlx")]
+pub use moleculer_rs_sqlx as sqlx;
+
+/// Postgres store for the gateway's rate limits.
+#[cfg(feature = "rate-limit-sqlx")]
+pub use moleculer_rs_rate_limit_sqlx as rate_limit_sqlx;
+
+/// Background jobs on an interval or a cron schedule.
+#[cfg(feature = "cron")]
+pub use moleculer_rs_cron as cron;
+
+/// Postgres lock that gives each scheduled run to one node.
+#[cfg(feature = "cron-sqlx")]
+pub use moleculer_rs_cron_sqlx as cron_sqlx;
+
+/// Transactional outbox in Postgres.
+#[cfg(feature = "outbox-sqlx")]
+pub use moleculer_rs_outbox_sqlx as outbox_sqlx;
+
+/// Send e-mail over SMTP.
+#[cfg(feature = "mail")]
+pub use moleculer_rs_mail as mail;
+
+/// Background jobs with an id and a status.
+#[cfg(feature = "jobs")]
+pub use moleculer_rs_jobs as jobs;
+
+/// Postgres store of the jobs.
+#[cfg(feature = "jobs-sqlx")]
+pub use moleculer_rs_jobs_sqlx as jobs_sqlx;
+
+/// File storage: a trait and a local directory.
+#[cfg(feature = "storage")]
+pub use moleculer_rs_storage as storage;
+
+/// S3 and R2 buckets as a storage.
+#[cfg(feature = "storage-s3")]
+pub use moleculer_rs_storage_s3 as storage_s3;
+
 /// Prometheus metrics reporter.
 #[cfg(feature = "prometheus")]
 pub use moleculer_rs_metrics_prometheus as prometheus;

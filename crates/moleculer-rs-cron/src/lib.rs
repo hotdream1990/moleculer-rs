@@ -1,0 +1,37 @@
+//! Background jobs for [moleculer-rs](https://github.com/hotdream1990/moleculer-rs): run on an
+//! interval or a cron schedule while a service is started, and stopped with it.
+//!
+//! Use it through the `moleculer-rs` crate (`cron` feature).
+//!
+//! ```no_run
+//! use std::time::Duration;
+//! use moleculer_rs_core::{Service, ServiceBroker};
+//! use moleculer_rs_cron::{Cron, Job};
+//!
+//! # fn demo() -> moleculer_rs_core::Result<()> {
+//! let cron = Cron::new()
+//!     .job(Job::every("sweep", Duration::from_secs(30), |broker: ServiceBroker| async move {
+//!         broker.call("files.sweep", moleculer_rs_core::json!({})).await.map(|_| ())
+//!     }))
+//!     // Every day at 07:00 UTC; five fields, or six with the seconds first.
+//!     .job(Job::at("digest", "0 7 * * *", |_broker: ServiceBroker| async move { Ok(()) })?);
+//! let service = Service::new("jobs").mixin(cron.service());
+//! # let _ = service;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! A job never overlaps itself: the next run waits for the one that is running. A run that fails
+//! or panics is logged and the job goes on. When the broker stops, running jobs are let finish
+//! (up to [`Cron::stop_timeout`]) and no new run starts.
+//!
+//! On several nodes, every node runs the job unless a [`CronLock`] says that another node took
+//! this run.
+
+mod job;
+mod lock;
+mod runner;
+
+pub use job::{Handler, Job};
+pub use lock::{CronLock, LockFuture};
+pub use runner::Cron;

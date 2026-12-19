@@ -1,0 +1,23 @@
+[package]
+name = "moleculer-rs-outbox-sqlx"
+description = "Transactional outbox for moleculer-rs in Postgres: write a message with your data, deliver it after the commit, with retries."
+readme = "README.md"
+keywords = ["microservices", "moleculer", "outbox", "postgres", "sqlx"]
+categories = ["network-programming", "asynchronous", "database"]
+# Own version, not the workspace one: a crate is raised only when it changes.
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+moleculer-rs-core.workspace = true
+moleculer-rs-cron.workspace = true
+moleculer-rs-sqlx = { workspace = true, features = ["json"] }
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

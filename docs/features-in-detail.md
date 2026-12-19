@@ -18,6 +18,128 @@ Actions, events (wildcards, groups), versions, action visibility, settings, meta
 
 The `web` feature answers as moleculer-web does: routes (also added and removed at run time), aliases (`REST` too), whitelists, params from query, body and path, JSON, form, raw and text bodies, file uploads (`stream:` and `multipart:` aliases), streamed and binary responses, static files, `autoAliases` from the actions' `rest` property, ETag, CORS, rate limits, call hooks and `use` middlewares, HTTPS (client certificates too) and HTTP/2.
 
+## Postgres
+
+The `sqlx` feature (crate `moleculer-rs-sqlx`, Postgres only) gives a service its database. Turn on `sqlx-uuid`, `sqlx-chrono`, `sqlx-json` or `sqlx-tls-rustls` for what your columns and connection need; `moleculer_rs::sqlx::sqlx` is the sqlx it was built with, so versions match.
+
+```rust,ignore
+use moleculer_rs::sqlx::{DbResultExt, Filter, Pg, PgOptions, sqlx};
+
+let pg = Pg::new(PgOptions { max_connections: 20, ..PgOptions::new(url) });
+// The mixin connects when the broker starts the service (it waits for the database) and
+// closes the pool when the last service that mixes it in stops.
+let users = Service::new("users").mixin(pg.service());
+```
+
+- **Pool**: `pg.pool()` gives the `PgPool` for sqlx queries; `pg.ping()` is a health check. `PgOptions` sets the pool size, timeouts, `statement_timeout` and `application_name`.
+- **Transactions**: `pg.begin()` gives a `Tx` that works where sqlx wants an executor (`&mut *tx`); `tx.after_commit(async move { c.emit(..).await })` (with `let c = ctx.clone();` before) runs after the commit, so an event is sent only for data that is stored. A commit fails, and the hooks do not run, when an earlier statement of the transaction failed and its error was swallowed. Dropping a `Tx` rolls back and forgets the hooks. `pg.transaction(|tx| Box::pin(async move { .. }))` commits on `Ok` and rolls back on `Err`.
+- **Dynamic `WHERE`**: `Filter` joins conditions with `AND`. The text of a condition is `&'static str` with `{}` for each value (every `{}` is the same value), so request data cannot get into the conditions; `and_opt` skips a `None`, and `and_with(value, |p| format!(..))` takes text that you build from the `$n` of the value. `build(head, tail)` does not check its text: keep request data out of it, a sort column must come from a list of yours.
+- **Errors**: `.map_db()` turns a sqlx error into a Moleculer error: no row is 404 `NOT_FOUND`, a unique or foreign key violation 409, a not null or check violation 400, a value the database cannot read (a bad uuid, a number out of range) 400 `INVALID_VALUE`, a deadlock 409 `DB_CONFLICT` and a lost or full database 503 `DB_UNAVAILABLE` (both retryable), a statement timeout 504, anything else 500 `DB_ERROR`. The database's own text and the name of the constraint are logged, not sent.
+- **Rate limits by business key**: `RateLimit::ctx_key` gives the key from the `Context` after `authenticate` and `authorize`, so a limit can be per user or per tenant; `RouteConfig::rate_limits` adds more limits to a route (all are counted); `retry_after` sends `Retry-After`. In an action, `RateLimiter::new(limit).check(key)` counts a hit of any key and fails with a 429; build the `RateLimiter` once and keep it in the state of the service (a new one has empty counters, and with Postgres its own cleanup counter). The `rate-limit-sqlx` feature keeps the counters in Postgres (`RateLimit { store: Some(PgRateLimit::new(pg).factory()), .. }`), so every node shares them; windows are slices of the clock, so all nodes agree on when one ends (a 15-minute window is not "15 minutes since the first hit": `retryAfter` is the time to the end of the slice, and a burst around the edge can count twice). Give each rule its own `.prefix("name")`: limits with the same prefix, window and key are one counter. If the database fails or takes more than `timeout` (1 s) the request goes on, unless `fail_closed()` is set.
+
+## Background jobs
+
+The `cron` feature (crate `moleculer-rs-cron`) runs jobs while a service is started and stops them with it:
+
+```rust,ignore
+use moleculer_rs::cron::{Cron, Job};
+
+let cron = Cron::new()
+    .job(Job::every("sweep", Duration::from_secs(30), |broker| async move { /* .. */ Ok(()) }))
+    .job(Job::at("digest", "0 7 * * *", |broker| async move { Ok(()) })?);   // UTC; 6 fields add seconds
+let users = Service::new("users").mixin(cron.service());
+```
+
+- A job gets the broker, so it can call actions and emit events. It never overlaps itself; a run that fails or panics is logged and the job goes on. `run_on_start()` also runs it once at start.
+- When the broker stops, no new run starts and the runs in progress are let finish, up to `stop_timeout` (30 s).
+- On several nodes every node runs the job. `Cron::lock(..)` takes a `CronLock`; with the `cron-sqlx` feature, `PgCronLock::new(pg)` gives each scheduled run to one node. A cron expression gives every node the same slot, so the run is exactly once; for an interval the slot is the epoch time divided by the period, so a run may be doubled or missed at the edge of a period.
+
+## Outbox and mail
+
+The `outbox-sqlx` feature (crate `moleculer-rs-outbox-sqlx`) is a transactional outbox in Postgres: a message is written in the same transaction as your data and delivered after the commit, with retries. `ctx.emit` does not survive a crash between the commit and the emit; the outbox does.
+
+```rust,ignore
+use moleculer_rs::{outbox_sqlx::{Delivery, Outbox}, sqlx::{Pg, PgOptions}};
+
+let pg = Pg::new(PgOptions::new(url));
+let outbox = Outbox::new(pg.clone());          // table `outbox`; ensure_table() creates it
+let worker = outbox.worker()
+    .topic("mail", |message, broker| async move { /* send message.payload */ Ok(Delivery::Sent) })
+    .emit_events();                            // other topics become events with the payload as params
+let service = Service::new("outbox").mixin(worker.service());   // opens the pool, stops it last
+
+let mut tx = pg.begin().await?;
+// ... INSERTs on &mut *tx ...
+outbox.enqueue(&mut *tx, "course.created", json!({ "id": 1 })).await?;
+tx.commit().await?;
+```
+
+- A handler returns `Sent`, `Skip(reason)` (not an error; for example an expired link), `Fail(reason)` (no retry) or an error, which is retried after the next of `retry(..)` (default 30 s, 2 min, 10 min, 1 h, 6 h, then `failed`). A panic counts as an error.
+- Several nodes can run the worker on one table: each message goes to one node (`FOR UPDATE SKIP LOCKED`). A message left `sending` by a node that died is put back after `stuck_after` (default 5 min; keep it above the longest handler). `sent` and `skipped` rows are deleted after `keep` (7 days); `failed` ones stay, and `Outbox::requeue(id, topic, within)` puts them back.
+- `enqueue_after(.., delay)` delivers later. `Outbox::table("name")` uses another table.
+
+The `mail` feature (crate `moleculer-rs-mail`) sends over SMTP with `lettre`: `Smtp::new(SmtpOptions::new(host, from).security(Security::StartTls).credentials(..))`, then `smtp.send(&Mail::new(to, subject, html, text))`. A `Mail` is `Serialize`/`Deserialize`, so it goes in an outbox as the payload:
+
+```rust,ignore
+.topic("mail", move |message, _| { let smtp = smtp.clone(); async move {
+    let mail: Mail = serde_json::from_value(message.payload).map_err(|e| Error::client(e.to_string(), "BAD_MAIL"))?;
+    match smtp.send(&mail).await {
+        Err(err) if !err.retryable => Ok(Delivery::Fail(err.message)),   // address refused for good
+        other => other.map(|()| Delivery::Sent),
+    }
+}})
+```
+
+- Errors say whether to retry: `MAIL_INVALID` (400) and `MAIL_REJECTED` (502, a 5xx from the server) are not retryable; `MAIL_UNAVAILABLE` (503, connection, timeout or 4xx) is.
+- `timeout` (30 s) limits a whole send. STARTTLS is required unless you choose `Security::None`. Subject and names cannot inject headers.
+- For a server that a user typed in, resolve the name yourself, refuse private addresses, and pass the address that passed to `connect_to(..)`; the TLS handshake still checks the certificate against `host`.
+
+## Jobs
+
+The `jobs` feature (crate `moleculer-rs-jobs`) is for work that runs longer than a request may: an action starts a job, answers with its id, and the client asks for the status of the id until it is done. `jobs-sqlx` (crate `moleculer-rs-jobs-sqlx`) keeps the jobs in Postgres, so any node can answer for a job that another node runs; the memory store (`MemoryJobStore`) is for one node.
+
+```rust,ignore
+let jobs = Jobs::new(Arc::new(PgJobStore::new(pg.clone())));       // the service creates the table if it is missing
+let service = Service::new("transcripts").mixin(jobs.service()).mixin(pg.service());   // the database last
+
+// the action that starts it: one running job per user, four on the whole cluster
+let limits = Limits { per_owner: Some(1), per_kind: Some(4) };
+match jobs.start(&broker, "transcribe", &user_id, limits, |job_id| async move { /* long work */ Ok(json!({ "text": text })) }).await? {
+    Start::Started(id) => /* answer { "jobId": id } */,
+    Start::OwnerBusy => /* your 429 */,
+    Start::AtCapacity => /* your 429 */,
+}
+// the action that answers the poll: only the owner sees the job
+let job = jobs.status(&id, &user_id).await?;      // job.status_json(): running | done + result | failed + error
+```
+
+- The work returns a `Result<Value>`: an error fails the job with its `kind` as the code, a panic with `JOB_PANIC`. A job is kept 30 minutes from its start, running or done (`ttl`).
+- The limits are checked and the job recorded in one step, so two nodes cannot both take the last place (in Postgres, an advisory lock per kind).
+- A job runs on the node that started it. When that node stops, `stop_timeout` (30 s) lets the running jobs finish and the rest is marked failed; after a crash they are marked failed when the node starts again, which needs the same node id as before (otherwise they stay `running` until they expire). `on_orphans(|jobs| ..)` gets the jobs that were lost, for example to give back a quota.
+- The mixin added last starts first and stops last, so mix the database in after the jobs.
+
+## Storage
+
+The `storage` feature (crate `moleculer-rs-storage`) is one `Storage` trait for files, so a service picks where they live at start-up and the rest of the code does not care: `LocalStorage::new(dir, base_url)` here, a bucket with `storage-s3` (crate `moleculer-rs-storage-s3`, S3, Cloudflare R2 and other S3-compatible servers).
+
+```rust,ignore
+let storage: Arc<dyn Storage> = Arc::new(LocalStorage::new("public/media", "/media"));
+storage.put("library/a.png.upload", bytes, &ObjectOptions::default()).await?;      // a new upload waits...
+storage.rename("library/a.png.upload", "library/a.png", &ObjectOptions {            // ...until it is complete
+    content_type: Some("image/png".into()),
+    content_disposition: Some(inline_disposition("a.png")),
+    ..Default::default()
+}).await?;
+let head = storage.head("library/a.png", 4096).await?;       // size and first bytes, None when missing
+```
+
+- Keys are the same everywhere: segments separated by `/`, no empty segment, no `.` or `..`, no leading `/`. Anything else is a 400 `STORAGE_INVALID_KEY`; a missing object is a 404 `STORAGE_NOT_FOUND`; a failure of the storage is `STORAGE_ERROR` (500), or `STORAGE_UNAVAILABLE` (503, retryable) when the server cannot be reached or is busy.
+- `LocalStorage` keeps keys that end with `.upload` or `.part` in `.staging/`, out of reach of the file server (`Assets` does not serve names that start with a dot), and writes through a temporary file, so a reader never sees half a file. It ignores `ObjectOptions`; the file server decides from the name.
+- `copy(from, to, options)` keeps the source (a client can finish an upload again after a failure further on); `rename` is a copy and a delete on S3. `put_file(key, &path, options)` uploads a file as a stream, so a large file is not in memory.
+- `sign_put(key, content_type, ttl)` gives a request that a browser can send to upload straight to the bucket, or `None` when the storage cannot (a directory).
+- `S3Storage` adds multipart uploads for large files: `create_multipart`, `sign_part` (the browser uploads each part and keeps its `ETag`), `complete_multipart`, `abort_multipart`. `S3Options::new(endpoint, bucket, key_id, secret).region("auto").public_url(..)`; checksums are only sent when required, which R2 and other servers than AWS expect.
+- `storage-s3` needs Rust 1.94.1 (the AWS SDK does), newer than the 1.91 of the rest.
+
 ## Observability
 
 - **Metrics** with Prometheus, Event (`$metrics.snapshot`), Console, CSV, StatsD and Datadog reporters.
