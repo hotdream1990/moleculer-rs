@@ -1,0 +1,23 @@
+[package]
+name = "moleculer-rs-cron-sqlx"
+description = "Postgres lock for moleculer-rs-cron: each scheduled run goes to one node."
+readme = "README.md"
+keywords = ["microservices", "moleculer", "cron", "postgres", "sqlx"]
+categories = ["network-programming", "asynchronous"]
+# Own version, not the workspace one: a crate is raised only when it changes.
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+moleculer-rs-core.workspace = true
+moleculer-rs-cron.workspace = true
+moleculer-rs-sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

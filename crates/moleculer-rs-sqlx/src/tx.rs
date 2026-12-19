@@ -1,0 +1,87 @@
+// A transaction with hooks that run after it commits.
+
+use std::{
+    fmt::Display,
+    future::Future,
+    ops::{Deref, DerefMut},
+    pin::Pin,
+};
+
+use moleculer_rs_core::Result;
+use sqlx::{PgConnection, Postgres, Transaction};
+
+use crate::error::{DbResultExt, db_error};
+
+/// What a closure given to [`Pg::transaction`](crate::Pg::transaction) returns.
+pub type TxFuture<'t, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 't>>;
+
+type Hook = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// A transaction. It derefs to the connection, so `&mut *tx` goes where sqlx wants an executor.
+/// Dropping it without [`commit`](Self::commit) rolls back and forgets the hooks.
+pub struct Tx {
+    inner: Transaction<'static, Postgres>,
+    after: Vec<Hook>,
+}
+
+impl Tx {
+    pub(crate) fn new(inner: Transaction<'static, Postgres>) -> Self {
+        Self {
+            inner,
+            after: Vec::new(),
+        }
+    }
+
+    /// Runs `hook` once the transaction has committed, in the order added. Use it to emit an
+    /// event only for data that is stored. The hook is a future that owns what it uses:
+    /// `let ctx = ctx.clone(); tx.after_commit(async move { ctx.emit("course.created", p).await });`.
+    /// A failing hook is logged: the commit is done and cannot be undone.
+    pub fn after_commit<F, E>(&mut self, hook: F)
+    where
+        F: Future<Output = std::result::Result<(), E>> + Send + 'static,
+        E: Display,
+    {
+        self.after.push(Box::pin(async move {
+            if let Err(err) = hook.await {
+                tracing::warn!("after_commit hook failed: {err}");
+            }
+        }));
+    }
+
+    /// Commits, then runs the after-commit hooks. A failed commit drops them.
+    ///
+    /// When an earlier statement of the transaction failed (and its error was handled instead of
+    /// returned), Postgres turns the `COMMIT` into a rollback without saying so; this checks first
+    /// and fails, so the hooks do not run for data that is not stored.
+    pub async fn commit(mut self) -> Result<()> {
+        if let Err(err) = sqlx::query("SELECT 1").execute(&mut *self.inner).await {
+            tracing::error!("transaction cannot commit, it is rolled back: {err}");
+            let _ = self.inner.rollback().await;
+            return Err(db_error(err));
+        }
+        self.inner.commit().await.map_db()?;
+        for hook in self.after {
+            hook.await;
+        }
+        Ok(())
+    }
+
+    /// Rolls back and forgets the hooks.
+    pub async fn rollback(self) -> Result<()> {
+        self.inner.rollback().await.map_db()
+    }
+}
+
+impl Deref for Tx {
+    type Target = PgConnection;
+
+    fn deref(&self) -> &PgConnection {
+        &self.inner
+    }
+}
+
+impl DerefMut for Tx {
+    fn deref_mut(&mut self) -> &mut PgConnection {
+        &mut self.inner
+    }
+}

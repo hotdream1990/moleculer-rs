@@ -30,6 +30,30 @@ amqp-tls = ["amqp", "moleculer-rs-transporter-amqp/tls"]
 kafka-tls = ["kafka", "moleculer-rs-transporter-kafka/tls"]
 tcp = ["dep:moleculer-rs-transporter-tcp"]
 redis-cacher = ["dep:moleculer-rs-cacher-redis"]
+# Postgres through sqlx: a pool tied to the service life cycle, transactions, typed filters.
+sqlx = ["dep:moleculer-rs-sqlx"]
+sqlx-uuid = ["sqlx", "moleculer-rs-sqlx/uuid"]
+sqlx-chrono = ["sqlx", "moleculer-rs-sqlx/chrono"]
+sqlx-json = ["sqlx", "moleculer-rs-sqlx/json"]
+sqlx-tls-rustls = ["sqlx", "moleculer-rs-sqlx/tls-rustls"]
+# The gateway's rate limits counted in Postgres, shared by every node.
+rate-limit-sqlx = ["web", "sqlx", "dep:moleculer-rs-rate-limit-sqlx"]
+# Background jobs on an interval or a cron schedule, tied to a service.
+cron = ["dep:moleculer-rs-cron"]
+# One node runs each scheduled run, claimed in Postgres.
+cron-sqlx = ["cron", "sqlx", "dep:moleculer-rs-cron-sqlx"]
+# A transactional outbox in Postgres: messages written with your data, delivered after the commit.
+outbox-sqlx = ["cron", "sqlx", "dep:moleculer-rs-outbox-sqlx"]
+# Send e-mail over SMTP.
+mail = ["dep:moleculer-rs-mail"]
+# Background jobs with an id and a status, started on one node and readable from any.
+jobs = ["dep:moleculer-rs-jobs"]
+# Postgres store of the jobs, shared by all nodes.
+jobs-sqlx = ["jobs", "sqlx", "dep:moleculer-rs-jobs-sqlx"]
+# File storage: one trait, a local directory implementation.
+storage = ["dep:moleculer-rs-storage"]
+# S3 and R2 buckets as a storage, with signed and multipart uploads. Needs Rust 1.94.1.
+storage-s3 = ["storage", "dep:moleculer-rs-storage-s3"]
 # Discovery through etcd keys, as Moleculer's etcd3 discoverer.
 etcd = ["dep:moleculer-rs-discoverer-etcd"]
 prometheus = ["dep:moleculer-rs-metrics-prometheus"]
@@ -52,6 +76,16 @@ logging = ["dep:tracing-subscriber"]
 moleculer-rs-core.workspace = true
 moleculer-rs-macros = { workspace = true, optional = true }
 moleculer-rs-cacher-redis = { workspace = true, optional = true }
+moleculer-rs-sqlx = { workspace = true, optional = true }
+moleculer-rs-rate-limit-sqlx = { workspace = true, optional = true }
+moleculer-rs-cron = { workspace = true, optional = true }
+moleculer-rs-cron-sqlx = { workspace = true, optional = true }
+moleculer-rs-outbox-sqlx = { workspace = true, optional = true }
+moleculer-rs-mail = { workspace = true, optional = true }
+moleculer-rs-jobs = { workspace = true, optional = true }
+moleculer-rs-jobs-sqlx = { workspace = true, optional = true }
+moleculer-rs-storage = { workspace = true, optional = true }
+moleculer-rs-storage-s3 = { workspace = true, optional = true }
 moleculer-rs-metrics-prometheus = { workspace = true, optional = true }
 moleculer-rs-metrics-reporters = { path = "../moleculer-rs-metrics-reporters", version = "0.6.0", optional = true }
 moleculer-rs-discoverer-etcd = { path = "../moleculer-rs-discoverer-etcd", version = "0.6.0", optional = true }

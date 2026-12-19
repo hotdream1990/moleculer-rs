@@ -1,0 +1,21 @@
+[package]
+name = "moleculer-rs-storage"
+description = "File storage for moleculer-rs: one trait, a local directory implementation, signed upload URLs."
+readme = "README.md"
+keywords = ["microservices", "moleculer", "storage", "files", "upload"]
+categories = ["network-programming", "asynchronous", "filesystem"]
+# Own version, not the workspace one: a crate is raised only when it changes.
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+moleculer-rs-core.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util"] }
+
+[lints]
+workspace = true

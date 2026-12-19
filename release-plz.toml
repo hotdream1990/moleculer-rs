@@ -1,5 +1,9 @@
 # Releases with release-plz: a release PR on each push to main, then crates.io and a GitHub
 # release when that PR is merged. All crates share the workspace version.
+#
+# TO DECIDE AT THE NEXT RELEASE: raise only the crates that changed, and let new crates keep their
+# own version (moleculer-rs-sqlx starts at 0.1.0, not the workspace version). Changed since 0.6.0:
+# moleculer-rs-core (request path) and moleculer-rs-web (Assets::before_serve, BusboyLimits::body_size).
 
 [workspace]
 changelog_update = false
