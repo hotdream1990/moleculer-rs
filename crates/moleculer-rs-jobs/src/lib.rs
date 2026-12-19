@@ -36,8 +36,10 @@
 //! failed: gracefully, after the jobs in progress had [`Jobs::stop_timeout`] to finish; after a
 //! crash, by the nodes that stay when they see it leave the cluster (the `$node.disconnected`
 //! event, see [`Jobs::fail_jobs_of_lost_nodes`]) or, at the latest, when a node with the same id
-//! starts again. [`Jobs::on_orphans`] tells you which jobs were lost, with the `meta` given to
-//! [`Jobs::start_with_meta`], for example to give back what they used.
+//! starts again. With one node and a restart under another id nobody does it: the jobs stay
+//! `running` until they expire, so give each node a fixed id. [`Jobs::on_orphans`] tells you
+//! which jobs were lost, with the `meta` given to [`Jobs::start_with_meta`], for example to give
+//! back what they used.
 
 mod job;
 mod jobs;
