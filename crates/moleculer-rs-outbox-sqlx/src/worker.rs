@@ -15,7 +15,10 @@ use moleculer_rs_cron::{Cron, Job};
 use moleculer_rs_sqlx::{DbResultExt, sqlx};
 use sqlx::Row;
 
-use crate::outbox::Outbox;
+use crate::{
+    columns::{Columns, identifier},
+    outbox::Outbox,
+};
 
 /// Finished messages are deleted once in this many runs of the worker.
 const SWEEP_EVERY: u64 = 100;
@@ -23,11 +26,12 @@ const SWEEP_EVERY: u64 = 100;
 /// A message the worker is delivering.
 #[derive(Debug, Clone)]
 pub struct Message {
-    /// Its id in the table.
-    pub id: i64,
+    /// Its id in the table, as text.
+    pub id: String,
     /// The topic it was enqueued with.
     pub topic: String,
-    /// The payload it was enqueued with.
+    /// The payload it was enqueued with; for a table with [`Columns::row_as_payload`], its row as
+    /// a JSON object.
     pub payload: Value,
     /// How many times it is being delivered, this one included: 1 the first time.
     pub attempt: i32,
@@ -60,6 +64,7 @@ pub struct Worker {
     retry: Vec<Duration>,
     stuck_after: Duration,
     keep: Duration,
+    blank_on_skip: Vec<String>,
     runs: Arc<AtomicU64>,
 }
 
@@ -76,6 +81,7 @@ impl Worker {
                 .to_vec(),
             stuck_after: Duration::from_secs(300),
             keep: Duration::from_secs(7 * 24 * 3600),
+            blank_on_skip: Vec::new(),
             runs: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -137,6 +143,21 @@ impl Worker {
         self
     }
 
+    /// Columns (text) set to `''` when a message is skipped, so that what it carried does not stay
+    /// in the table: a link that has expired, a body that must not be kept.
+    ///
+    /// # Panics
+    ///
+    /// If a name has anything but letters, digits, `_` and `.`: it is put in SQL as it is.
+    #[must_use]
+    pub fn blank_on_skip<S: AsRef<str>>(mut self, columns: impl IntoIterator<Item = S>) -> Self {
+        self.blank_on_skip = columns
+            .into_iter()
+            .map(|c| identifier(c.as_ref()))
+            .collect();
+        self
+    }
+
     /// The worker as a [`Job`], to put in a [`Cron`] with other jobs; the database must then be
     /// opened by a [`Pg`](moleculer_rs_sqlx::Pg) mixin of the service.
     pub fn job(self) -> Job {
@@ -181,10 +202,13 @@ impl Worker {
     /// Puts back what a dead node left `sending`.
     async fn recover(&self) -> Result<()> {
         let pool = self.outbox.pg.pool()?;
+        let c = self.cols();
         let sql = format!(
-            "UPDATE {} SET status = 'pending', next_attempt_at = now()
-             WHERE status = 'sending' AND next_attempt_at < now() - make_interval(secs => $1)",
-            self.outbox.table
+            "UPDATE {t} SET {status} = 'pending', {due} = now()
+             WHERE {status} = 'sending' AND {due} < now() - make_interval(secs => $1)",
+            t = self.outbox.table,
+            status = c.status,
+            due = c.next_attempt_at,
         );
         sqlx::query(&sql)
             .bind(self.stuck_after.as_secs_f64())
@@ -194,23 +218,38 @@ impl Worker {
         Ok(())
     }
 
+    fn cols(&self) -> &Columns {
+        &self.outbox.cols
+    }
+
     /// Takes the due messages, so that no other worker takes them too.
     async fn claim(&self) -> Result<Vec<Message>> {
         let pool = self.outbox.pg.pool()?;
         let topics: Vec<String> = self.handlers.keys().cloned().collect();
+        let c = self.cols();
+        let payload = c
+            .payload
+            .as_ref()
+            .map_or_else(|| "to_jsonb(o)".to_owned(), |p| format!("o.{p}"));
         let sql = format!(
             "WITH due AS (
-               SELECT id FROM {t}
-               WHERE status = 'pending' AND next_attempt_at <= now()
-                 AND ($2 OR topic = ANY($3))
-               ORDER BY next_attempt_at, id
+               SELECT {id} FROM {t}
+               WHERE {status} = 'pending' AND {due} <= now()
+                 AND ($2 OR {topic} = ANY($3))
+               ORDER BY {due}, {id}
                LIMIT $1
                FOR UPDATE SKIP LOCKED
              )
-             UPDATE {t} o SET status = 'sending', attempts = o.attempts + 1, next_attempt_at = now()
-             FROM due WHERE o.id = due.id
-             RETURNING o.id, o.topic, o.payload, o.attempts",
-            t = self.outbox.table
+             UPDATE {t} o SET {status} = 'sending', {attempts} = o.{attempts} + 1, {due} = now()
+             FROM due WHERE o.{id} = due.{id}
+             RETURNING o.{id}::text AS id, o.{topic} AS topic, {payload} AS payload,
+                       o.{attempts} AS attempts",
+            t = self.outbox.table,
+            id = c.id,
+            status = c.status,
+            due = c.next_attempt_at,
+            topic = c.topic,
+            attempts = c.attempts,
         );
         let rows = sqlx::query(&sql)
             .bind(self.batch)
@@ -232,15 +271,15 @@ impl Worker {
     }
 
     async fn deliver(&self, message: Message, broker: &ServiceBroker) -> Result<()> {
-        let (id, attempt) = (message.id, message.attempt);
+        let (id, attempt) = (message.id.clone(), message.attempt);
         let outcome = self.handle(message, broker).await;
         match outcome {
-            Ok(Delivery::Sent) => self.finish(id, "sent", None).await,
-            Ok(Delivery::Skip(reason)) => self.finish(id, "skipped", Some(&reason)).await,
-            Ok(Delivery::Fail(reason)) => self.finish(id, "failed", Some(&reason)).await,
+            Ok(Delivery::Sent) => self.finish(&id, "sent", None).await,
+            Ok(Delivery::Skip(reason)) => self.finish(&id, "skipped", Some(&reason)).await,
+            Ok(Delivery::Fail(reason)) => self.finish(&id, "failed", Some(&reason)).await,
             Err(err) => {
                 tracing::warn!("outbox message {id} failed (attempt {attempt}): {err}");
-                self.retry_or_fail(id, attempt, &err).await
+                self.retry_or_fail(&id, attempt, &err).await
             }
         }
     }
@@ -260,11 +299,29 @@ impl Worker {
             .map_err(|err| Error::server(format!("handler panicked: {err}")))?
     }
 
-    async fn finish(&self, id: i64, status: &str, note: Option<&str>) -> Result<()> {
+    async fn finish(&self, id: &str, status: &str, note: Option<&str>) -> Result<()> {
         let pool = self.outbox.pg.pool()?;
+        let c = self.cols();
+        let stamp = if c.stamp_only_sent {
+            format!("{} = CASE WHEN $2 = 'sent' THEN now() END", c.finished_at)
+        } else {
+            format!("{} = now()", c.finished_at)
+        };
+        let blank = match status {
+            "skipped" => self
+                .blank_on_skip
+                .iter()
+                .map(|column| format!(", {column} = ''"))
+                .collect(),
+            _ => String::new(),
+        };
         let sql = format!(
-            "UPDATE {} SET status = $2, last_error = $3, finished_at = now() WHERE id = $1",
-            self.outbox.table
+            "UPDATE {t} SET {status} = $2, {last_error} = $3, {stamp}{blank} WHERE {id} = $1::text::{id_type}",
+            t = self.outbox.table,
+            status = c.status,
+            last_error = c.last_error,
+            id = c.id,
+            id_type = c.id_type.sql(),
         );
         sqlx::query(&sql)
             .bind(id)
@@ -276,22 +333,36 @@ impl Worker {
         Ok(())
     }
 
-    async fn retry_or_fail(&self, id: i64, attempt: i32, err: &Error) -> Result<()> {
+    async fn retry_or_fail(&self, id: &str, attempt: i32, err: &Error) -> Result<()> {
         let pool = self.outbox.pg.pool()?;
+        let c = self.cols();
         let note: String = err.message.chars().take(500).collect();
         // No wait left: the message fails.
         let wait = usize::try_from(attempt - 1)
             .ok()
             .and_then(|i| self.retry.get(i))
             .map(Duration::as_secs_f64);
+        let stamp = if c.stamp_only_sent {
+            String::new()
+        } else {
+            format!(
+                "{} = CASE WHEN $3::float8 IS NULL THEN now() END,",
+                c.finished_at
+            )
+        };
         let sql = format!(
-            "UPDATE {} SET last_error = $2,
-                status = CASE WHEN $3::float8 IS NULL THEN 'failed' ELSE 'pending' END,
-                finished_at = CASE WHEN $3::float8 IS NULL THEN now() END,
-                next_attempt_at = CASE WHEN $3::float8 IS NULL THEN next_attempt_at
-                                       ELSE now() + make_interval(secs => $3) END
-             WHERE id = $1",
-            self.outbox.table
+            "UPDATE {t} SET {last_error} = $2,
+                {status} = CASE WHEN $3::float8 IS NULL THEN 'failed' ELSE 'pending' END,
+                {stamp}
+                {due} = CASE WHEN $3::float8 IS NULL THEN {due}
+                             ELSE now() + make_interval(secs => $3) END
+             WHERE {id} = $1::text::{id_type}",
+            t = self.outbox.table,
+            last_error = c.last_error,
+            status = c.status,
+            due = c.next_attempt_at,
+            id = c.id,
+            id_type = c.id_type.sql(),
         );
         sqlx::query(&sql)
             .bind(id)
@@ -305,10 +376,20 @@ impl Worker {
 
     async fn sweep(&self) -> Result<()> {
         let pool = self.outbox.pg.pool()?;
+        let c = self.cols();
+        // A column that only says when a message was sent says nothing of a skipped one.
+        let skipped_at = if c.stamp_only_sent {
+            &c.created_at
+        } else {
+            &c.finished_at
+        };
         let sql = format!(
-            "DELETE FROM {} WHERE status IN ('sent', 'skipped')
-               AND finished_at < now() - make_interval(secs => $1)",
-            self.outbox.table
+            "DELETE FROM {t} WHERE
+               ({status} = 'sent' AND {finished} < now() - make_interval(secs => $1))
+               OR ({status} = 'skipped' AND {skipped_at} < now() - make_interval(secs => $1))",
+            t = self.outbox.table,
+            status = c.status,
+            finished = c.finished_at,
         );
         sqlx::query(&sql)
             .bind(self.keep.as_secs_f64())

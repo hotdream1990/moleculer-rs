@@ -11,7 +11,7 @@ use std::{
 };
 
 use moleculer_rs_core::{Context, Error, Event, Service, ServiceBroker, json};
-use moleculer_rs_outbox_sqlx::{Delivery, Outbox, Worker};
+use moleculer_rs_outbox_sqlx::{Columns, Delivery, IdType, Outbox, Worker};
 use moleculer_rs_sqlx::{Pg, PgOptions, sqlx};
 
 fn url() -> String {
@@ -63,7 +63,7 @@ struct Calls {
     boom: Arc<AtomicUsize>,
     skip: Arc<AtomicUsize>,
     events: Arc<AtomicUsize>,
-    seen: Arc<Mutex<Vec<i64>>>,
+    seen: Arc<Mutex<Vec<String>>>,
 }
 
 fn worker(outbox: &Outbox, calls: &Calls) -> Worker {
@@ -335,7 +335,7 @@ async fn a_stuck_message_is_recovered_finished_ones_are_swept_and_stop_waits_for
     let t = "t_outbox_stop";
     outbox.enqueue(&pool, "other", json!({})).await.unwrap();
     let stuck = outbox.enqueue(&pool, "mail", json!({})).await.unwrap();
-    sqlx::query(&format!("UPDATE {t} SET status = 'sending', next_attempt_at = now() - interval '10 minutes' WHERE id = $1")).bind(stuck).execute(&pool).await.unwrap();
+    sqlx::query(&format!("UPDATE {t} SET status = 'sending', next_attempt_at = now() - interval '10 minutes' WHERE id = $1::text::bigint")).bind(stuck).execute(&pool).await.unwrap();
     let calls = Calls::default();
     let slow = worker(&outbox, &calls)
         .topic("slow", |_, _| async {
@@ -404,4 +404,237 @@ async fn nodes_that_start_together_can_all_create_the_table() {
     for creation in creations {
         creation.await.unwrap().unwrap();
     }
+}
+
+/// A table an app made itself: uuid ids, its own names, flat columns, `sent_at` only when sent.
+async fn flat_table(table: &str) -> (Pg, Outbox) {
+    let pg = Pg::new(PgOptions::new(url()));
+    pg.connect().await.unwrap();
+    let pool = pg.pool().unwrap();
+    sqlx::query(&format!("DROP TABLE IF EXISTS {table}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(&format!(
+        "CREATE TABLE {table} (
+           id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+           tenant_id uuid,
+           template_key text NOT NULL,
+           to_email text NOT NULL, subject text NOT NULL,
+           html_body text NOT NULL, text_body text NOT NULL,
+           status text NOT NULL DEFAULT 'pending'
+             CHECK (status IN ('pending','sending','sent','failed','skipped')),
+           attempts integer NOT NULL DEFAULT 0,
+           next_attempt_at timestamptz NOT NULL DEFAULT now(),
+           sent_at timestamptz,
+           last_error text,
+           created_at timestamptz NOT NULL DEFAULT now()
+         )"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let outbox = Outbox::new(pg.clone()).table(table).columns(
+        Columns::new()
+            .id_type(IdType::Uuid)
+            .topic("template_key")
+            .row_as_payload()
+            .sent_at("sent_at"),
+    );
+    (pg, outbox)
+}
+
+async fn insert_mail(pg: &Pg, table: &str, template: &str) -> String {
+    sqlx::query_scalar(&format!(
+        "INSERT INTO {table} (template_key, to_email, subject, html_body, text_body)
+         VALUES ($1, 'a@example.com', 'Hello', '<p>hi</p>', 'hi') RETURNING id::text"
+    ))
+    .bind(template)
+    .fetch_one(&pg.pool().unwrap())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres, see tests/README.md"]
+async fn a_table_with_its_own_columns_is_delivered_skipped_retried_and_requeued_as_it_is() {
+    let table = "t_outbox_flat";
+    let (pg, outbox) = flat_table(table).await;
+    let pool = pg.pool().unwrap();
+    let (welcome, reset, boom, dead) = (
+        insert_mail(&pg, table, "welcome").await,
+        insert_mail(&pg, table, "password_reset").await,
+        insert_mail(&pg, table, "boom").await,
+        insert_mail(&pg, table, "dead").await,
+    );
+    // A node died while it was sending this one.
+    let stuck = insert_mail(&pg, table, "welcome").await;
+    sqlx::query(&format!(
+        "UPDATE {table} SET status = 'sending', attempts = 1,
+           next_attempt_at = now() - interval '10 minutes' WHERE id = $1::uuid"
+    ))
+    .bind(&stuck)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let payloads = Arc::new(Mutex::new(Vec::new()));
+    let log = payloads.clone();
+    let worker = outbox
+        .worker()
+        .poll(Duration::from_millis(100))
+        .retry([Duration::from_millis(100), Duration::from_millis(100)])
+        .blank_on_skip(["html_body", "text_body"])
+        .topic("welcome", move |msg, _| {
+            let log = log.clone();
+            async move {
+                log.lock().unwrap().push(msg);
+                Ok(Delivery::Sent)
+            }
+        })
+        .topic("password_reset", |_, _| async {
+            Ok(Delivery::Skip("The link has expired".into()))
+        })
+        .topic("boom", |_, _| async { Err(Error::server("smtp down")) })
+        .topic("dead", |_, _| async {
+            Ok(Delivery::Fail("No such mailbox".into()))
+        });
+    let broker = ServiceBroker::builder()
+        .node_id("outbox-flat")
+        .service(Service::new("outbox").mixin(worker.service()))
+        .build();
+    broker.start().await.unwrap();
+    eventually("every mail settled", || async {
+        count(&pg, table, "status IN ('sent','skipped','failed')").await == 5
+    })
+    .await;
+
+    let row = |id: &str| {
+        let sql = format!(
+            "SELECT status, attempts, sent_at IS NOT NULL AS sent, last_error, html_body, text_body
+             FROM {table} WHERE id = $1::uuid"
+        );
+        let (pool, id) = (pool.clone(), id.to_owned());
+        async move {
+            let r = sqlx::query(&sql).bind(id).fetch_one(&pool).await.unwrap();
+            use sqlx::Row;
+            (
+                r.get::<String, _>("status"),
+                r.get::<i32, _>("attempts"),
+                r.get::<bool, _>("sent"),
+                r.get::<Option<String>, _>("last_error"),
+                r.get::<String, _>("html_body"),
+                r.get::<String, _>("text_body"),
+            )
+        }
+    };
+    let (status, attempts, sent, error, html, _) = row(&welcome).await;
+    assert_eq!(
+        (status.as_str(), attempts, sent, error, html.as_str()),
+        ("sent", 1, true, None, "<p>hi</p>")
+    );
+    let (status, attempts, ..) = row(&stuck).await;
+    assert_eq!(
+        (status.as_str(), attempts),
+        ("sent", 2),
+        "put back, then sent"
+    );
+    let (status, _, sent, error, html, text) = row(&reset).await;
+    assert_eq!(status, "skipped");
+    assert!(!sent, "sent_at stays empty for a skipped mail");
+    assert_eq!(error.as_deref(), Some("The link has expired"));
+    assert_eq!(
+        (html.as_str(), text.as_str()),
+        ("", ""),
+        "the bodies are blanked"
+    );
+    let (status, attempts, sent, error, html, _) = row(&boom).await;
+    assert_eq!((status.as_str(), attempts, sent), ("failed", 3, false));
+    assert_eq!(error.as_deref(), Some("smtp down"));
+    assert_eq!(html, "<p>hi</p>", "only a skipped mail is blanked");
+    let (status, _, sent, error, ..) = row(&dead).await;
+    assert_eq!(
+        (status.as_str(), sent, error.as_deref()),
+        ("failed", false, Some("No such mailbox"))
+    );
+
+    // What the handler got: the whole row, the id as text.
+    let seen = payloads.lock().unwrap().clone();
+    let mail = seen
+        .iter()
+        .find(|m| m.id == welcome)
+        .expect("welcome was delivered");
+    assert_eq!(mail.topic, "welcome");
+    assert_eq!(mail.payload["id"], json!(welcome));
+    assert_eq!(mail.payload["to_email"], json!("a@example.com"));
+    assert_eq!(mail.payload["subject"], json!("Hello"));
+    assert_eq!(mail.payload["tenant_id"], json!(null));
+
+    // Requeue by id (the type of the id column is applied) and by topic.
+    assert_eq!(
+        outbox
+            .requeue(Some(&dead), None, Duration::from_secs(3600))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        outbox
+            .requeue(
+                Some("00000000-0000-0000-0000-000000000000"),
+                None,
+                Duration::from_secs(3600)
+            )
+            .await
+            .unwrap(),
+        0
+    );
+    eventually("the requeued mail is failed again", || async {
+        count(&pg, table, "status = 'failed' AND attempts = 1").await == 1
+    })
+    .await;
+    // A table with its own columns is written with an own INSERT, and created by a migration.
+    assert!(outbox.enqueue(&pool, "welcome", json!({})).await.is_err());
+    assert!(outbox.ensure_table().await.is_err());
+    broker.stop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres, see tests/README.md"]
+async fn the_sweep_of_a_table_with_sent_at_deletes_sent_and_skipped_mails_and_keeps_the_rest() {
+    let table = "t_outbox_flat_sweep";
+    let (pg, outbox) = flat_table(table).await;
+    let pool = pg.pool().unwrap();
+    let mut ids = Vec::new();
+    for status in ["sent", "skipped", "failed", "pending"] {
+        let id = insert_mail(&pg, table, "none").await;
+        sqlx::query(&format!(
+            "UPDATE {table} SET status = $2, created_at = now() - interval '1 hour',
+               sent_at = CASE WHEN $2 = 'sent' THEN now() - interval '1 hour' END,
+               next_attempt_at = now() + interval '1 hour'
+             WHERE id = $1::uuid"
+        ))
+        .bind(&id)
+        .bind(status)
+        .execute(&pool)
+        .await
+        .unwrap();
+        ids.push(id);
+    }
+    // The worker runs often so that it reaches its sweep (every 100 runs) quickly.
+    let worker = outbox
+        .worker()
+        .poll(Duration::from_millis(5))
+        .keep(Duration::from_secs(60));
+    let broker = ServiceBroker::builder()
+        .node_id("outbox-flat-sweep")
+        .service(Service::new("outbox").mixin(worker.service()))
+        .build();
+    broker.start().await.unwrap();
+    eventually("the old sent and skipped mails are deleted", || async {
+        count(&pg, table, "status IN ('sent','skipped')").await == 0
+    })
+    .await;
+    assert_eq!(count(&pg, table, "status IN ('failed','pending')").await, 2);
+    broker.stop().await.unwrap();
 }

@@ -36,8 +36,10 @@
 //! # }
 //! ```
 
+mod columns;
 mod outbox;
 mod worker;
 
+pub use columns::{Columns, IdType};
 pub use outbox::Outbox;
 pub use worker::{Delivery, Message, Worker};
