@@ -4,7 +4,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
-Plugin crates that change: `moleculer-rs-jobs`, `moleculer-rs-jobs-sqlx` and `moleculer-rs-outbox-sqlx` take a new minor version (0.2.0) because of the breaking changes below; `moleculer-rs-cron` and `moleculer-rs-mail` only add.
+`moleculer-rs` takes a new minor version (0.8.0) because it re-exports `moleculer-rs-jobs`, `moleculer-rs-jobs-sqlx` and `moleculer-rs-outbox-sqlx` 0.2, which break their 0.1 API (they were published a day before, with 0.7.0). Plugin crates that change: `moleculer-rs-jobs`, `moleculer-rs-jobs-sqlx` and `moleculer-rs-outbox-sqlx` take a new minor version (0.2.0) because of the breaking changes below; `moleculer-rs-cron` and `moleculer-rs-mail` only add.
 
 ### Added
 
