@@ -227,15 +227,34 @@ async fn an_unreachable_or_silent_server_is_retryable() {
 }
 
 #[tokio::test]
-async fn starttls_is_required_by_default_and_connect_to_reaches_the_server_by_address() {
+async fn a_connection_that_cannot_be_secured_is_mail_tls_and_not_retryable() {
     let (port, inbox) = smtp_server().await;
+    // STARTTLS is required by default and this server does not offer it.
     let starttls =
         Smtp::new(SmtpOptions::new("127.0.0.1", "noreply@example.com").port(port)).unwrap();
-    starttls.send(&mail()).await.unwrap_err();
+    let e = starttls.send(&mail()).await.unwrap_err();
+    assert_eq!(
+        (e.kind.as_str(), e.code, e.retryable),
+        ("MAIL_TLS", 502, false),
+        "{e:?}"
+    );
+    // A TLS handshake with a port that speaks plain SMTP.
+    let wrapper = Smtp::new(options(port).security(Security::Tls)).unwrap();
+    let e = wrapper.send(&mail()).await.unwrap_err();
+    assert_eq!(
+        (e.kind.as_str(), e.code, e.retryable),
+        ("MAIL_TLS", 502, false),
+        "{e:?}"
+    );
     assert!(
         inbox.lock().unwrap().is_empty(),
-        "nothing is sent over a connection that cannot upgrade"
+        "nothing is sent over a connection that cannot be secured"
     );
+}
+
+#[tokio::test]
+async fn connect_to_reaches_the_server_by_address_while_the_host_stays_the_name() {
+    let (port, inbox) = smtp_server().await;
     let by_address = Smtp::new(options(port).connect_to("127.0.0.1")).unwrap();
     by_address.send(&mail()).await.unwrap();
     assert_eq!(inbox.lock().unwrap().len(), 1);

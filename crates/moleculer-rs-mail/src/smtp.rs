@@ -151,8 +151,10 @@ impl Smtp {
 
     /// Sends a message. Errors: kind `MAIL_INVALID` (400, not retryable) for an address or body
     /// that cannot be made into a message, `MAIL_REJECTED` (502, not retryable) when the server
-    /// refuses it for good, `MAIL_UNAVAILABLE` (503, retryable) when the server cannot be
-    /// reached, times out or asks to try later.
+    /// refuses it for good, `MAIL_TLS` (502, not retryable) when the connection cannot be
+    /// secured (the [`Security`] does not match the port, the server has no STARTTLS, the
+    /// certificate is not accepted), `MAIL_UNAVAILABLE` (503, retryable) when the server cannot
+    /// be reached, times out or asks to try later.
     pub async fn send(&self, mail: &Mail) -> Result<()> {
         let message = self.message(mail)?;
         // lettre's own timeout does not cover a server that accepts and never greets.
@@ -165,7 +167,13 @@ impl Smtp {
                 ))
             })?;
         sent.map(drop).map_err(|err| {
-            if err.is_permanent() {
+            if is_tls(&err) {
+                Error::new(
+                    format!("Cannot secure the connection to the mail server: {err}"),
+                    502,
+                    "MAIL_TLS",
+                )
+            } else if err.is_permanent() {
                 Error::new(
                     format!("The mail server refuses the message: {err}"),
                     502,
@@ -207,6 +215,28 @@ impl Smtp {
         };
         built.map_err(|err| invalid(format!("Cannot build the message: {err}")))
     }
+}
+
+/// Whether the connection failed on TLS: lettre says so for a failed upgrade, but a handshake
+/// that fails right after connecting (a port that does not speak TLS, a certificate that is not
+/// accepted) is only a connection error whose cause is a rustls error, and a server without
+/// STARTTLS is a client error.
+fn is_tls(err: &lettre::transport::smtp::Error) -> bool {
+    if err.is_tls() || (err.is_client() && err.to_string().contains("STARTTLS")) {
+        return true;
+    }
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(current) = cause {
+        let wrapped = current
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref);
+        if current.is::<rustls::Error>() || wrapped.is_some_and(|inner| inner.is::<rustls::Error>())
+        {
+            return true;
+        }
+        cause = current.source();
+    }
+    false
 }
 
 fn mailbox(name: Option<&str>, address: &str) -> Result<Mailbox> {
