@@ -4,6 +4,12 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.8.1](https://github.com/hotdream1990/moleculer-rs/compare/v0.8.0...v0.8.1) - 2026-12-19
+
+### Other
+
+- updated the following local packages: moleculer-rs-outbox-sqlx
+
 After 0.8.0, `moleculer-rs-outbox-sqlx` only adds. `Delivery` has a new variant, `Blank`, so a `match` on a `Delivery` that has no wildcard arm needs one; a handler that only returns a `Delivery` is not affected.
 
 ### Added
