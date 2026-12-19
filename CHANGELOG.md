@@ -4,6 +4,22 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.7.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.6.0...v0.7.0) - 2026-12-19
+
+### Added
+
+- add plugin crates for Postgres, mail, cron, jobs and storage
+
+### Fixed
+
+- *(cli)* write the facade version into the project mol init creates
+
+### Other
+
+- version web and the facade 0.7.0 and ask for major.minor
+- give each crate its own version
+- present moleculer-rs as working with MoleculerJS or standalone
+
 Each crate has its own version now, and only a crate that changed is published again: `moleculer-rs-core` 0.6.1, `moleculer-rs-web` 0.7.0 and `moleculer-rs` 0.7.0 (the other crates stay at 0.6.0 and work with them). `moleculer-rs-web` and `moleculer-rs` take a new minor version because `RateLimit`, `RouteConfig` and `BusboyLimits` have new public fields, which breaks a struct literal. The ten plugin crates below are new, each at 0.1.0.
 
 ### Added
