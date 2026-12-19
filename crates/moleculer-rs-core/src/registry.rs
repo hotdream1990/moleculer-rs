@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU8, AtomicUsize, Ordering},
     },
 };
 
@@ -58,6 +58,9 @@ pub(crate) struct ActionEndpoint {
     pub fallback: Option<FallbackHandler>,
     /// Shared with the endpoint that replaces this one when its node updates its services.
     pub circuit: Arc<Circuit>,
+    /// Timed first polls of the handler that ran long, in a row. Enough of them and requests
+    /// for it get their own task (see `spawn_after_first_poll`).
+    pub slow: AtomicU8,
 }
 
 impl ActionEndpoint {
@@ -69,6 +72,7 @@ impl ActionEndpoint {
             handler,
             fallback: None,
             circuit: Arc::new(Circuit::new()),
+            slow: AtomicU8::new(0),
         }
     }
 }
