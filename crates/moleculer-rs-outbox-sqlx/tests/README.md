@@ -1,6 +1,6 @@
 # Tests
 
-The tests in `postgres.rs` need a Postgres and are ignored by default.
+The tests in `postgres.rs` and `worker_options.rs` need a Postgres and are ignored by default.
 
 Start a throwaway database, point `TEST_DATABASE_URL` at it and run the ignored tests:
 
