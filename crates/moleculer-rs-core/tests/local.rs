@@ -1,11 +1,17 @@
 //! One broker, no transporter: actions, events, hooks, mixins, validation and lifecycle.
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
     time::Duration,
 };
 
 use moleculer_rs_core::{Action, Context, Error, Event, Service, ServiceBroker, Value, json};
+
+mod common;
+use common::eventually;
 
 type Log = Arc<Mutex<Vec<Value>>>;
 
@@ -194,12 +200,18 @@ async fn dependencies_and_internal_events() {
 #[tokio::test]
 async fn debounce_throttle_and_graceful_stop() {
     let (debounced, throttled) = (Log::default(), Log::default());
+    let running = Arc::new(AtomicBool::new(false));
+    let flag = running.clone();
     let svc = Service::new("ticks")
         .event(recorder(&debounced, "d").debounce(Duration::from_millis(30)))
         .event(recorder(&throttled, "t").throttle(Duration::from_secs(10)))
-        .action(Action::new("slow", |_ctx| async {
-            tokio::time::sleep(Duration::from_millis(150)).await;
-            Ok("done")
+        .action(Action::new("slow", move |_ctx| {
+            let flag = flag.clone();
+            async move {
+                flag.store(true, SeqCst);
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                Ok("done")
+            }
         }));
     let broker = ServiceBroker::builder()
         .tracking(Duration::from_secs(2))
@@ -210,12 +222,17 @@ async fn debounce_throttle_and_graceful_stop() {
         broker.emit("d", json!(i)).await.unwrap();
         broker.emit("t", json!(i)).await.unwrap();
     }
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    eventually("the debounced event", || async {
+        !debounced.lock().unwrap().is_empty()
+    })
+    .await;
+    // Once only, after the last of the five.
+    tokio::time::sleep(Duration::from_millis(60)).await;
     assert_eq!(*debounced.lock().unwrap(), vec![json!(4)]);
     assert_eq!(*throttled.lock().unwrap(), vec![json!(0)]);
     let b = broker.clone();
     let slow = tokio::spawn(async move { b.call("ticks.slow", json!({})).await });
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    eventually("the request is running", || async { running.load(SeqCst) }).await;
     broker.stop().await.unwrap();
     assert!(slow.is_finished(), "stop waits for running requests");
     assert_eq!(slow.await.unwrap().unwrap(), json!("done"));
