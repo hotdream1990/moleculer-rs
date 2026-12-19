@@ -4,9 +4,10 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/hotdream1990/moleculer-rs/blob/main/LICENSE)
 [![MSRV](https://img.shields.io/badge/rustc-1.91+-orange.svg)](https://github.com/hotdream1990/moleculer-rs/blob/main/Cargo.toml)
 
-A fast, lightweight microservices framework for Rust, wire-compatible with [Moleculer](https://moleculer.services) 0.15 (protocol v5) and 0.14 (protocol v4).
+A fast, lightweight microservices framework for Rust that speaks the [Moleculer](https://moleculer.services) protocol. Use it with MoleculerJS or on its own.
 
-Rust and Node.js services can share one cluster: they discover each other, call actions and exchange events over the same transporter.
+- **With MoleculerJS:** Rust and Node.js services share one cluster. They discover each other, call actions and exchange events over the same transporter. Add a Rust service next to the Node.js ones and leave the rest as it is.
+- **Standalone:** a cluster made only of Rust services, with the same transporters, balancing, fault tolerance and caching, and no Node.js involved.
 
 > **Status:** early development. The API will change before 1.0. Not ready for production.
 
@@ -16,14 +17,20 @@ moleculer-rs is an independent Rust implementation of the Moleculer microservice
 
 ## Goals
 
-- **Compatible** with Moleculer 0.15 (protocol v5) and 0.14 (protocol v4), so services can move to Rust one at a time. A broker speaks one version: v5 by default, v4 with `.protocol_version(ProtocolVersion::V4)` or `MOL_TRANSIT__PROTOCOL_VERSION=4`. Calls, events, streams, meta and errors are checked against 0.15.2 and 0.14.35. Version 4 has no request and event headers, and the 0.14-only Avro, ProtoBuf and Thrift serializers and the STAN transporter are not supported. A cluster that mixes 0.14 and 0.15 nodes needs the version check off on every node (`.disable_version_check(true)` or `MOL_TRANSIT__DISABLE_VERSION_CHECK=true` here, `transit.disableVersionCheck` in Moleculer); calls, events and byte streams then work across the two versions, headers do not cross, and object-mode streams and stream errors are marked in different places.
+- **Compatible** with Moleculer 0.15 (protocol v5) and 0.14 (protocol v4): add Rust services to a running cluster one at a time, or build a new cluster without Node.js. See Compatibility below.
 - **Small footprint**: low memory, fast startup, a single binary.
 - **Modular**: compile only the transporters and features you enable.
 - **Typed**: action params and responses are checked at compile time.
 
+## Compatibility
+
+A broker speaks one protocol version: v5 by default, v4 with `.protocol_version(ProtocolVersion::V4)` or `MOL_TRANSIT__PROTOCOL_VERSION=4`. Calls, events, streams, meta and errors are checked against 0.15.2 and 0.14.35. Version 4 has no request and event headers, and the 0.14-only Avro, ProtoBuf and Thrift serializers and the STAN transporter are not supported.
+
+A cluster that mixes 0.14 and 0.15 nodes needs the version check off on every node (`.disable_version_check(true)` or `MOL_TRANSIT__DISABLE_VERSION_CHECK=true` here, `transit.disableVersionCheck` in Moleculer). Calls, events and byte streams then work across the two versions, headers do not cross, and object-mode streams and stream errors are marked in different places.
+
 ## Features
 
-- **Services**: actions, events (wildcards, groups), versions, action visibility, settings, metadata, mixins, dependencies, lifecycle and action hooks (`before`, `after`, `error`), request and response headers, `ctx.locals`, custom action properties, `$noVersionPrefix`, `$noServiceNamePrefix`, `$secureSettings`, `$dependencyTimeout` and `$cache`, params validation for actions and events with Moleculer's schemas (fastest-validator's rules, options and messages); services can be added and removed at run time.
+- **Services**: actions, events (wildcards, groups), versions, mixins, dependencies, lifecycle and action hooks, request and response headers, params validation with Moleculer's schemas, and services added or removed at run time. [All the options](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#services).
 - **Middlewares**: wrap local and remote actions, local events, outgoing calls, emits and broadcasts (local ones too), and run on broker start and stop, as Moleculer's middleware hooks.
 - **Transporters**: NATS, TCP (gossip, UDP discovery), Redis (cluster too), MQTT, AMQP, AMQP 1.0 (ActiveMQ, Artemis; TLS too), Kafka and an in-process `Fake`; TLS; reconnects; compression and encryption compatible with Moleculer's transmit middlewares.
 - **Serializers**: JSON, Moleculer's JSONExt (JS dates, buffers, maps, sets and big integers arrive as plain JSON), MessagePack (also Moleculer's Notepack) and CBOR.
@@ -32,11 +39,11 @@ moleculer-rs is an independent Rust implementation of the Moleculer microservice
 - **Discovery**: through the transporter, or through Redis or etcd3 keys like Moleculer's discoverers (`RedisDiscoverer`, `EtcdDiscoverer` with the `etcd` feature, which needs `protoc` to build).
 - **Fault tolerance**: timeouts, retries, circuit breaker, bulkhead, fallbacks, a limit on waiting requests, graceful stop; per broker or per action (bulkhead also per event handler), and published so Moleculer callers follow an action's retry policy and circuit breaker.
 - **Caching**: memory, LRU and Redis (cluster too) cachers with Moleculer's cache keys and locks.
-- **Configuration at run time**: `BrokerBuilder::from_env()` reads the variables of `moleculer-runner` (`NODEID`, `NAMESPACE`, `TRANSPORTER` as a URL such as `nats://host:4222`, `SERIALIZER`, `CACHER` as `Memory`, `MemoryLRU` or a `redis://` URL, `REQUESTTIMEOUT`, `CIRCUITBREAKER_ENABLED`, `METRICS`, `TRACING` and more), and `MOL_<PATH>` for any option, so one binary runs with another transporter, cacher or limits without a rebuild. `MOLECULER_CONFIG=moleculer.config.json` (or `with_config_file`) loads the same options from a JSON file with the names of Moleculer, and the variables win over it. `SERVICES=users,orders` starts only the services that match (`*` and `!name` work too), all of them when it is not set.
-- **API gateway** (`web` feature): routes (also added and removed at run time), aliases (`REST` too), whitelists, params from query, body and path, JSON, form, raw and text bodies, file uploads (`stream:` and `multipart:` aliases), streamed and binary responses, static files, `autoAliases` from the actions' `rest` property, ETag, CORS, rate limits, call hooks and `use` middlewares, HTTPS (client certificates too) and HTTP/2, answering as moleculer-web does.
+- **Configuration at run time**: `BrokerBuilder::from_env()` reads the variables of `moleculer-runner` (`NODEID`, `TRANSPORTER` as a URL such as `nats://host:4222`, `SERIALIZER`, `CACHER` and more) and `MOL_<PATH>` for any option; `MOLECULER_CONFIG` loads a JSON file with Moleculer's names. One binary runs with another transporter, cacher or limits without a rebuild. [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#configuration-at-run-time).
+- **API gateway** (`web` feature): answers as moleculer-web does, with routes, aliases (`REST` too), whitelists, body parsers, file uploads, streamed responses, static files, CORS, rate limits, HTTPS and HTTP/2. [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#api-gateway).
 - **CLI** (`mol`, crate `moleculer-rs-cli`): joins any cluster to `call`, `emit`, `broadcast`, `ping`, `bench` and list nodes, services, actions and events, one command at a time or at a prompt, like moleculer-repl; `mol init` starts a project.
 - **Streams**, `mcall`, `ping`, internal events and the `$node` service (`list`, `services`, `actions`, `events`, `health`, `options`, `metrics`).
-- **Observability**: metrics with Prometheus, Event (`$metrics.snapshot`), Console, CSV, StatsD and Datadog reporters; `ActionLogger` and `TransitLogger` for debugging; tracing with Console, Event, Zipkin, NewRelic and Datadog exporters and an OpenTelemetry bridge whose trace and span IDs match the Moleculer Jaeger exporter, so mixed traces join, with span tags set per broker or per action and event. Logs go through `tracing`: set levels per module with `RUST_LOG`, as Moleculer's `logLevel` per module.
+- **Observability**: metrics (Prometheus, Console, CSV, StatsD, Datadog), tracing (Zipkin, NewRelic, Datadog and an OpenTelemetry bridge whose IDs match the Moleculer Jaeger exporter, so mixed traces join), and logs through `tracing` with `RUST_LOG` levels per module. [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#observability).
 
 ```rust,no_run
 use moleculer_rs::prelude::*;
@@ -67,7 +74,7 @@ More in [examples](https://github.com/hotdream1990/moleculer-rs/tree/main/crates
 
 ## Performance
 
-Linux in Docker, each server on one thread (Node.js by nature, Rust on Tokio's current-thread runtime) held to 2 CPUs while the load generator and NATS run on their own, 1000 calls in flight, JSON, median of five runs of 5 s ([details and how to run](https://github.com/hotdream1990/moleculer-rs/tree/main/bench)):
+What a Rust service costs next to a Moleculer one, measured on the same machine. Linux in Docker, each server on one thread (Node.js by nature, Rust on Tokio's current-thread runtime) held to 2 CPUs while the load generator and NATS run on their own, 1000 calls in flight, JSON, median of five runs of 5 s ([details and how to run](https://github.com/hotdream1990/moleculer-rs/tree/main/bench)):
 
 | | Moleculer (Node.js) | NestJS (Node.js) | moleculer-rs |
 |---|--:|--:|--:|
@@ -92,7 +99,7 @@ The numbers above run on one thread, as Node.js does. For a service of your own:
 
 Measurements and details: [docs/tuning.md](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/tuning.md).
 
-Moving a service off Moleculer JS: [docs/replacing-a-js-service.md](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/replacing-a-js-service.md).
+Running a Rust service next to Moleculer JS ones, or in place of one: [docs/replacing-a-js-service.md](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/replacing-a-js-service.md).
 
 ## Roadmap
 
