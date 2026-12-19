@@ -6,19 +6,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [0.8.1](https://github.com/hotdream1990/moleculer-rs/compare/v0.8.0...v0.8.1) - 2026-12-19
 
-### Other
 
-- updated the following local packages: moleculer-rs-outbox-sqlx
-
-After 0.8.0, `moleculer-rs-outbox-sqlx` only adds. `Delivery` has a new variant, `Blank`, so a `match` on a `Delivery` that has no wildcard arm needs one; a handler that only returns a `Delivery` is not affected.
-
-### Added
-
-- *(outbox-sqlx)* `Worker::default_topic(handler)` takes every topic that has no handler of its own. A message of a topic nobody takes stays `pending` as before, and now the worker says so in the log every 10 minutes; `Worker::unhandled_topics()` lists those topics with their counts, for a health check.
-- *(outbox-sqlx)* `Delivery::sent()`, `skip(reason)` and `fail(reason)` take `.blank([columns])`, which empties text columns in the same `UPDATE` that marks the message (a new variant, `Delivery::Blank`); `Worker::blank_on_skip` stays the default for a skipped message.
-- *(outbox-sqlx)* `Worker::claim_where("o.tenant_id IS NOT NULL")` takes only the rows that match a condition (a `&'static str`, so it cannot carry data of a user); the other rows stay as they were, attempts included. `Worker::no_sweep()` keeps `sent` and `skipped` messages for ever.
-- *(outbox-sqlx)* `Outbox::requeue_where(Requeue)` puts messages back by more than id and topic: `Requeue::within(d).filter("o.tenant_id = $1::uuid", [tenant])` with text parameters, and `include_pending_tried()` for the `pending` messages that were tried. `Outbox::requeue` is as it was.
-- *(jobs)* The docs of `Jobs` say what `fail_jobs_of_lost_nodes` cannot do: with one node that restarts under another id, the old jobs stay `running` until they expire; give each node a fixed id.
 
 ## [0.8.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.7.0...v0.8.0) - 2026-12-19
 
