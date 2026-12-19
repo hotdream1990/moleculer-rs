@@ -89,6 +89,13 @@ impl Jobs {
     /// of a node that is gone for good stays `running` until it expires and holds its place in the
     /// limits. A node that only lost the network for a moment has its jobs marked failed too, and
     /// the result of one that then finishes is dropped; set `false` to leave that to the ttl.
+    ///
+    /// Only the nodes that stay do it, when they see the other leave. A cluster of one node has
+    /// nobody to see it: after a restart under another node id, the jobs of the old id stay
+    /// `running` until they expire, so give each node a fixed id (`node_id(..)`, or the `NODEID`
+    /// of your deployment), and the restart fails them when it starts. Nothing looks at the jobs
+    /// of other ids when a node starts: with several nodes starting together that would fail the
+    /// jobs of nodes that are alive.
     #[must_use]
     pub fn fail_jobs_of_lost_nodes(self, fail: bool) -> Self {
         self.edit(|inner| inner.fail_lost_nodes = fail)
