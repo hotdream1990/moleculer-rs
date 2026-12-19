@@ -2,7 +2,7 @@
 name = "moleculer-rs-bench"
 description = "Benchmark subject for moleculer-rs, driven by bench/harness.mjs."
 publish = false
-version.workspace = true
+version = "0.6.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

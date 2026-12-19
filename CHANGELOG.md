@@ -4,6 +4,22 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+Each crate has its own version now, and only a crate that changed is published again: `moleculer-rs-core` 0.6.1, `moleculer-rs-web` 0.7.0 and `moleculer-rs` 0.7.0 (the other crates stay at 0.6.0 and work with them). The ten plugin crates below are new, each at 0.1.0.
+
+### Added
+
+- *(plugins)* `moleculer-rs-sqlx` (Postgres pool tied to the service life cycle, transactions with after-commit hooks, a dynamic `WHERE`, database errors as Moleculer errors), `moleculer-rs-rate-limit-sqlx` (rate limit counters shared by all nodes), `moleculer-rs-cron` and `moleculer-rs-cron-sqlx` (scheduled jobs, run once in a cluster), `moleculer-rs-outbox-sqlx` (a queue written in the same transaction as the data), `moleculer-rs-mail` (SMTP), `moleculer-rs-storage` and `moleculer-rs-storage-s3` (files in a directory or an S3 bucket; needs Rust 1.94.1), `moleculer-rs-jobs` and `moleculer-rs-jobs-sqlx` (background jobs with an id and a status that any node can read). Each is a feature of `moleculer-rs`; see `docs/features-in-detail.md`.
+- *(web)* `RateLimit::ctx_key` counts a hit by a key taken from the context after `authenticate` and `authorize` (a user, a tenant), `RateLimit::retry_after` sends `Retry-After`, `RouteConfig::rate_limits` adds more limits to a route, and `RateLimiter` counts a hit of any key from an action.
+- *(web)* `Assets::before_serve` runs a hook before a file is served, and `BusboyLimits::body_size` caps the whole multipart body.
+
+### Changed
+
+- *(web)* **Breaking**: `RateLimit`, `RouteConfig` and `BusboyLimits` have new public fields, so a struct literal needs `..Default::default()`. When several limits of a route are over, the `X-Rate-Limit-*` and `Retry-After` headers are those of the first one, as the 429 is.
+
+### Performance
+
+- *(core)* A request is answered on the task that read it when the handler does not wait; many cores no longer cost more than one.
+
 ## [0.6.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.5.0...v0.6.0) - 2026-12-19
 
 Only `moleculer-rs-core`, `moleculer-rs-macros` and `moleculer-rs` have code changes; the other crates share the workspace version and are republished at 0.6.0 unchanged, so every crate of a release depends on the same core.
