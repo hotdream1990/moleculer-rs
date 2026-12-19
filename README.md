@@ -67,17 +67,18 @@ More in [examples](https://github.com/hotdream1990/moleculer-rs/tree/main/crates
 
 ## Performance
 
-Linux in Docker, each server held to 2 CPUs while the load generator and NATS run on their own, 1000 calls in flight, JSON, median of five runs of 5 s ([details and how to run](https://github.com/hotdream1990/moleculer-rs/tree/main/bench)):
+Linux in Docker, each server on one thread (Node.js by nature, Rust on Tokio's current-thread runtime) held to 2 CPUs while the load generator and NATS run on their own, 1000 calls in flight, JSON, median of five runs of 5 s ([details and how to run](https://github.com/hotdream1990/moleculer-rs/tree/main/bench)):
 
 | | Moleculer (Node.js) | NestJS (Node.js) | moleculer-rs |
 |---|--:|--:|--:|
-| Local calls per second | 4.4 M | n/a | 4.5 M |
-| Local events per second | 1.4 M | n/a ¹ | 4.8 M |
-| Remote calls per second, 1000 in flight | 361 k | 215 k | 795 k |
-| Remote call p99 latency, 1000 in flight | 4,675 µs | 9,382 µs | 2,499 µs |
-| Server memory under load | 95 MB | 116 MB | 6 MB |
-| Startup | 66 ms | 154 ms | 3 ms |
-| Installed size, runtime included | 128 MB | 126 MB | 4.8 MB |
+| Local calls per second | 4.4 M | n/a | 4.8 M |
+| Local events per second | 1.4 M | n/a ¹ | 5.1 M |
+| Remote calls per second, 1000 in flight | 361 k | 215 k | 802 k |
+| Remote call p99 latency, 1000 in flight | 4,675 µs | 9,382 µs | 2,609 µs |
+| Server CPU per 10,000 remote calls | 35 ms | 53 ms | 14 ms |
+| Server memory under load | 95 MB | 116 MB | 6.5 MB |
+| Startup | 66 ms | 154 ms | 2.7 ms |
+| Installed size, runtime included | 128 MB | 126 MB | 4.9 MB |
 
 ¹ NestJS has no in-process service bus; see the benchmark notes.
 
