@@ -4,6 +4,17 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.5.1](https://github.com/hotdream1990/moleculer-rs/compare/v0.5.0...v0.5.1) - 2026-12-19
+
+### Added
+
+- *(core)* add error_class! to name an error like a Moleculer error class
+
+### Other
+
+- *(bench)* publish the numbers for 0.6.0, with the CPU per request
+- add tuning and JS replacement guides, and the Tokio runtime choice
+
 ## [0.5.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.4.0...v0.5.0) - 2026-12-18
 
 ### Security
