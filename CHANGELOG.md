@@ -15,7 +15,7 @@ Only `moleculer-rs-core`, `moleculer-rs-macros` and `moleculer-rs` have code cha
 
 ### Performance
 
-- *(core, macros)* `#[action]` no longer copies the `Value` a handler returns (it used `serde_json::to_value`, which rebuilt the whole tree): replies that return a `Value` use 24 to 29 percent less CPU, with the same bytes on the wire.
+- *(core, macros)* `#[action]` no longer copies the `Value` a handler returns (it used `serde_json::to_value`, which rebuilt the whole tree): in the service tests a handler that returns a 12-row `Value` used 24 to 29 percent less CPU, and 9 to 13 percent less when it also waits on a database. The bytes on the wire are the same.
 
 ### Documentation
 
