@@ -54,6 +54,10 @@ pub type Authorize = Arc<dyn Fn(Context, Arc<Request>) -> BoxFuture<Result<()>> 
 /// Rate limit key of a request; `None` skips the limit.
 pub type RateLimitKey = Arc<dyn Fn(&Request) -> Option<String> + Send + Sync>;
 
+/// Rate limit key of a request after authentication (see [`RateLimit::ctx_key`]); `None` skips
+/// the limit.
+pub type RateLimitCtxKey = Arc<dyn Fn(&Context, &Request) -> Option<String> + Send + Sync>;
+
 /// A function that tells whether an origin is allowed (moleculer-web's `origin: (origin) => bool`).
 #[derive(Clone)]
 pub struct OriginFn(pub(crate) Arc<dyn Fn(&str) -> bool + Send + Sync>);
@@ -204,6 +208,13 @@ pub struct RateLimit {
     pub headers: bool,
     /// Custom key function.
     pub key: Option<RateLimitKey>,
+    /// Key function that sees the [`Context`], whose `meta.user` the route's `authenticate` has
+    /// set. A limit with it is counted after `authorize`, so the key can be the user or the
+    /// tenant; `key` is ignored then. A request with no key is not limited.
+    pub ctx_key: Option<RateLimitCtxKey>,
+    /// Send `Retry-After` (seconds until the window ends) with the 429, and put it in the error's
+    /// data as `retryAfter`. Default: false, as moleculer-web does not.
+    pub retry_after: bool,
     /// Key on the last address of `X-Forwarded-For` (the one a reverse proxy appends) when it is
     /// a valid IP address. Default: true, as in moleculer-web, but only the last entry is read,
     /// where moleculer-web keys on the whole header. A gateway that clients reach directly must
@@ -221,6 +232,8 @@ impl Default for RateLimit {
             limit: 30,
             headers: false,
             key: None,
+            ctx_key: None,
+            retry_after: false,
             trust_forwarded_for: true,
             store: None,
         }

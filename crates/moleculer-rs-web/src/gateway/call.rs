@@ -13,6 +13,7 @@ use crate::{
     hooks::{self, Ended},
     multipart::{self, Upload},
     pattern::{Mask, any_match},
+    rate_limit::hit_all,
     request::log_lazy,
     response::{Reply, Resp, Schema, response},
     router::Route,
@@ -48,9 +49,13 @@ impl Gateway {
         if blocked(&route.whitelist, false) || blocked(&route.blacklist, true) {
             return Err(Error::service_not_found(action, None));
         }
-        if let Some(limiter) = &route.limiter {
-            limiter.hit(&req, out).await?;
-        }
+        hit_all(
+            route.limiters.iter().filter(|l| !l.after_auth()),
+            ctx,
+            &req,
+            out,
+        )
+        .await?;
         // An action that is unknown or not published is not found, before any hook runs; a
         // custom property may shape the response.
         let mut schema = Schema::default();
@@ -91,6 +96,14 @@ impl Gateway {
         if let Some(authorize) = &route.authorize {
             authorize(ctx.clone(), req.clone()).await?;
         }
+        // The limits keyed on the user or the tenant, which `authenticate` has just set.
+        hit_all(
+            route.limiters.iter().filter(|l| l.after_auth()),
+            ctx,
+            &req,
+            out,
+        )
+        .await?;
         // The hooks of an alias with an array of middlewares.
         if let Some(alias) = alias.filter(|a| !a.hooks.is_empty()) {
             let mut seen = (*req).clone();

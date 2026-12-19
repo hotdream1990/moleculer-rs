@@ -44,14 +44,15 @@ use moleculer_rs_core::{Result, Service};
 
 pub use settings::{
     AfterCall, AliasFn, Authenticate, Authorize, BeforeCall, BodyParsers, Cors, Flow, JsonOptions,
-    MappingPolicy, Middleware, MiddlewareCall, Origin, OriginFn, RateLimit, RateLimitKey,
-    RawOptions, Request, RouteConfig, Settings, TextOptions, UrlencodedOptions, VerifyFn,
+    MappingPolicy, Middleware, MiddlewareCall, Origin, OriginFn, RateLimit, RateLimitCtxKey,
+    RateLimitKey, RawOptions, Request, RouteConfig, Settings, TextOptions, UrlencodedOptions,
+    VerifyFn,
 };
 
 pub use alias::AliasKind;
 pub use alias_spec::AliasSpec;
 pub use query::QsOptions;
-pub use rate_limit::{MemoryStore, RateLimitStore, StoreFactory, StoreFuture};
+pub use rate_limit::{MemoryStore, RateLimitStore, RateLimiter, StoreFactory, StoreFuture, Usage};
 
 pub use assets::{
     AssetServe, Assets, AssetsOptions, BeforeServe, Dotfiles, ServeFuture, SetHeaders,
