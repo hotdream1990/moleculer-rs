@@ -134,6 +134,10 @@ impl Gateway {
                             st.out = out;
                             self.fail(&router, ctx, (&parts, remote), st, not_found(None, None))
                         }
+                        Served::Refused(err, out) => {
+                            st.out = out;
+                            self.failed(&router, ctx, (&parts, remote), st, err)
+                        }
                     }
                 }
                 Err(err) => self.failed(&router, ctx, (&parts, remote), st, err),
