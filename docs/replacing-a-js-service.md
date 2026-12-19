@@ -20,7 +20,7 @@ points before the switch.
 ## Differences you can see
 
 - **Error names.** `Error::client(message, kind)` gives the name `MoleculerClientError`. To get a JS class name such
-  as `NotFoundError` with its code and type, declare it once with `error_class!` (next release).
+  as `NotFoundError` with its code and type, declare it once with `error_class!` (since 0.6.0).
 - **JSON key order.** Replies keep keys in alphabetical order; Moleculer JS keeps the order they were written in
   (`success` first). The JSON means the same; do not compare raw bytes, compare parsed values.
 - **Cache keys.** Keys are built from sorted params, so a Rust node and a JS node share cache entries only when the

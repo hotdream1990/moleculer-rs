@@ -4,6 +4,24 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.6.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.5.0...v0.6.0) - 2026-12-19
+
+Only `moleculer-rs-core`, `moleculer-rs-macros` and `moleculer-rs` have code changes; the other crates share the workspace version and are republished at 0.6.0 unchanged, so every crate of a release depends on the same core.
+
+### Added
+
+- *(core)* `error_class!(NotFoundError, client, 404, "NOT_FOUND")` declares an error class: its errors reach a Moleculer JS node with that name, code and type. `Error::named` and `Error::with_code` set the name and the code of a client error.
+- *(core)* `object!` builds a JSON object by moving its values in, where `json!` copies each one.
+
+### Performance
+
+- *(core, macros)* `#[action]` no longer copies the `Value` a handler returns (it used `serde_json::to_value`, which rebuilt the whole tree): in the service tests a handler that returns a 12-row `Value` used 24 to 29 percent less CPU, and 9 to 13 percent less when it also waits on a database. The bytes on the wire are the same.
+
+### Documentation
+
+- `docs/tuning.md` (Tokio runtime by deployment, allocator, building replies without copies) and `docs/replacing-a-js-service.md` (what to check when a Rust node takes the place of a Moleculer JS service); a "Tuning a service" section in the README.
+- *(bench)* The numbers are measured again, the table has the CPU per 10,000 remote calls, and `BENCH_SERVER_THREADS` runs the server on N Tokio workers to compare with one thread.
+
 ## [0.5.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.4.0...v0.5.0) - 2026-12-18
 
 ### Security
