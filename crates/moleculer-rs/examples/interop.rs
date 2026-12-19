@@ -56,6 +56,8 @@ struct Greeter {
     done: Arc<Notify>,
 }
 
+moleculer_rs::error_class!(NotFoundError, client, 404, "NOT_FOUND");
+
 #[service(name = "rust-greeter")]
 impl Greeter {
     #[action]
@@ -101,6 +103,11 @@ impl Greeter {
     #[action]
     async fn fail(&self, _ctx: Context) -> Result<()> {
         Err(Error::client("Rust says no", "RUST_NO"))
+    }
+
+    #[action]
+    async fn gone(&self, _ctx: Context) -> Result<()> {
+        Err(NotFoundError::new("Rust says gone").with_data(json!({ "id": 7 })))
     }
 
     /// Nested calls into Node.js; meta set there must come back here.

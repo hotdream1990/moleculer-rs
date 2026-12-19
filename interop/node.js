@@ -723,6 +723,10 @@ async function tracingChecks() {
 	await expectError("error from rust", () => broker.call("rust-greeter.fail"), err =>
 		err.name === "MoleculerClientError" && err.code === 400 && err.type === "RUST_NO" && err.nodeID === "rust-node"
 	);
+	await expectError("error class from rust", () => broker.call("rust-greeter.gone"), err =>
+		err.name === "NotFoundError" && err.code === 404 && err.type === "NOT_FOUND" && err.message === "Rust says gone" &&
+		err.data.id === 7 && err.retryable === false && err.nodeID === "rust-node"
+	);
 	await expectError("validation error from rust", () => broker.call("rust-greeter.add", { a: "x" }), err =>
 		err.name === "ValidationError" && err.code === 422
 	);

@@ -320,6 +320,19 @@ impl Error {
         )
     }
 
+    /// Sets the class name (`err.name`), as a subclass of `MoleculerClientError` has in Moleculer.
+    /// See [`error_class!`](crate::error_class).
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    /// Sets the HTTP-like status code.
+    pub fn with_code(mut self, code: u16) -> Self {
+        self.code = code;
+        self
+    }
+
     /// Sets the type.
     pub fn with_kind(mut self, kind: impl Into<String>) -> Self {
         self.kind = kind.into();
@@ -441,4 +454,35 @@ fn truthy<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
 /// `data` as sent, with binary values kept; `null` is none.
 fn data<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     Ok(Some(any_value(d)?).filter(|v| !v.is_null()))
+}
+
+/// Declares an error class that extends `MoleculerClientError`, as `class NotFoundError extends
+/// MoleculerClientError` does in Moleculer. `NotFoundError::new(message)` builds an [`Error`] named
+/// `NotFoundError` with the given code and type; chain [`with_data`](Error::with_data) for data.
+///
+/// ```
+/// # use moleculer_rs_core as moleculer_rs;
+/// use moleculer_rs::{Error, error_class};
+///
+/// error_class!(pub NotFoundError, client, 404, "NOT_FOUND");
+///
+/// let err: Error = NotFoundError::new("No such user");
+/// assert_eq!((err.name.as_str(), err.code, err.kind.as_str()), ("NotFoundError", 404, "NOT_FOUND"));
+/// ```
+#[macro_export]
+macro_rules! error_class {
+    ($(#[$meta:meta])* $vis:vis $name:ident, client, $code:expr, $kind:expr) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy)]
+        $vis struct $name;
+
+        impl $name {
+            /// Builds the error.
+            $vis fn new(message: impl ::core::convert::Into<::std::string::String>) -> $crate::Error {
+                $crate::Error::client(message, $kind)
+                    .with_code($code)
+                    .named(::core::stringify!($name))
+            }
+        }
+    };
 }
