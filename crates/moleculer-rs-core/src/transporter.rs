@@ -60,7 +60,9 @@ pub trait Transporter: Send + Sync + 'static {
         incoming: Incoming,
     ) -> BoxFuture<Result<()>>;
 
-    /// Publishes a serialized packet.
+    /// Publishes a serialized packet. Nothing may leave before the returned future is polled:
+    /// a caller registers the answer to a request first and awaits the send after, so a reply
+    /// that comes back at once must find it.
     fn publish(&self, topic: String, data: Vec<u8>) -> BoxFuture<Result<()>>;
 
     /// Flushes pending messages and disconnects.
