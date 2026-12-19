@@ -468,3 +468,117 @@ async fn requeue_where_filters_by_other_columns_and_can_take_pending_tried_messa
         .await
         .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres, see tests/README.md"]
+async fn skip_where_finishes_the_pending_messages_that_claim_where_would_leave_for_ever() {
+    let table = "t_outbox_skip_where";
+    let (pg, outbox) = flat_table(table).await;
+    let pool = pg.pool().unwrap();
+    let ok = insert_mail(&pg, table, "welcome").await;
+    let expired = insert_mail(&pg, table, "welcome").await;
+    let waiting = insert_mail(&pg, table, "welcome").await;
+    let failed = insert_mail(&pg, table, "welcome").await;
+    let other_topic = insert_mail(&pg, table, "other").await;
+    for (id, status, attempts, topic) in [
+        (&expired, "pending", 0, "welcome"),
+        (&waiting, "pending", 2, "welcome"), // tried, waits for its retry
+        (&failed, "failed", 6, "welcome"),
+        (&other_topic, "pending", 0, "other"), // a topic this worker does not take
+    ] {
+        sqlx::query(&format!(
+            "UPDATE {table} SET subject = 'expired', status = $2, attempts = $3, template_key = $4,
+               next_attempt_at = now() + interval '1 hour' WHERE id = $1::uuid"
+        ))
+        .bind(id)
+        .bind(status)
+        .bind(attempts)
+        .bind(topic)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let worker = outbox
+        .worker()
+        .poll(Duration::from_millis(50))
+        .claim_where("o.subject <> 'expired'")
+        .skip_where("o.subject = 'expired'", "the link has expired")
+        .blank_on_skip(["html_body", "text_body"])
+        .topic("welcome", |_, _| async { Ok(Delivery::Sent) });
+    let node = broker("skip-where-1", worker);
+    node.start().await.unwrap();
+    eventually("the expired mails are skipped", || async {
+        state(&pg, table, &expired).await.0 == "skipped"
+            && state(&pg, table, &waiting).await.0 == "skipped"
+    })
+    .await;
+    eventually("the valid mail is sent", || async {
+        state(&pg, table, &ok).await.0 == "sent"
+    })
+    .await;
+
+    for (id, attempts) in [(&expired, 0), (&waiting, 2)] {
+        let (status, tried, error, html, text) = state(&pg, table, id).await;
+        assert_eq!(status, "skipped");
+        assert_eq!(tried, attempts, "attempts are left as they were");
+        assert_eq!(error.as_deref(), Some("the link has expired"));
+        assert_eq!((html.as_str(), text.as_str()), ("", ""), "bodies emptied");
+    }
+    let sent_at: Option<String> = sqlx::query_scalar(&format!(
+        "SELECT sent_at::text FROM {table} WHERE id = $1::uuid"
+    ))
+    .bind(&expired)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(sent_at, None, "a skipped mail has no sent_at");
+    let (status, _, _, html, _) = state(&pg, table, &failed).await;
+    assert_eq!((status.as_str(), html.as_str()), ("failed", "<p>hi</p>"));
+    let (status, attempts, error, html, _) = state(&pg, table, &other_topic).await;
+    assert_eq!(
+        (status.as_str(), attempts, error, html.as_str()),
+        ("pending", 0, None, "<p>hi</p>"),
+        "a message of a topic the worker does not take is not touched"
+    );
+    node.stop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres, see tests/README.md"]
+async fn requeue_any_age_takes_a_message_that_within_leaves_because_it_is_old() {
+    let table = "t_outbox_requeue_any_age";
+    let (pg, outbox) = flat_table(table).await;
+    let pool = pg.pool().unwrap();
+    let old = insert_mail(&pg, table, "welcome").await;
+    let recent = insert_mail(&pg, table, "welcome").await;
+    for (id, age) in [(&old, "10 years"), (&recent, "1 minute")] {
+        sqlx::query(&format!(
+            "UPDATE {table} SET status = 'failed', attempts = 6, last_error = 'x',
+               created_at = now() - $2::interval WHERE id = $1::uuid"
+        ))
+        .bind(id)
+        .bind(age)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let day = Duration::from_secs(86_400);
+    let n = outbox
+        .requeue_where(Requeue::within(day).id(old.clone()))
+        .await
+        .unwrap();
+    assert_eq!(n, 0, "an old message is outside the window");
+    let n = outbox
+        .requeue_where(Requeue::any_age().id(old.clone()))
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    let (status, attempts, error, ..) = state(&pg, table, &old).await;
+    assert_eq!((status.as_str(), attempts, error), ("pending", 0, None));
+    assert_eq!(state(&pg, table, &recent).await.0, "failed", "not named");
+
+    // Without an id, any age takes every failed message.
+    let n = outbox.requeue_where(Requeue::any_age()).await.unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(state(&pg, table, &recent).await.0, "pending");
+}

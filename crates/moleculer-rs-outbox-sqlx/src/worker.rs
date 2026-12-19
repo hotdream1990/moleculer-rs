@@ -134,6 +134,7 @@ pub struct Worker {
     keep: Option<Duration>,
     blank_on_skip: Vec<String>,
     claim_where: Vec<&'static str>,
+    skip_where: Vec<(&'static str, String)>,
     runs: Arc<AtomicU64>,
     unhandled_checked: Arc<AtomicU64>,
 }
@@ -154,6 +155,7 @@ impl Worker {
             keep: Some(Duration::from_secs(7 * 24 * 3600)),
             blank_on_skip: Vec::new(),
             claim_where: Vec::new(),
+            skip_where: Vec::new(),
             runs: Arc::new(AtomicU64::new(0)),
             unhandled_checked: Arc::new(AtomicU64::new(0)),
         }
@@ -245,9 +247,28 @@ impl Worker {
     /// It is a `&'static str` on purpose: it is put in SQL as it is, so it can only be a literal of
     /// your code and never data of a user. It cannot have `$` placeholders; use what Postgres has
     /// (`now()`, a column).
+    ///
+    /// A message the condition leaves stays `pending` for ever; to finish it instead, add
+    /// [`skip_where`](Self::skip_where) with the opposite condition.
     #[must_use]
     pub fn claim_where(mut self, condition: &'static str) -> Self {
         self.claim_where.push(condition);
+        self
+    }
+
+    /// Marks as `skipped`, with `reason` as its error, every `pending` message of this worker's
+    /// topics for which this condition on the row (alias `o`) is true, at each look at the table
+    /// and before it takes any: a reset link that has expired, a mail that has waited too long.
+    /// The columns of [`blank_on_skip`](Self::blank_on_skip) are emptied, and a message that was
+    /// tried and waits for its retry is also skipped. It is the other half of
+    /// [`claim_where`](Self::claim_where): `claim_where("o.expires_at > now()")` with
+    /// `skip_where("o.expires_at <= now()", "expired")`. Several calls are each applied.
+    ///
+    /// Like `claim_where`, the condition is a `&'static str` put in SQL as it is, so it can only be
+    /// a literal of your code, and it cannot have `$` placeholders.
+    #[must_use]
+    pub fn skip_where(mut self, condition: &'static str, reason: impl Into<String>) -> Self {
+        self.skip_where.push((condition, reason.into()));
         self
     }
 
@@ -291,6 +312,7 @@ impl Worker {
 
     async fn run(&self, broker: ServiceBroker) -> Result<()> {
         self.recover().await?;
+        self.skip_marked().await?;
         loop {
             let taken = self.claim().await?;
             let full = taken.len() as i64 >= self.batch;
@@ -388,6 +410,46 @@ impl Worker {
             .execute(&pool)
             .await
             .map_db()?;
+        Ok(())
+    }
+
+    /// Skips the `pending` messages that a `skip_where` condition selects.
+    async fn skip_marked(&self) -> Result<()> {
+        if self.skip_where.is_empty() {
+            return Ok(());
+        }
+        let pool = self.outbox.pg.pool()?;
+        let c = self.cols();
+        let topics: Vec<String> = self.handlers.keys().cloned().collect();
+        let any_topic = self.emit_events || self.default_handler.is_some();
+        // A column that only says when a message was sent stays empty for a skipped one.
+        let stamp = if c.stamp_only_sent {
+            String::new()
+        } else {
+            format!(", {} = now()", c.finished_at)
+        };
+        let blank: String = self
+            .blank_on_skip
+            .iter()
+            .map(|column| format!(", {column} = ''"))
+            .collect();
+        for (condition, reason) in &self.skip_where {
+            let sql = format!(
+                "UPDATE {t} o SET {status} = 'skipped', {last_error} = $3{stamp}{blank}
+                 WHERE o.{status} = 'pending' AND ($1 OR o.{topic} = ANY($2)) AND ({condition})",
+                t = self.outbox.table,
+                status = c.status,
+                last_error = c.last_error,
+                topic = c.topic,
+            );
+            sqlx::query(&sql)
+                .bind(any_topic)
+                .bind(&topics)
+                .bind(reason)
+                .execute(&pool)
+                .await
+                .map_db()?;
+        }
         Ok(())
     }
 
