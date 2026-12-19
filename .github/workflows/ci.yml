@@ -44,6 +44,35 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --workspace --all-features
 
+  postgres:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: pw
+          POSTGRES_DB: app
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The tests of the Postgres crates that `test` skips because they need a database.
+      - run: >-
+          cargo test --all-features
+          -p moleculer-rs-sqlx -p moleculer-rs-cron-sqlx -p moleculer-rs-outbox-sqlx
+          -p moleculer-rs-jobs-sqlx -p moleculer-rs-rate-limit-sqlx
+          -- --ignored
+        env:
+          TEST_DATABASE_URL: postgres://postgres:pw@127.0.0.1:5432/app
+
   msrv:
     runs-on: ubuntu-24.04
     steps:
