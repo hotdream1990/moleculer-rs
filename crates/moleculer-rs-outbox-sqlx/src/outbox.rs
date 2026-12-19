@@ -204,7 +204,7 @@ impl Outbox {
              WHERE (o.{status} IN ('failed', 'skipped'){tried})
                AND ($1::text IS NULL OR o.{id} = $1::text::{id_type})
                AND ($2::text IS NULL OR o.{topic} = $2)
-               AND o.{created} > now() - make_interval(secs => $3){filters}",
+               AND ($3::float8 IS NULL OR o.{created} > now() - make_interval(secs => $3)){filters}",
             t = self.table,
             status = c.status,
             attempts = c.attempts,
@@ -219,7 +219,7 @@ impl Outbox {
         let mut query = sqlx::query(&sql)
             .bind(request.id)
             .bind(request.topic)
-            .bind(request.within.as_secs_f64());
+            .bind(request.within.map(|within| within.as_secs_f64()));
         for value in values {
             query = query.bind(value);
         }

@@ -4,10 +4,11 @@ use std::time::Duration;
 
 /// A request to put messages back in the queue; give it to
 /// [`Outbox::requeue_where`](crate::Outbox::requeue_where). It takes the `failed` and `skipped`
-/// messages created within a time, narrowed by what you add.
+/// messages created within a time (or of any age, see [`any_age`](Self::any_age)), narrowed by what
+/// you add.
 #[derive(Debug, Clone)]
 pub struct Requeue {
-    pub(crate) within: Duration,
+    pub(crate) within: Option<Duration>,
     pub(crate) id: Option<String>,
     pub(crate) topic: Option<String>,
     pub(crate) pending_tried: bool,
@@ -18,11 +19,21 @@ impl Requeue {
     /// Messages created within `within`, so that an old backlog is not sent by mistake.
     pub fn within(within: Duration) -> Self {
         Self {
-            within,
+            within: Some(within),
             id: None,
             topic: None,
             pending_tried: false,
             filters: Vec::new(),
+        }
+    }
+
+    /// Messages of any age. For a request that names one message ([`id`](Self::id)), or that is
+    /// narrowed enough by [`filter`](Self::filter), where the age says nothing; without such a
+    /// narrowing it brings back the whole backlog of failed messages.
+    pub fn any_age() -> Self {
+        Self {
+            within: None,
+            ..Self::within(Duration::ZERO)
         }
     }
 
