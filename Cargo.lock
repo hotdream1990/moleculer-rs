@@ -2890,7 +2890,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-cron"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "croner",
@@ -2901,7 +2901,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-cron-sqlx"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-cron",
@@ -2923,7 +2923,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-jobs"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "fastrand",
  "moleculer-rs-core",
@@ -2933,7 +2933,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-jobs-sqlx"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-jobs",
@@ -2953,7 +2953,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-mail"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "lettre",
  "moleculer-rs-core",
@@ -3008,7 +3008,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-rate-limit-sqlx"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-sqlx",
@@ -3019,7 +3019,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-sqlx"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "moleculer-rs-core",
  "sqlx",
@@ -3029,7 +3029,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-storage"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "moleculer-rs-core",
  "serde",
@@ -3038,7 +3038,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-storage-s3"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aws-sdk-s3",
  "moleculer-rs-core",
