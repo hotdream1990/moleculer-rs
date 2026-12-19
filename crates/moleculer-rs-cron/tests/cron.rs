@@ -179,3 +179,79 @@ async fn with_a_lock_a_slot_runs_on_one_node_only() {
         "a job ran only when its node won the slot"
     );
 }
+
+#[tokio::test]
+async fn a_long_run_sees_the_shutdown_and_ends_early() {
+    let (started, ended_early, ran_to_the_end) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let (s, e, r) = (started.clone(), ended_early.clone(), ran_to_the_end.clone());
+    let cron = Cron::new().job(Job::every_with_shutdown(
+        "sweep",
+        Duration::from_millis(50),
+        move |_b, shutdown| {
+            let (s, e, r) = (s.clone(), e.clone(), r.clone());
+            async move {
+                s.fetch_add(1, SeqCst);
+                assert!(!shutdown.is_stopping());
+                tokio::select! {
+                    () = shutdown.stopped() => {
+                        assert!(shutdown.is_stopping());
+                        e.fetch_add(1, SeqCst);
+                    }
+                    () = sleep(20_000) => {
+                        r.fetch_add(1, SeqCst);
+                    }
+                }
+                Ok(())
+            }
+        },
+    ));
+    let broker = node("c4", cron);
+    broker.start().await.unwrap();
+    sleep(300).await;
+    assert_eq!(started.load(SeqCst), 1, "the run is still going");
+    let before = std::time::Instant::now();
+    broker.stop().await.unwrap();
+    assert!(
+        before.elapsed() < Duration::from_secs(3),
+        "stop waited {:?} for a run that could end",
+        before.elapsed()
+    );
+    assert_eq!(
+        (ended_early.load(SeqCst), ran_to_the_end.load(SeqCst)),
+        (1, 0)
+    );
+}
+
+#[tokio::test]
+async fn a_run_that_polls_is_stopping_and_a_cron_expression_take_the_shutdown_too() {
+    assert!(Job::at_with_shutdown("x", "not a cron", |_b, _s| async { Ok(()) }).is_err());
+    let (laps, finished) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (l, f) = (laps.clone(), finished.clone());
+    let job = Job::at_with_shutdown("loop", "*/1 * * * * *", move |_b, shutdown| {
+        let (l, f) = (l.clone(), f.clone());
+        async move {
+            while !shutdown.is_stopping() {
+                l.fetch_add(1, SeqCst);
+                sleep(20).await;
+            }
+            f.fetch_add(1, SeqCst);
+            Ok(())
+        }
+    })
+    .unwrap()
+    .run_on_start();
+    let broker = node("c5", Cron::new().job(job));
+    broker.start().await.unwrap();
+    sleep(200).await;
+    assert!(laps.load(SeqCst) >= 3);
+    broker.stop().await.unwrap();
+    assert_eq!(
+        finished.load(SeqCst),
+        1,
+        "the loop left when the service stopped"
+    );
+}

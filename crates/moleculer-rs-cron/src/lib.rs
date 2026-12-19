@@ -23,7 +23,9 @@
 //!
 //! A job never overlaps itself: the next run waits for the one that is running. A run that fails
 //! or panics is logged and the job goes on. When the broker stops, running jobs are let finish
-//! (up to [`Cron::stop_timeout`]) and no new run starts.
+//! (up to [`Cron::stop_timeout`]) and no new run starts. A run that can be long takes a
+//! [`Shutdown`] ([`Job::every_with_shutdown`], [`Job::at_with_shutdown`]) and ends early when the
+//! service stops.
 //!
 //! On several nodes, every node runs the job unless a [`CronLock`] says that another node took
 //! this run.
@@ -32,6 +34,6 @@ mod job;
 mod lock;
 mod runner;
 
-pub use job::{Handler, Job};
+pub use job::{Handler, Job, Shutdown};
 pub use lock::{CronLock, LockFuture};
 pub use runner::Cron;
