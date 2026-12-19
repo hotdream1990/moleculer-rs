@@ -1,10 +1,13 @@
 // Ported from moleculerjs/moleculer src/transit.js (requests, responses, ping)
 
 use std::{
+    cell::Cell,
     future::Future,
     panic::{self, AssertUnwindSafe},
+    pin::Pin,
     sync::{Arc, atomic::Ordering},
-    time::Duration,
+    task::{Context as TaskContext, Waker},
+    time::{Duration, Instant},
 };
 
 use serde_json::{Map, Value, json};
@@ -15,6 +18,7 @@ use crate::{
     ActionHandler, BoxFuture, Context, Error, Meta, Result, ServiceBroker, Visibility,
     dispatch::{CatchPanic, panicked},
     packets::{PacketType, PingPacket, RequestPacket, ResponsePacket},
+    registry::ActionEndpoint,
     stream::Stream,
 };
 
@@ -244,6 +248,7 @@ impl ServiceBroker {
                     },
                 ),
         };
+        let mut endpoint = None;
         let answer: BoxFuture<Result<Value>> = match local {
             Ok(ep) => {
                 let ctx = Context {
@@ -270,7 +275,9 @@ impl ServiceBroker {
                     deadline: None,
                 };
                 // The handler starts now, in the transporter's task: its panic must not end it.
-                match panic::catch_unwind(AssertUnwindSafe(|| (ep.handler)(ctx))) {
+                let started = panic::catch_unwind(AssertUnwindSafe(|| (ep.handler)(ctx)));
+                endpoint = Some(ep);
+                match started {
                     Ok(answer) => answer,
                     Err(payload) => {
                         let err = panicked(payload);
@@ -281,7 +288,7 @@ impl ServiceBroker {
             Err(err) => Box::pin(async move { Err(err) }),
         };
         let broker = self.clone();
-        tokio::spawn(async move {
+        spawn_after_first_poll(endpoint.as_deref(), async move {
             // As a throw does in Moleculer, a panic answers with an error instead of leaving
             // the caller to wait for its timeout.
             let result = match CatchPanic(answer).await {
@@ -364,5 +371,56 @@ impl ServiceBroker {
         transit
             .publish(PacketType::Pong, Some(&ping.sender), &pong)
             .await
+    }
+}
+
+/// A timed first poll longer than this is slow.
+const SLOW_FIRST_POLL: Duration = Duration::from_micros(100);
+/// Timed polls in a row that must be slow to mark an action: one can be a preempted thread.
+const SLOW_IN_A_ROW: u8 = 4;
+/// One first poll in this many, per thread, is timed.
+const TIME_EVERY: u32 = 8;
+
+thread_local! {
+    static POLLS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Runs `work` up to its first wait on the caller and spawns it only if it is still pending.
+/// An answer that is ready at once then costs no task and no wake-up of another worker.
+/// The noop waker is safe: a spawned task is polled again from the start, which finds whatever
+/// became ready since.
+///
+/// A handler that computes for long before its first wait would hold the transporter's task
+/// and lose the parallelism of the workers, so some first polls are timed, and a few slow ones
+/// in a row make `endpoint` spawn its requests as before.
+fn spawn_after_first_poll(
+    endpoint: Option<&ActionEndpoint>,
+    work: impl Future<Output = ()> + Send + 'static,
+) {
+    if endpoint.is_some_and(|ep| ep.slow.load(Ordering::Relaxed) >= SLOW_IN_A_ROW) {
+        tokio::spawn(work);
+        return;
+    }
+    let timed = POLLS.with(|polls| {
+        let n = polls.get().wrapping_add(1);
+        polls.set(n);
+        n % TIME_EVERY == 0
+    });
+    let started = timed.then(Instant::now);
+    let mut work: Pin<Box<_>> = Box::pin(work);
+    let pending = work
+        .as_mut()
+        .poll(&mut TaskContext::from_waker(Waker::noop()))
+        .is_pending();
+    if let (Some(ep), Some(started)) = (endpoint, started) {
+        let slow = ep.slow.load(Ordering::Relaxed);
+        if started.elapsed() > SLOW_FIRST_POLL {
+            ep.slow.store(slow + 1, Ordering::Relaxed);
+        } else if slow != 0 {
+            ep.slow.store(0, Ordering::Relaxed);
+        }
+    }
+    if pending {
+        tokio::spawn(work);
     }
 }

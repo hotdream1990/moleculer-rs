@@ -26,6 +26,10 @@ the process may use (`TOKIO_WORKER_THREADS`, or `worker_threads` on the runtime 
 process, at more CPU per request: on 2 CPUs about 25 percent more database calls per second than one thread, and on
 a 14-core machine twice the calls per second of the `list12` test, at 1.4 to 3 times the CPU per request.
 
+An action whose handler answers without waiting is run on the task that read the request, so it costs no task of
+its own and no wake-up of another worker. One that computes for more than about 100 microseconds before its first
+`.await` goes back to a task of its own, so CPU-heavy actions still spread over the workers.
+
 What to watch on one thread:
 
 - A blocking call stops the whole process: every call and the heartbeats. Use async drivers (such as sqlx), and
@@ -48,6 +52,10 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
   and on macOS alike; the more of the call is building and dropping `Value` trees, the bigger the gain.
 - The benchmark in [bench](../bench) sends tiny echo calls, and there glibc's allocator was faster. Measure your
   own service with both.
+- On the multi-thread runtime, glibc's allocator also loses time to lock contention when one thread frees what
+  another allocated. On Linux with two workers (tiny echo calls, with and without a wait in the handler), jemalloc
+  (`tikv-jemallocator`) used 25 to 30 percent less CPU than glibc, and mimalloc did not help there. On one thread
+  mimalloc and jemalloc were about equal.
 
 ## Build replies without copying
 
