@@ -59,12 +59,17 @@ impl Transporter for Fake {
     }
 
     fn publish(&self, topic: String, data: Vec<u8>) -> BoxFuture<Result<()>> {
-        // Copied out so handlers may publish without holding the bus.
-        let subscribers = lock().get(&topic).cloned().unwrap_or_default();
-        for (_, kind, incoming) in subscribers {
-            incoming(kind, &data);
-        }
-        Box::pin(async { Ok(()) })
+        // Delivered when the future is polled, as the other transporters send, so a caller
+        // that registers the answer before it awaits the send is ready for a reply that comes
+        // back at once.
+        Box::pin(async move {
+            // Copied out so handlers may publish without holding the bus.
+            let subscribers = lock().get(&topic).cloned().unwrap_or_default();
+            for (_, kind, incoming) in subscribers {
+                incoming(kind, &data);
+            }
+            Ok(())
+        })
     }
 
     fn disconnect(&self) -> BoxFuture<Result<()>> {
