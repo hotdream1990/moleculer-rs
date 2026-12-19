@@ -13,7 +13,7 @@ use crate::{
     on_error::OnError,
     pattern::Mask,
     query::decode_strict,
-    rate_limit::Limiter,
+    rate_limit::RateLimiter,
     request::log_opt,
     settings::{
         AfterCall, Authenticate, Authorize, BeforeCall, BodyParsers, Cors, MappingPolicy,
@@ -32,7 +32,8 @@ pub(crate) struct Route {
     pub parsers: BodyParsers,
     pub call_options: Option<CallOptions>,
     pub cors: Option<Cors>,
-    pub limiter: Option<Limiter>,
+    /// Limits counted before `authenticate`, and after `authorize` (those with `ctx_key`).
+    pub limiters: Vec<RateLimiter>,
     pub before: Option<BeforeCall>,
     pub after: Option<AfterCall>,
     pub authenticate: Option<Authenticate>,
@@ -195,7 +196,13 @@ fn compile(cfg: &RouteConfig, settings: &Settings, path: &str) -> Route {
         .rate_limit
         .clone()
         .or_else(|| settings.rate_limit.clone());
-    let limit_key = limit.as_ref().is_some_and(|l| l.key.is_some());
+    let limits: Vec<crate::RateLimit> = limit
+        .into_iter()
+        .chain(cfg.rate_limits.iter().cloned())
+        .collect();
+    let limit_key = limits
+        .iter()
+        .any(|l| l.key.is_some() || l.ctx_key.is_some());
     Route {
         name: cfg.name.clone(),
         path: path.to_owned(),
@@ -206,7 +213,7 @@ fn compile(cfg: &RouteConfig, settings: &Settings, path: &str) -> Route {
         parsers: cfg.body_parsers.clone(),
         call_options: cfg.call_options.clone(),
         cors: cors::resolve(settings.cors.as_ref(), cfg.cors.as_ref()),
-        limiter: limit.map(Limiter::new),
+        limiters: limits.into_iter().map(RateLimiter::new).collect(),
         before: cfg.before.clone(),
         after: cfg.after.clone(),
         authenticate: cfg.authenticate.clone(),

@@ -36,6 +36,9 @@ pub struct RouteConfig {
     pub cors: Option<Cors>,
     /// Route rate limit, over the global one.
     pub rate_limit: Option<RateLimit>,
+    /// More limits that apply to this route as well, each with its own key, window and limit
+    /// (e.g. per user and per address). All are counted; the request fails if any is over.
+    pub rate_limits: Vec<RateLimit>,
     /// Limits of `multipart:` aliases (moleculer-web's `busboyConfig`).
     pub busboy_config: BusboyConfig,
     /// `ETag` of the responses of this route; `None` takes the global setting.
@@ -72,6 +75,7 @@ impl RouteConfig {
             call_options: None,
             cors: None,
             rate_limit: None,
+            rate_limits: Vec::new(),
             busboy_config: BusboyConfig::default(),
             etag: None,
             auto_aliases: false,
