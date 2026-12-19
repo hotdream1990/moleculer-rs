@@ -44,6 +44,12 @@ impl PgCronLock {
     /// in a migration: `(job text, slot bigint, claimed_at timestamptz, PRIMARY KEY (job, slot))`.
     pub async fn ensure_table(&self) -> Result<()> {
         let pool = self.pg.pool()?;
+        // One node at a time: two `CREATE TABLE IF NOT EXISTS` at once can fail on a new database.
+        let mut tx = pool.begin().await.map_db()?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('moleculer-rs:ensure:cron_claims'))")
+            .execute(&mut *tx)
+            .await
+            .map_db()?;
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS cron_claims (
                job text NOT NULL,
@@ -52,10 +58,10 @@ impl PgCronLock {
                PRIMARY KEY (job, slot)
              )",
         )
-        .execute(&pool)
+        .execute(&mut *tx)
         .await
         .map_db()?;
-        Ok(())
+        tx.commit().await.map_db()
     }
 }
 
