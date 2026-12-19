@@ -2801,7 +2801,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "moleculer-rs-cacher-redis",
  "moleculer-rs-core",
@@ -2997,7 +2997,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-outbox-sqlx"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-cron",
