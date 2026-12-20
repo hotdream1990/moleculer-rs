@@ -42,6 +42,27 @@ pub struct ClusterNode {
 
 /// Handle on the node table for transporters that discover nodes themselves.
 /// Holds the broker weakly: calls do nothing once it is dropped.
+///
+/// # For transporter authors
+///
+/// This handle is for code that writes a transporter or a discoverer, not for services. Every
+/// method is part of the stable API from 1.0 on. The methods fall into four groups:
+///
+/// - **Connection**: [`connection_lost`](Self::connection_lost),
+///   [`reconnected`](Self::reconnected), [`transporter_error`](Self::transporter_error),
+///   [`transporter_error_of`](Self::transporter_error_of).
+/// - **Reading the table**: [`node_id`](Self::node_id), [`namespace`](Self::namespace),
+///   [`nodes`](Self::nodes), [`node`](Self::node), [`node_info`](Self::node_info),
+///   [`local_info`](Self::local_info), [`heartbeat_times`](Self::heartbeat_times).
+/// - **Feeding the table** (any discovery): [`process_info`](Self::process_info),
+///   [`disconnected`](Self::disconnected),
+///   [`disconnected_unexpectedly`](Self::disconnected_unexpectedly),
+///   [`heartbeat`](Self::heartbeat), [`beat`](Self::beat) (Redis and etcd discoverers).
+/// - **TCP gossip**, which the `Tcp` transporter uses: [`add_offline_node`](Self::add_offline_node),
+///   [`update_address`](Self::update_address), [`set_udp_address`](Self::set_udp_address),
+///   [`set_seq`](Self::set_seq), [`set_local_port`](Self::set_local_port),
+///   [`encode`](Self::encode), [`decode`](Self::decode). A transporter with another kind of
+///   discovery does not need them.
 #[derive(Clone)]
 pub struct Cluster(Weak<Inner>);
 
