@@ -1,0 +1,20 @@
+# The same decisions as deny.toml, for `cargo audit`. Unlike cargo-deny, which checks the packages that
+# are built, `cargo audit` reads every package of Cargo.lock, so it also reports two that nothing builds.
+[advisories]
+ignore = [
+    # In Cargo.lock only: sqlx lists sqlx-mysql and sqlx-sqlite, but no feature of this workspace builds
+    # them (`cargo tree -i rsa --all-features --target all` prints nothing). cargo-deny does not report
+    # them; if a feature ever builds them, it will.
+    "RUSTSEC-2023-0071", # rsa, through sqlx-mysql
+    "RUSTSEC-2026-0459", # libsqlite3-sys, through sqlx-sqlite
+    # Accepted in deny.toml, with the reasons there.
+    "RUSTSEC-2026-0543", # chrono is unmaintained
+    "RUSTSEC-2026-0620", # curve25519-dalek, AVX-512 backend (nightly only)
+    "RUSTSEC-2026-0049", # rustls-webpki 0.102 through rumqttc, an error type only
+    "RUSTSEC-2026-0098",
+    "RUSTSEC-2026-0099",
+    "RUSTSEC-2026-0104",
+    "RUSTSEC-2026-0382",
+    # rustls-pemfile is unmaintained, no vulnerability; rumqttc (mqtt-tls) is its only user and has not moved yet.
+    "RUSTSEC-2025-0134",
+]
