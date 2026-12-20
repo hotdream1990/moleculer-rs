@@ -4,6 +4,17 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.9.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.8.3...v0.9.0) - 2026-12-20
+
+### Added
+
+- *(transmit)* [**breaking**] give codec failures a type and Compression a threshold setter
+- [**breaking**] move the facade, the CLI and the plugins to the 0.9 API, seal BrokerBuilderEnv
+
+### Other
+
+- document the transporter surface of Cluster and the macros and facade pairing
+
 The API changes shape so that later releases do not break it: the options structs, the data structs and the enums that may grow are `#[non_exhaustive]`, and every options struct has chained setters. Behavior, defaults, error names, metric names and the wire format do not change. `moleculer-rs-core`, `moleculer-rs-web`, `moleculer-rs-transporter-tcp`, `moleculer-rs-transmit` and `moleculer-rs` (0.9.0) take a new minor version; [docs/migrating-to-0.9.md](docs/migrating-to-0.9.md) lists the old and the new form of each change.
 
 ### Added

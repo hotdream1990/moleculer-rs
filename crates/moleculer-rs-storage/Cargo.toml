@@ -5,7 +5,7 @@ readme = "README.md"
 keywords = ["microservices", "moleculer", "storage", "files", "upload"]
 categories = ["network-programming", "asynchronous", "filesystem"]
 # Own version, not the workspace one: a crate is raised only when it changes.
-version = "0.1.1"
+version = "0.1.2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
