@@ -36,6 +36,12 @@ failed than with a ping before every query).
   a restart and sits next to its database.
 - `test_before_acquire: false` never pings: after a restart each dead connection fails one query.
 - Keep `idle_timeout` below the time after which the network drops idle connections.
+- `test_after_idle` only works below `min(idle_timeout, max_lifetime)` (30 s with the defaults):
+  the pool's upkeep puts every idle connection back that often, which restarts its idle time, so
+  a connection is never seen idle for longer. A threshold at or above that never pings, and each
+  connection the server closed fails one query. Use 1 to 5 s; for a higher one raise
+  `idle_timeout` above it, or use `None` to ping every time. The pool logs a warning when it opens
+  with a threshold it cannot reach.
 
 ## Events and metrics
 

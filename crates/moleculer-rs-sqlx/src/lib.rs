@@ -24,6 +24,13 @@
 //! service that must not lose a query to a restart), or `test_before_acquire` to false to never
 //! ping.
 //!
+//! The threshold only works below `min(idle_timeout, max_lifetime)` (30 s with the defaults): the
+//! upkeep of the pool puts every idle connection back that often, which restarts its idle time,
+//! so a connection is never seen idle for longer. A threshold at or above that never pings, and a
+//! connection the server closed fails its query. Use 1 to 5 s; for a higher one raise
+//! `idle_timeout` above it, or use `None`. The pool logs a warning when it opens with a threshold
+//! it cannot reach.
+//!
 //! # Events and metrics
 //!
 //! The mixin [`Pg::service`] tells the broker how the database is doing, as the transporter does.
