@@ -30,13 +30,11 @@ pub async fn call(
     if let Some(file) = &p.load {
         p.params = merge(load_params(action, file)?, p.params)?;
     }
-    let opts = CallOptions {
-        meta: Some(p.meta).filter(|m| !m.is_empty()),
-        node_id: node.or(p.node),
-        timeout: p.timeout,
-        retries: p.retries,
-        ..CallOptions::default()
-    };
+    let mut opts = CallOptions::default();
+    opts.meta = Some(p.meta).filter(|m| !m.is_empty());
+    opts.node_id = node.or(p.node);
+    opts.timeout = p.timeout;
+    opts.retries = p.retries;
     wait_for_action(broker, action, opts.timeout.unwrap_or(DEFAULT_CALL_WAIT)).await;
     match broker.call_with(action, p.params, opts).await {
         Ok(res) => {
@@ -67,11 +65,8 @@ pub async fn emit(
         broadcast: flagged,
         ..
     } = flags::parse(words)?;
-    let opts = EventOptions {
-        groups,
-        meta: Some(meta).filter(|m| !m.is_empty()),
-        ..EventOptions::default()
-    };
+    let mut opts = EventOptions::default().groups(groups);
+    opts.meta = Some(meta).filter(|m| !m.is_empty());
     let sent = match broadcast || flagged {
         true => broker.broadcast_with(event, params, opts).await,
         false => broker.emit_with(event, params, opts).await,

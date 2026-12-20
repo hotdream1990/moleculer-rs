@@ -51,7 +51,9 @@ use crate::transporter_from_url;
 /// units of Moleculer: milliseconds, except `heartbeatInterval`, `heartbeatTimeout`,
 /// `circuitBreaker.windowTime`, `registry.strategyOptions.pingInterval`,
 /// `registry.discoverer.cleanOfflineNodesTimeout` and `cacher.options.ttl`, which are seconds.
-pub trait BrokerBuilderEnv: Sized {
+///
+/// The trait is sealed: only [`BrokerBuilder`] implements it, so methods may be added.
+pub trait BrokerBuilderEnv: Sized + sealed::Sealed {
     /// A builder with the options of the environment variables, and of the file that
     /// `MOLECULER_CONFIG` names. A value that does not fit its option is an error that names
     /// the variable or the key; the message masks the credentials of a URL and the value of a
@@ -65,6 +67,12 @@ pub trait BrokerBuilderEnv: Sized {
     /// Applies the JSON file at `path`, then the environment variables over it, over the
     /// options already set. `MOLECULER_CONFIG` is not read.
     fn with_config_file(self, path: impl AsRef<Path>) -> Result<Self>;
+}
+
+mod sealed {
+    pub trait Sealed {}
+
+    impl Sealed for super::BrokerBuilder {}
 }
 
 impl BrokerBuilderEnv for BrokerBuilder {
@@ -566,10 +574,7 @@ fn timing(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
 
 fn fault_tolerance(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
     // Off unless enabled, as in Moleculer's defaults.
-    let mut retry = RetryPolicy {
-        enabled: false,
-        ..RetryPolicy::default()
-    };
+    let mut retry = RetryPolicy::default().enabled(false);
     let mut set = false;
     if let Some(on) = env.flag("retryPolicy.enabled")? {
         (retry.enabled, set) = (on, true);
@@ -590,10 +595,7 @@ fn fault_tolerance(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder>
         b = b.retry_policy(retry);
     }
 
-    let mut breaker = CircuitBreaker {
-        enabled: false,
-        ..CircuitBreaker::default()
-    };
+    let mut breaker = CircuitBreaker::default().enabled(false);
     let mut set = false;
     if let Some(on) = env.flag("circuitBreaker.enabled")? {
         (breaker.enabled, set) = (on, true);
@@ -614,10 +616,7 @@ fn fault_tolerance(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder>
         b = b.circuit_breaker(breaker);
     }
 
-    let mut bulkhead = Bulkhead {
-        enabled: false,
-        ..Bulkhead::default()
-    };
+    let mut bulkhead = Bulkhead::default().enabled(false);
     let mut set = false;
     if let Some(on) = env.flag("bulkhead.enabled")? {
         (bulkhead.enabled, set) = (on, true);
@@ -680,27 +679,29 @@ fn strategy(env: &mut Env) -> Result<Option<Strategy>> {
         "random" => Strategy::Random,
         "cpuusage" => {
             let o = CpuUsageOptions::default();
-            Strategy::CpuUsage(CpuUsageOptions {
-                sample_count: sample_count.unwrap_or(o.sample_count),
-                low_cpu_usage: low_cpu.unwrap_or(o.low_cpu_usage),
-            })
+            Strategy::CpuUsage(
+                CpuUsageOptions::default()
+                    .sample_count(sample_count.unwrap_or(o.sample_count))
+                    .low_cpu_usage(low_cpu.unwrap_or(o.low_cpu_usage)),
+            )
         }
         "latency" => {
             let o = LatencyOptions::default();
-            Strategy::Latency(LatencyOptions {
-                sample_count: sample_count.unwrap_or(o.sample_count),
-                low_latency: low_latency.unwrap_or(o.low_latency),
-                collect_count: collect_count.unwrap_or(o.collect_count),
-                ping_interval: ping_interval.unwrap_or(o.ping_interval),
-            })
+            Strategy::Latency(
+                LatencyOptions::default()
+                    .sample_count(sample_count.unwrap_or(o.sample_count))
+                    .low_latency(low_latency.unwrap_or(o.low_latency))
+                    .collect_count(collect_count.unwrap_or(o.collect_count))
+                    .ping_interval(ping_interval.unwrap_or(o.ping_interval)),
+            )
         }
         "shard" => {
             let o = ShardOptions::default();
-            Strategy::Shard(ShardOptions {
-                key: shard_key.unwrap_or(o.key),
-                vnodes: vnodes.unwrap_or(o.vnodes),
-                ring_size: ring_size.or(o.ring_size),
-            })
+            let mut shard = ShardOptions::default()
+                .key(shard_key.unwrap_or(o.key))
+                .vnodes(vnodes.unwrap_or(o.vnodes));
+            shard.ring_size = ring_size.or(o.ring_size);
+            Strategy::Shard(shard)
         }
         _ => {
             return Err(invalid(

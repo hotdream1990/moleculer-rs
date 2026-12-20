@@ -39,10 +39,7 @@ fn failure(err: &Error, started: Instant) -> Value {
 async fn call_through(ctx: Context) -> Result<Value> {
     let p = &ctx.params;
     let timeout = Duration::from_millis(p["timeout"].as_u64().unwrap_or(30_000));
-    let opts = CallOptions {
-        timeout: Some(timeout),
-        ..Default::default()
-    };
+    let opts = CallOptions::default().timeout(timeout);
     let started = Instant::now();
     let res = ctx
         .call_with(

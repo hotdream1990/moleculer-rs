@@ -22,10 +22,7 @@ fn drain(log: &Log) -> Value {
 }
 
 fn groups(names: &[&str]) -> EventOptions {
-    EventOptions {
-        groups: names.iter().map(|g| (*g).to_owned()).collect(),
-        ..Default::default()
-    }
+    EventOptions::default().groups(names.iter().copied())
 }
 
 /// Every service of the parity checks.
@@ -121,11 +118,7 @@ fn error_service() -> Service {
         tokio::time::sleep(Duration::from_millis(300)).await;
         Ok(true)
     });
-    let bulkhead = Bulkhead {
-        concurrency: 1,
-        max_queue_size: 1,
-        ..Default::default()
-    };
+    let bulkhead = Bulkhead::default().concurrency(1).max_queue_size(1);
     Service::new("rust-err")
         .action(slow.bulkhead(bulkhead))
         .action(Action::new("panic", |ctx: Context| async move {

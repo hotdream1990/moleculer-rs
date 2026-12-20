@@ -16,7 +16,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use moleculer_rs_core::{Exporter, Map, SpanData, Value, flatten_tags};
+use moleculer_rs_core::{Exporter, Map, SpanData, Value};
 use opentelemetry::{
     Context, Key, KeyValue,
     trace::{
@@ -131,6 +131,28 @@ where
     fn stop(&self) {
         self.live().clear();
     }
+}
+
+/// Flattens nested tags to one level: `{"a": {"b": 1}}` becomes `{"a.b": 1}`.
+fn flatten_tags(tags: &Map<String, Value>) -> Map<String, Value> {
+    fn flatten_into(out: &mut Map<String, Value>, path: &str, tags: &Map<String, Value>) {
+        for (key, value) in tags {
+            let name = if path.is_empty() {
+                key.clone()
+            } else {
+                format!("{path}.{key}")
+            };
+            match value {
+                Value::Object(map) => flatten_into(out, &name, map),
+                other => {
+                    out.insert(name, other.clone());
+                }
+            }
+        }
+    }
+    let mut out = Map::new();
+    flatten_into(&mut out, "", tags);
+    out
 }
 
 fn attributes(tags: &Map<String, Value>) -> Vec<KeyValue> {

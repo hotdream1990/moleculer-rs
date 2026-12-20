@@ -147,11 +147,9 @@ fn tcp_options(url: &str) -> TcpOptions {
         .filter(|u| !u.is_empty())
         .map(str::to_owned)
         .collect();
-    TcpOptions {
-        udp_discovery: urls.is_empty(),
-        urls,
-        ..TcpOptions::default()
-    }
+    TcpOptions::default()
+        .udp_discovery(urls.is_empty())
+        .urls(urls)
 }
 
 /// Starts the CLI node and gives the cluster time to answer.

@@ -152,9 +152,7 @@ fn tcp_options(url: &str) -> crate::tcp::TcpOptions {
         .filter(|node| !node.is_empty())
         .map(str::to_owned)
         .collect();
-    crate::tcp::TcpOptions {
-        udp_discovery: urls.is_empty(),
-        urls,
-        ..crate::tcp::TcpOptions::default()
-    }
+    crate::tcp::TcpOptions::default()
+        .udp_discovery(urls.is_empty())
+        .urls(urls)
 }

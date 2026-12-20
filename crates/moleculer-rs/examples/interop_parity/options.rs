@@ -46,10 +46,7 @@ fn options_service() -> Service {
     let broken = Action::new("broken", |_ctx: Context| async {
         Err::<Value, _>(Error::client("broken", "BROKEN"))
     });
-    let sharded = Strategy::Shard(ShardOptions {
-        key: "id".into(),
-        ..Default::default()
-    });
+    let sharded = Strategy::Shard(ShardOptions::default().key("id"));
     Service::new("rust-opt")
         // A failed handler answers the fallback to a caller on another node.
         .action(
@@ -74,21 +71,14 @@ fn equivalent_service() -> Service {
     let full = Action::new("full", |_ctx: Context| async { Ok(1) })
         .params(json!({ "n": "number" }))
         .timeout(Duration::from_millis(1000))
-        .cache(CacheOptions {
-            enabled: false,
-            ..CacheOptions::new()
-        })
+        .cache(CacheOptions::new().enabled(false))
         .visibility(Visibility::Public)
-        .bulkhead(Bulkhead {
-            concurrency: 2,
-            max_queue_size: 3,
-            ..Default::default()
-        })
-        .retry_policy(RetryPolicy {
-            retries: 2,
-            delay: Duration::from_millis(10),
-            ..Default::default()
-        })
+        .bulkhead(Bulkhead::default().concurrency(2).max_queue_size(3))
+        .retry_policy(
+            RetryPolicy::default()
+                .retries(2)
+                .delay(Duration::from_millis(10)),
+        )
         .circuit_breaker(CircuitBreaker::default())
         .strategy(Strategy::Random)
         .tracing(HandlerTracing::Off)
@@ -97,11 +87,7 @@ fn equivalent_service() -> Service {
     let grouped = Event::new("rust-eq.ev", |_ctx: Context| async { Ok(()) })
         .group("g1")
         .params(json!({ "n": "number" }))
-        .bulkhead(Bulkhead {
-            concurrency: 2,
-            max_queue_size: 3,
-            ..Default::default()
-        })
+        .bulkhead(Bulkhead::default().concurrency(2).max_queue_size(3))
         .strategy(Strategy::Random)
         .tracing(HandlerTracing::Off);
     Service::new("rust-eq")

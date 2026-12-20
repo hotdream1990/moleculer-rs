@@ -33,10 +33,7 @@ pub async fn run(broker: &ServiceBroker, args: &MetricsArgs) -> Result<(), Strin
     }
     let includes: Vec<&String> = args.filter.iter().collect();
     for id in nodes {
-        let opts = CallOptions {
-            node_id: Some(id.clone()),
-            ..CallOptions::default()
-        };
+        let opts = CallOptions::default().node_id(id.clone());
         match broker
             .call_with("$node.metrics", json!({ "includes": includes }), opts)
             .await

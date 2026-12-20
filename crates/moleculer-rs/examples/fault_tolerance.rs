@@ -57,19 +57,9 @@ fn outcome(res: Result<Value>) -> String {
 async fn main() -> Result<()> {
     let broker = ServiceBroker::builder()
         .node_id("fault-node")
-        .retry_policy(RetryPolicy {
-            delay: Duration::from_millis(50),
-            ..Default::default()
-        })
-        .circuit_breaker(CircuitBreaker {
-            min_request_count: 5,
-            ..Default::default()
-        })
-        .bulkhead(Bulkhead {
-            concurrency: 1,
-            max_queue_size: 1,
-            ..Default::default()
-        })
+        .retry_policy(RetryPolicy::default().delay(Duration::from_millis(50)))
+        .circuit_breaker(CircuitBreaker::default().min_request_count(5))
+        .bulkhead(Bulkhead::default().concurrency(1).max_queue_size(1))
         .service(Flaky {
             calls: AtomicU32::new(0),
         })
@@ -90,10 +80,7 @@ async fn main() -> Result<()> {
     }
 
     // One runs, one waits, the third is rejected.
-    let no_retry = || CallOptions {
-        retries: Some(0),
-        ..Default::default()
-    };
+    let no_retry = || CallOptions::default().retries(0);
     let slow = || broker.call_with("flaky.slow", (), no_retry());
     let (a, b, c) = tokio::join!(slow(), slow(), slow());
     println!("bulkhead: {:?}", [a, b, c].map(outcome));
