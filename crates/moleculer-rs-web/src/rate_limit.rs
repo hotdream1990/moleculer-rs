@@ -117,6 +117,7 @@ impl RateLimitStore for MemoryStore {
 
 /// What a counted hit leaves: the count in the window and when the window ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Usage {
     /// Hits of the key in the window, this one included.
     pub count: u64,

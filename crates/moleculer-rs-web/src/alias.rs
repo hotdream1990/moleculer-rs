@@ -12,6 +12,7 @@ use crate::{
 
 /// How an alias passes the request to its action (the alias `type` of moleculer-web).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AliasKind {
     /// A plain call: `svc.action`.
     Call,

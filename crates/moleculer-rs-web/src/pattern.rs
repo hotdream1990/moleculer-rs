@@ -255,6 +255,7 @@ pub(crate) use moleculer_rs_core::match_pattern as matches;
 /// A whitelist or blacklist entry: a moleculer pattern string, or a custom test such as a
 /// regular expression.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum Mask {
     /// A pattern as `utils.match` reads it.
     Pattern(String),

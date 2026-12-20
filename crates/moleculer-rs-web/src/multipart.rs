@@ -45,7 +45,18 @@ const FIELD_NAME_SIZE: usize = 100;
 /// Behaviour change: busboy leaves `files`, `fields`, `parts` and `file_size` unlimited when unset,
 /// here they default to 10, 100, 200 and 10 MiB. Set `usize::MAX` (`u64::MAX` for `file_size`) to
 /// lift one.
+///
+/// Build it with `BusboyLimits::default()` and the setters; the type is `#[non_exhaustive]`.
+///
+/// ```
+/// use moleculer_rs_web::{BusboyConfig, BusboyLimits};
+///
+/// // At most 3 files of 5 MiB each; the other limits keep their defaults.
+/// let limits = BusboyLimits::default().files(3).file_size(5 * 1024 * 1024);
+/// let config = BusboyConfig::default().limits(limits);
+/// ```
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct BusboyLimits {
     /// Most files; more are skipped. Default 10.
     pub files: Option<usize>,
@@ -76,8 +87,80 @@ pub type LimitHook = Callback<dyn Fn() -> Option<Error> + Send + Sync>;
 /// that went over `fileSize`. Returning an error fails the request with it instead of the 413.
 pub type FileSizeHook = Callback<dyn Fn(&Map<String, Value>) -> Option<Error> + Send + Sync>;
 
+impl BusboyLimits {
+    /// Sets the most files; more are skipped. Default: 10.
+    #[must_use]
+    pub fn files(mut self, count: usize) -> Self {
+        self.files = Some(count);
+        self
+    }
+
+    /// Sets the most non-file fields; more are skipped. Default: 100.
+    #[must_use]
+    pub fn fields(mut self, count: usize) -> Self {
+        self.fields = Some(count);
+        self
+    }
+
+    /// Sets the most parts, files and fields together; more are skipped. Default: 200.
+    #[must_use]
+    pub fn parts(mut self, count: usize) -> Self {
+        self.parts = Some(count);
+        self
+    }
+
+    /// Sets the bytes of one file; more fails the request with 413. Default: 10 MiB.
+    #[must_use]
+    pub fn file_size(mut self, bytes: u64) -> Self {
+        self.file_size = Some(bytes);
+        self
+    }
+
+    /// Sets the bytes of the whole request body; more fails the request with 413. Default: no
+    /// limit besides the others.
+    #[must_use]
+    pub fn body_size(mut self, bytes: u64) -> Self {
+        self.body_size = Some(bytes);
+        self
+    }
+
+    /// Sets the bytes of one field value; more is cut off. Default: 1 MiB.
+    #[must_use]
+    pub fn field_size(mut self, bytes: usize) -> Self {
+        self.field_size = Some(bytes);
+        self
+    }
+
+    /// Sets the bytes of a field name in an urlencoded form; more is cut off. Default: 100.
+    #[must_use]
+    pub fn field_name_size(mut self, bytes: usize) -> Self {
+        self.field_name_size = Some(bytes);
+        self
+    }
+
+    /// Sets the headers read per part; later ones are ignored. Default: 2000.
+    #[must_use]
+    pub fn header_pairs(mut self, count: usize) -> Self {
+        self.header_pairs = Some(count);
+        self
+    }
+}
+
 /// moleculer-web's `busboyConfig`.
+///
+/// Build it with `BusboyConfig::default()` and the setters; the type is `#[non_exhaustive]`.
+///
+/// ```
+/// use moleculer_rs_web::{BusboyConfig, BusboyLimits, errors::payload_too_large};
+///
+/// // Refuse a form with too many files, and accept a request with none.
+/// let config = BusboyConfig::default()
+///     .limits(BusboyLimits::default().files(2))
+///     .on_files_limit(|| Some(payload_too_large(None)))
+///     .empty(true);
+/// ```
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct BusboyConfig {
     /// `onPartsLimit`.
     pub on_parts_limit: Option<LimitHook>,
@@ -94,6 +177,65 @@ pub struct BusboyConfig {
 }
 
 impl BusboyConfig {
+    /// Sets `onPartsLimit`, called once when the parts limit is first exceeded; returning an
+    /// error fails the request with it. Default: none, the extra parts are skipped.
+    #[must_use]
+    pub fn on_parts_limit<F>(mut self, hook: F) -> Self
+    where
+        F: Fn() -> Option<Error> + Send + Sync + 'static,
+    {
+        self.on_parts_limit = Some(Callback::new(Arc::new(hook)));
+        self
+    }
+
+    /// Sets `onFilesLimit`, called once when the files limit is first exceeded; returning an
+    /// error fails the request with it. Default: none, the extra files are skipped.
+    #[must_use]
+    pub fn on_files_limit<F>(mut self, hook: F) -> Self
+    where
+        F: Fn() -> Option<Error> + Send + Sync + 'static,
+    {
+        self.on_files_limit = Some(Callback::new(Arc::new(hook)));
+        self
+    }
+
+    /// Sets `onFieldsLimit`, called once when the fields limit is first exceeded; returning an
+    /// error fails the request with it. Default: none, the extra fields are skipped.
+    #[must_use]
+    pub fn on_fields_limit<F>(mut self, hook: F) -> Self
+    where
+        F: Fn() -> Option<Error> + Send + Sync + 'static,
+    {
+        self.on_fields_limit = Some(Callback::new(Arc::new(hook)));
+        self
+    }
+
+    /// Sets `onFileSizeLimit`, called with `fieldname`, `filename`, `encoding` and `mimetype` of
+    /// the file that went over `file_size`; returning an error fails the request with it instead
+    /// of the 413. Default: none.
+    #[must_use]
+    pub fn on_file_size_limit<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(&Map<String, Value>) -> Option<Error> + Send + Sync + 'static,
+    {
+        self.on_file_size_limit = Some(Callback::new(Arc::new(hook)));
+        self
+    }
+
+    /// Sets the limits. Default: [`BusboyLimits::default`].
+    #[must_use]
+    pub fn limits(mut self, limits: BusboyLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Sets whether a request without files is accepted. Default: false.
+    #[must_use]
+    pub fn empty(mut self, on: bool) -> Self {
+        self.empty = on;
+        self
+    }
+
     /// This config over `base`, as the `defaultsDeep` of moleculer-web: what is set here wins.
     /// An `empty` set on either side counts.
     pub(crate) fn over(&self, base: &Self) -> Self {

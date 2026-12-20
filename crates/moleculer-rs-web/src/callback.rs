@@ -2,8 +2,15 @@
 
 use std::{fmt, sync::Arc};
 
-/// A user callback; build it with `Callback(Arc::new(|..| ..))`.
-pub struct Callback<F: ?Sized>(pub Arc<F>);
+/// A user callback; build it with `Callback::new(Arc::new(|..| ..))`.
+pub struct Callback<F: ?Sized>(pub(crate) Arc<F>);
+
+impl<F: ?Sized> Callback<F> {
+    /// Wraps a shared closure.
+    pub fn new(inner: Arc<F>) -> Self {
+        Self(inner)
+    }
+}
 
 impl<F: ?Sized> Clone for Callback<F> {
     fn clone(&self) -> Self {

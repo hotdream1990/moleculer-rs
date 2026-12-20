@@ -1,9 +1,14 @@
 //! What a request looks like to hooks, and the CORS, rate limit and body parser options.
+//!
+//! The options types are `#[non_exhaustive]`: build them with `Default::default()` (or `new()`)
+//! and the setters, or assign a public field on a value. A struct literal, or
+//! `..Default::default()`, does not compile outside this crate.
 
 use super::*;
 
 /// What a hook sees of the HTTP request being routed.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Request {
     /// HTTP method.
     pub method: String,
@@ -41,16 +46,17 @@ pub struct Request {
 pub(crate) type Hook<T> =
     Arc<dyn Fn(Context, Arc<Request>, Value) -> BoxFuture<Result<T>> + Send + Sync>;
 /// `onBeforeCall`: gets the params and returns the params to call with.
-pub type BeforeCall = Hook<Value>;
+pub(crate) type BeforeCall = Hook<Value>;
 /// `onAfterCall`: gets the action's response and returns the one to send.
-pub type AfterCall = Hook<Value>;
+pub(crate) type AfterCall = Hook<Value>;
 /// A function alias: gets the params an action alias would pass and returns the response data.
-pub type AliasFn = Hook<Value>;
+pub(crate) type AliasFn = Hook<Value>;
 /// `authenticate`: returns the user, stored in `ctx.meta.user`, or `None` for anonymous.
-pub type Authenticate =
+pub(crate) type Authenticate =
     Arc<dyn Fn(Context, Arc<Request>) -> BoxFuture<Result<Option<Value>>> + Send + Sync>;
 /// `authorize`.
-pub type Authorize = Arc<dyn Fn(Context, Arc<Request>) -> BoxFuture<Result<()>> + Send + Sync>;
+pub(crate) type Authorize =
+    Arc<dyn Fn(Context, Arc<Request>) -> BoxFuture<Result<()>> + Send + Sync>;
 /// Rate limit key of a request; `None` skips the limit.
 pub type RateLimitKey = Arc<dyn Fn(&Request) -> Option<String> + Send + Sync>;
 
@@ -72,6 +78,7 @@ impl std::fmt::Debug for OriginFn {
 /// Changes of the query, the body and the headers reach the rest of the pipeline; the URL path
 /// is already routed.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct MiddlewareCall {
     /// Request context; `ctx.meta` changes reach the action.
     pub ctx: Context,
@@ -84,6 +91,7 @@ pub struct MiddlewareCall {
 }
 
 /// What a middleware decides.
+#[non_exhaustive]
 pub enum Flow {
     /// Go on with the (changed) call, as `next()`.
     Next(MiddlewareCall),
@@ -105,10 +113,11 @@ impl MiddlewareCall {
 
 /// An Express-style `(req, res, next)` function: gets the call, returns it with `next()`, or
 /// answers with `reply(..)`, or fails (like `next(err)`).
-pub type Middleware = Arc<dyn Fn(MiddlewareCall) -> BoxFuture<Result<Flow>> + Send + Sync>;
+pub(crate) type Middleware = Arc<dyn Fn(MiddlewareCall) -> BoxFuture<Result<Flow>> + Send + Sync>;
 
 /// Allowed CORS origins.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum Origin {
     /// A function; the origin is allowed when it returns true.
     Fn(OriginFn),
@@ -119,7 +128,10 @@ pub enum Origin {
 }
 
 /// CORS options; unset fields get moleculer-web's defaults (any origin, the common methods).
+///
+/// Build it with [`Cors::new`] and the setters; the type is `#[non_exhaustive]`.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct Cors {
     /// Allowed origin.
     pub origin: Option<Origin>,
@@ -198,7 +210,22 @@ impl Cors {
 
 /// Rate limit of a route, counted per key in memory. Defaults: 30 requests per minute, no
 /// headers, keyed by the last address of `X-Forwarded-For` or the client address.
+///
+/// Build it with [`RateLimit::default`] and the setters; the type is `#[non_exhaustive]`, so a
+/// struct literal does not compile outside this crate.
+///
+/// ```
+/// use std::time::Duration;
+/// use moleculer_rs_web::RateLimit;
+///
+/// // 100 requests per 10 seconds and client, answered with `Retry-After`.
+/// let limit = RateLimit::default()
+///     .window(Duration::from_secs(10))
+///     .limit(100)
+///     .retry_after(true);
+/// ```
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct RateLimit {
     /// Window length.
     pub window: Duration,
@@ -240,13 +267,85 @@ impl Default for RateLimit {
     }
 }
 
+impl RateLimit {
+    /// Sets the window length. Default: 60 s.
+    #[must_use]
+    pub fn window(mut self, window: Duration) -> Self {
+        self.window = window;
+        self
+    }
+
+    /// Sets the requests allowed per window and key. Default: 30.
+    #[must_use]
+    pub fn limit(mut self, limit: u64) -> Self {
+        self.limit = limit;
+        self
+    }
+
+    /// Sets whether the `X-Rate-Limit-*` headers are sent. Default: false.
+    #[must_use]
+    pub fn headers(mut self, on: bool) -> Self {
+        self.headers = on;
+        self
+    }
+
+    /// Sets the function that makes the key of a request; `None` skips the limit. Default: the
+    /// last address of `X-Forwarded-For`, else the client address.
+    #[must_use]
+    pub fn key<F>(mut self, key: F) -> Self
+    where
+        F: Fn(&Request) -> Option<String> + Send + Sync + 'static,
+    {
+        self.key = Some(Arc::new(key));
+        self
+    }
+
+    /// Sets the key function that sees the [`Context`], see [`RateLimit::ctx_key`]; it makes the
+    /// limit count after `authorize`, and `key` is ignored. Default: none.
+    #[must_use]
+    pub fn ctx_key<F>(mut self, key: F) -> Self
+    where
+        F: Fn(&Context, &Request) -> Option<String> + Send + Sync + 'static,
+    {
+        self.ctx_key = Some(Arc::new(key));
+        self
+    }
+
+    /// Sets whether `Retry-After` is sent with the 429 and `retryAfter` is put in the error's
+    /// data. Default: false.
+    #[must_use]
+    pub fn retry_after(mut self, on: bool) -> Self {
+        self.retry_after = on;
+        self
+    }
+
+    /// Sets whether the key is the last address of `X-Forwarded-For` when it is a valid IP
+    /// address. Default: true; turn it off on a gateway that clients reach directly.
+    #[must_use]
+    pub fn trust_forwarded_for(mut self, on: bool) -> Self {
+        self.trust_forwarded_for = on;
+        self
+    }
+
+    /// Sets the factory of the store of the counters, e.g. one shared by several gateways.
+    /// Default: in memory.
+    #[must_use]
+    pub fn store(mut self, factory: StoreFactory) -> Self {
+        self.store = Some(factory);
+        self
+    }
+}
+
 /// body-parser's `verify`: gets the request headers and the raw body (after inflating); an error
 /// ends the request with its `code` (403 if it has none) and `type` (`entity.verify.failed` if
 /// it has none), e.g. to check the HMAC of a webhook.
 pub type VerifyFn = Callback<dyn Fn(&HeaderMap, &[u8]) -> Result<()> + Send + Sync>;
 
 /// Options of the JSON body parser (`body-parser` defaults).
+///
+/// Build it with `JsonOptions::default()` and the setters; the type is `#[non_exhaustive]`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct JsonOptions {
     /// Largest body in bytes.
     pub limit: usize,
@@ -272,8 +371,52 @@ impl Default for JsonOptions {
     }
 }
 
+impl JsonOptions {
+    /// Sets the largest body in bytes. Default: 100 KiB.
+    #[must_use]
+    pub fn limit(mut self, bytes: usize) -> Self {
+        self.limit = bytes;
+        self
+    }
+
+    /// Sets whether only objects and arrays are accepted. Default: true.
+    #[must_use]
+    pub fn strict(mut self, on: bool) -> Self {
+        self.strict = on;
+        self
+    }
+
+    /// Sets whether `gzip` and `deflate` bodies are decompressed. Default: true.
+    #[must_use]
+    pub fn inflate(mut self, on: bool) -> Self {
+        self.inflate = on;
+        self
+    }
+
+    /// Sets the content types to parse, in `type-is` syntax. Default: `application/json`.
+    #[must_use]
+    pub fn types<I: IntoIterator<Item = S>, S: Into<String>>(mut self, types: I) -> Self {
+        self.types = Some(types.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Sets body-parser's `verify`, called with the request headers and the raw body; an error
+    /// ends the request. Default: none.
+    #[must_use]
+    pub fn verify<F>(mut self, verify: F) -> Self
+    where
+        F: Fn(&HeaderMap, &[u8]) -> Result<()> + Send + Sync + 'static,
+    {
+        self.verify = Some(Callback::new(Arc::new(verify)));
+        self
+    }
+}
+
 /// Options of the urlencoded body parser (`body-parser` defaults).
+///
+/// Build it with `UrlencodedOptions::default()` and the setters; the type is `#[non_exhaustive]`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct UrlencodedOptions {
     /// Largest body in bytes.
     pub limit: usize,
@@ -302,10 +445,61 @@ impl Default for UrlencodedOptions {
     }
 }
 
+impl UrlencodedOptions {
+    /// Sets the largest body in bytes. Default: 100 KiB.
+    #[must_use]
+    pub fn limit(mut self, bytes: usize) -> Self {
+        self.limit = bytes;
+        self
+    }
+
+    /// Sets whether `a[b]=c` is parsed into nested objects. Default: false.
+    #[must_use]
+    pub fn extended(mut self, on: bool) -> Self {
+        self.extended = on;
+        self
+    }
+
+    /// Sets whether `gzip` and `deflate` bodies are decompressed. Default: true.
+    #[must_use]
+    pub fn inflate(mut self, on: bool) -> Self {
+        self.inflate = on;
+        self
+    }
+
+    /// Sets the content types to parse, in `type-is` syntax. Default: `application/x-www-form-urlencoded`.
+    #[must_use]
+    pub fn types<I: IntoIterator<Item = S>, S: Into<String>>(mut self, types: I) -> Self {
+        self.types = Some(types.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Sets the most parameters; more fails with 413. Default: 1000.
+    #[must_use]
+    pub fn parameter_limit(mut self, count: usize) -> Self {
+        self.parameter_limit = count;
+        self
+    }
+
+    /// Sets body-parser's `verify`, called with the request headers and the raw body; an error
+    /// ends the request. Default: none.
+    #[must_use]
+    pub fn verify<F>(mut self, verify: F) -> Self
+    where
+        F: Fn(&HeaderMap, &[u8]) -> Result<()> + Send + Sync + 'static,
+    {
+        self.verify = Some(Callback::new(Arc::new(verify)));
+        self
+    }
+}
+
 /// Options of the raw body parser: the body as a Node.js `Buffer`, which is
 /// `{"type":"Buffer","data":[..]}` in JSON (`body` of the params with `merge_params` off, as in
 /// moleculer-web; with it on, the bytes are spread as `"0"`, `"1"`, ... into the params).
+///
+/// Build it with `RawOptions::default()` and the setters; the type is `#[non_exhaustive]`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RawOptions {
     /// Largest body in bytes.
     pub limit: usize,
@@ -328,8 +522,45 @@ impl Default for RawOptions {
     }
 }
 
+impl RawOptions {
+    /// Sets the largest body in bytes. Default: 100 KiB.
+    #[must_use]
+    pub fn limit(mut self, bytes: usize) -> Self {
+        self.limit = bytes;
+        self
+    }
+
+    /// Sets whether `gzip`, `deflate`, `br` and `zstd` bodies are decompressed. Default: true.
+    #[must_use]
+    pub fn inflate(mut self, on: bool) -> Self {
+        self.inflate = on;
+        self
+    }
+
+    /// Sets the content types to parse, in `type-is` syntax. Default: `application/octet-stream`.
+    #[must_use]
+    pub fn types<I: IntoIterator<Item = S>, S: Into<String>>(mut self, types: I) -> Self {
+        self.types = Some(types.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Sets body-parser's `verify`, called with the request headers and the raw body; an error
+    /// ends the request. Default: none.
+    #[must_use]
+    pub fn verify<F>(mut self, verify: F) -> Self
+    where
+        F: Fn(&HeaderMap, &[u8]) -> Result<()> + Send + Sync + 'static,
+    {
+        self.verify = Some(Callback::new(Arc::new(verify)));
+        self
+    }
+}
+
 /// Options of the text body parser: the body as a string.
+///
+/// Build it with `TextOptions::default()` and the setters; the type is `#[non_exhaustive]`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TextOptions {
     /// Largest body in bytes.
     pub limit: usize,
@@ -355,8 +586,53 @@ impl Default for TextOptions {
     }
 }
 
+impl TextOptions {
+    /// Sets the largest body in bytes. Default: 100 KiB.
+    #[must_use]
+    pub fn limit(mut self, bytes: usize) -> Self {
+        self.limit = bytes;
+        self
+    }
+
+    /// Sets whether `gzip`, `deflate`, `br` and `zstd` bodies are decompressed. Default: true.
+    #[must_use]
+    pub fn inflate(mut self, on: bool) -> Self {
+        self.inflate = on;
+        self
+    }
+
+    /// Sets the content types to parse, in `type-is` syntax. Default: `text/plain`.
+    #[must_use]
+    pub fn types<I: IntoIterator<Item = S>, S: Into<String>>(mut self, types: I) -> Self {
+        self.types = Some(types.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Sets the charset used when the request names none. Default: `utf-8`.
+    #[must_use]
+    pub fn default_charset(mut self, charset: impl Into<String>) -> Self {
+        self.default_charset = charset.into();
+        self
+    }
+
+    /// Sets body-parser's `verify`, called with the request headers and the raw body; an error
+    /// ends the request. Default: none.
+    #[must_use]
+    pub fn verify<F>(mut self, verify: F) -> Self
+    where
+        F: Fn(&HeaderMap, &[u8]) -> Result<()> + Send + Sync + 'static,
+    {
+        self.verify = Some(Callback::new(Arc::new(verify)));
+        self
+    }
+}
+
 /// Body parsers of a route. Default: JSON only.
+///
+/// Build it with `BodyParsers::default()` or [`BodyParsers::none`] and the setters; the type is
+/// `#[non_exhaustive]`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct BodyParsers {
     /// `application/json`.
     pub json: Option<JsonOptions>,
@@ -386,6 +662,34 @@ impl BodyParsers {
             raw: None,
             text: None,
         }
+    }
+
+    /// Sets the `application/json` parser. Default: on, with the default [`JsonOptions`].
+    #[must_use]
+    pub fn json(mut self, options: JsonOptions) -> Self {
+        self.json = Some(options);
+        self
+    }
+
+    /// Sets the `application/x-www-form-urlencoded` parser. Default: off.
+    #[must_use]
+    pub fn urlencoded(mut self, options: UrlencodedOptions) -> Self {
+        self.urlencoded = Some(options);
+        self
+    }
+
+    /// Sets the `application/octet-stream` parser. Default: off.
+    #[must_use]
+    pub fn raw(mut self, options: RawOptions) -> Self {
+        self.raw = Some(options);
+        self
+    }
+
+    /// Sets the `text/plain` parser. Default: off.
+    #[must_use]
+    pub fn text(mut self, options: TextOptions) -> Self {
+        self.text = Some(options);
+        self
     }
 
     /// Whether any parser is on.

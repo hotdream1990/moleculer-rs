@@ -43,10 +43,9 @@ use std::{net::SocketAddr, sync::Arc};
 use moleculer_rs_core::{Result, Service};
 
 pub use settings::{
-    AfterCall, AliasFn, Authenticate, Authorize, BeforeCall, BodyParsers, Cors, Flow, JsonOptions,
-    MappingPolicy, Middleware, MiddlewareCall, Origin, OriginFn, RateLimit, RateLimitCtxKey,
-    RateLimitKey, RawOptions, Request, RouteConfig, Settings, TextOptions, UrlencodedOptions,
-    VerifyFn,
+    BodyParsers, Cors, Flow, JsonOptions, MappingPolicy, MiddlewareCall, Origin, OriginFn,
+    RateLimit, RateLimitCtxKey, RateLimitKey, RawOptions, Request, RouteConfig, Settings,
+    TextOptions, UrlencodedOptions, VerifyFn,
 };
 
 pub use alias::AliasKind;
@@ -60,7 +59,7 @@ pub use assets::{
 pub use callback::Callback;
 pub use etag::{Etag, EtagFn};
 pub use multipart::{BusboyConfig, BusboyLimits, FileSizeHook, LimitHook};
-pub use on_error::{ErrorReply, OnError};
+pub use on_error::ErrorReply;
 pub use pattern::Mask;
 use server::Server;
 pub use tls::Https;
