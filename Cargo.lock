@@ -2801,7 +2801,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "moleculer-rs-cacher-redis",
  "moleculer-rs-core",
@@ -2953,7 +2953,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-mail"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "lettre",
  "moleculer-rs-core",
