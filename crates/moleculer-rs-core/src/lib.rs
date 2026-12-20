@@ -46,7 +46,7 @@ pub use action::{
     FallbackHandler, Reply, ReplyValue, RetryOptions,
 };
 pub use broker::{BrokerOptions, EventListener, ServiceBroker};
-pub use builder::{BrokerBuilder, ErrorRegenerator, UidGenerator};
+pub use builder::BrokerBuilder;
 pub use cacher::{
     CacheOptions, Cacher, EnabledIf, Keygen, LockOptions, MemoryCacher, MemoryLruCacher, Unlock,
 };
@@ -56,10 +56,9 @@ pub use context::{
 pub use debugging::{ActionLogger, TransitLogger};
 pub use dispatch::McallDef;
 pub use error::{Error, ErrorDetails, Result};
-pub use error_handler::{ErrorHandler, ErrorInfo};
+pub use error_handler::ErrorInfo;
 pub use fake::Fake;
 pub use fault::{Bulkhead, CircuitBreaker, RetryPolicy};
-pub use hooks::{AfterHook, BeforeHook, ErrorHook};
 pub use lifecycle::ServiceStatus;
 pub use meta::Meta;
 pub use middleware::{
@@ -70,13 +69,13 @@ pub use packets::{PacketType, ProtocolVersion};
 pub use pattern::matches as match_pattern;
 pub use serde_json::{self, Map, Value, json};
 pub use serializer::Serializer;
-pub use service::{Hook, Service, Version};
+pub use service::{Service, Version};
 pub use strategy::{CpuUsageOptions, CustomStrategy, LatencyOptions, ShardOptions, Strategy};
 pub use stream::{Chunk, Stream, StreamSender};
 pub use tracer::{
     ConsoleExporter, EventExporter, EventExporterOptions, Exporter, Fields, HandlerTracing,
     Sampling, Span, SpanConverter, SpanData, SpanLog, SpanOptions, SpanService, TagFields, Tracer,
-    Tracing, flatten_tags,
+    Tracing,
 };
 pub use transit::{Cluster, ClusterNode};
 pub use transporter::{BalancedSubscription, Incoming, Subscription, Transporter};

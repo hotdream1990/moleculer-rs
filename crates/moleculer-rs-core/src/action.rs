@@ -48,7 +48,11 @@ pub type FallbackHandler = Arc<dyn Fn(Context, Error) -> BoxFuture<Result<Value>
 /// Moleculer merges an action's `retryPolicy` over the broker's: `retries` alone does not turn
 /// retries on, set [`enabled`](Self::enabled) too. A [`RetryPolicy`] converts into one with
 /// every field set.
+///
+/// `#[non_exhaustive]`: build it with [`RetryOptions::new`] and the setters, or assign a public
+/// field on a value. A struct literal does not compile outside this crate.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct RetryOptions {
     /// Turns retries on or off for this action.
     pub enabled: Option<bool>,
@@ -150,7 +154,11 @@ impl From<RetryPolicy> for RetryOptions {
 
 /// Circuit breaker settings of one action; fields left `None` come from the broker's, as for
 /// [`RetryOptions`].
+///
+/// `#[non_exhaustive]`: build it with [`CircuitBreakerOptions::new`] and the setters, or assign
+/// a public field on a value. A struct literal does not compile outside this crate.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct CircuitBreakerOptions {
     /// Turns the breaker on or off for this action.
     pub enabled: Option<bool>,
@@ -250,7 +258,11 @@ impl From<CircuitBreaker> for CircuitBreakerOptions {
 
 /// Bulkhead settings of one action or event; fields left `None` come from the broker's, as
 /// for [`RetryOptions`].
+///
+/// `#[non_exhaustive]`: build it with [`BulkheadOptions::new`] and the setters, or assign a
+/// public field on a value. A struct literal does not compile outside this crate.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct BulkheadOptions {
     /// Turns the bulkhead on or off for this handler.
     pub enabled: Option<bool>,

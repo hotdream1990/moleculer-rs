@@ -13,6 +13,7 @@ use crate::Error;
 
 /// Service a span belongs to.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct SpanService {
     /// Service name without the version.
     pub name: String,
@@ -54,6 +55,7 @@ impl SpanService {
 
 /// A log entry of a span.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct SpanLog {
     /// Entry name.
     pub name: String,
@@ -67,6 +69,7 @@ pub struct SpanLog {
 
 /// Snapshot of a span, serialized like a Moleculer span. Times are ms since the Unix epoch.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct SpanData {
     /// Span name.
     pub name: String,
@@ -108,7 +111,12 @@ pub struct SpanData {
 }
 
 /// Options of [`Tracer::start_span`].
+///
+/// `#[non_exhaustive]`: build it with [`SpanOptions::new`] and the setters, or assign a public
+/// field on a value. A struct literal, or `..Default::default()`, does not compile outside this
+/// crate.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct SpanOptions {
     /// Span ID. Generated when `None`.
     pub id: Option<Arc<str>>,
@@ -132,6 +140,36 @@ impl SpanOptions {
     /// Options of a custom span: sampled by the tracer, no parent.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets the span ID. Default: generated.
+    pub fn id(mut self, id: impl Into<Arc<str>>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// Sets the kind: `action`, `event` or `custom`. Default: `custom`.
+    pub fn kind(mut self, kind: impl Into<String>) -> Self {
+        self.kind = Some(kind.into());
+        self
+    }
+
+    /// Sets the owning service. Default: none.
+    pub fn service(mut self, service: SpanService) -> Self {
+        self.service = Some(service);
+        self
+    }
+
+    /// Sets the sampling decision of the trace. Default: none, the tracer decides.
+    pub fn sampled(mut self, sampled: bool) -> Self {
+        self.sampled = Some(sampled);
+        self
+    }
+
+    /// Sets the priority used for sampling. Default: 5.
+    pub fn priority(mut self, priority: u8) -> Self {
+        self.priority = Some(priority);
+        self
     }
 
     /// Adds a tag.

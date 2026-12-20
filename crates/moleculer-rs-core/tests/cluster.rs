@@ -96,13 +96,10 @@ async fn remote_calls_events_and_streams() {
         res,
         json!({ "node": "server", "caller": "client", "params": { "x": 1 } })
     );
-    let opts = CallOptions {
-        stream: Some(Stream::from_chunks(
-            [Chunk::from("ab"), Chunk::from("cd")],
-            false,
-        )),
-        ..Default::default()
-    };
+    let opts = CallOptions::default().stream(Stream::from_chunks(
+        [Chunk::from("ab"), Chunk::from("cd")],
+        false,
+    ));
     let out = client
         .call_stream("echo.upper", json!({}), opts)
         .await
@@ -188,10 +185,7 @@ async fn balancing_retry_and_remote_errors() {
     };
     let a = node("t-balance", "a").service(flaky(&calls)).build();
     let b = node("t-balance", "b").service(flaky(&calls)).build();
-    let retry = RetryPolicy {
-        delay: Duration::from_millis(10),
-        ..RetryPolicy::default()
-    };
+    let retry = RetryPolicy::default().delay(Duration::from_millis(10));
     let client = node("t-balance", "client").retry_policy(retry).build();
     for broker in [&a, &b, &client] {
         broker.start().await.unwrap();
@@ -212,10 +206,7 @@ async fn balancing_retry_and_remote_errors() {
         nodes.contains(&json!("a")) && nodes.contains(&json!("b")),
         "round robin"
     );
-    let opts = CallOptions {
-        node_id: Some("b".into()),
-        ..Default::default()
-    };
+    let opts = CallOptions::default().node_id("b");
     let err = client
         .call_with("nope.run", json!({}), opts)
         .await
@@ -234,10 +225,7 @@ async fn circuit_breaker_skips_failing_node() {
             }
         }))
     };
-    let breaker = CircuitBreaker {
-        min_request_count: 2,
-        ..CircuitBreaker::default()
-    };
+    let breaker = CircuitBreaker::default().min_request_count(2);
     let watcher = Service::new("watch").event(recorder(&log, "$circuit-breaker.opened", "open"));
     let client = node("t-breaker", "client")
         .circuit_breaker(breaker)

@@ -12,7 +12,12 @@ use crate::Error;
 /// per action with [`Action::circuit_breaker`](crate::Action::circuit_breaker).
 ///
 /// State changes are broadcast as `$circuit-breaker.opened`, `.half-opened` and `.closed`.
+///
+/// `#[non_exhaustive]`: build it with `CircuitBreaker::default()` and the setters, or assign a
+/// public field on a value. A struct literal, or `..Default::default()`, does not compile
+/// outside this crate.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct CircuitBreaker {
     /// `false` turns it off, e.g. for one action when the broker has it on.
     pub enabled: bool,
@@ -38,6 +43,44 @@ impl Default for CircuitBreaker {
             half_open_time: Duration::from_secs(10),
             check: |err| err.code >= 500,
         }
+    }
+}
+
+impl CircuitBreaker {
+    /// Turns the breaker on or off, e.g. for one action when the broker has it on. Default: on.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Sets the failure rate that trips the circuit, from 0 to 1. Default: 0.5.
+    pub fn threshold(mut self, threshold: f64) -> Self {
+        self.threshold = threshold;
+        self
+    }
+
+    /// Sets the length of the windows failures are counted over. Default: 60 s.
+    pub fn window_time(mut self, window_time: Duration) -> Self {
+        self.window_time = window_time;
+        self
+    }
+
+    /// Sets the calls needed in a window before the circuit can trip. Default: 20.
+    pub fn min_request_count(mut self, min_request_count: u32) -> Self {
+        self.min_request_count = min_request_count;
+        self
+    }
+
+    /// Sets how long a tripped circuit stays open before the probe call. Default: 10 s.
+    pub fn half_open_time(mut self, half_open_time: Duration) -> Self {
+        self.half_open_time = half_open_time;
+        self
+    }
+
+    /// Sets which errors count as failures. Default: code 500 and above.
+    pub fn check(mut self, check: fn(&Error) -> bool) -> Self {
+        self.check = check;
+        self
     }
 }
 

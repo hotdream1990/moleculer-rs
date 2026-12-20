@@ -16,6 +16,7 @@ use crate::{Meta, ServiceBroker};
 
 /// Picks one endpoint when several can serve a request.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
 pub enum Strategy {
     /// Takes endpoints in turn.
     #[default]
@@ -58,7 +59,12 @@ impl PartialEq for CustomStrategy {
 }
 
 /// Settings of [`Strategy::CpuUsage`].
+///
+/// `#[non_exhaustive]`: build it with `CpuUsageOptions::default()` and the setters, or assign a
+/// public field on a value. A struct literal, or `..Default::default()`, does not compile
+/// outside this crate.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct CpuUsageOptions {
     /// Endpoints to compare. `0` compares all.
     pub sample_count: usize,
@@ -75,8 +81,27 @@ impl Default for CpuUsageOptions {
     }
 }
 
+impl CpuUsageOptions {
+    /// Sets the endpoints to compare; `0` compares all. Default: 3.
+    pub fn sample_count(mut self, sample_count: usize) -> Self {
+        self.sample_count = sample_count;
+        self
+    }
+
+    /// Sets the CPU usage (percent) below which a node is taken at once. Default: 10.
+    pub fn low_cpu_usage(mut self, low_cpu_usage: f64) -> Self {
+        self.low_cpu_usage = low_cpu_usage;
+        self
+    }
+}
+
 /// Settings of [`Strategy::Latency`].
+///
+/// `#[non_exhaustive]`: build it with `LatencyOptions::default()` and the setters, or assign a
+/// public field on a value. A struct literal, or `..Default::default()`, does not compile
+/// outside this crate.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct LatencyOptions {
     /// Endpoints to compare. `0` compares all.
     pub sample_count: usize,
@@ -99,8 +124,39 @@ impl Default for LatencyOptions {
     }
 }
 
+impl LatencyOptions {
+    /// Sets the endpoints to compare; `0` compares all. Default: 5.
+    pub fn sample_count(mut self, sample_count: usize) -> Self {
+        self.sample_count = sample_count;
+        self
+    }
+
+    /// Sets the latency below which a host is taken at once. Default: 10 ms.
+    pub fn low_latency(mut self, low_latency: Duration) -> Self {
+        self.low_latency = low_latency;
+        self
+    }
+
+    /// Sets the pings averaged per host. Default: 5.
+    pub fn collect_count(mut self, collect_count: usize) -> Self {
+        self.collect_count = collect_count;
+        self
+    }
+
+    /// Sets how often to ping each host. Default: 10 s.
+    pub fn ping_interval(mut self, ping_interval: Duration) -> Self {
+        self.ping_interval = ping_interval;
+        self
+    }
+}
+
 /// Settings of [`Strategy::Shard`].
+///
+/// `#[non_exhaustive]`: build it with `ShardOptions::default()` and the setters, or assign a
+/// public field on a value. A struct literal, or `..Default::default()`, does not compile
+/// outside this crate.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ShardOptions {
     /// Param path of the key, e.g. `user.id`, or `#path` to read it from meta.
     pub key: String,
@@ -117,6 +173,27 @@ impl Default for ShardOptions {
             vnodes: 10,
             ring_size: None,
         }
+    }
+}
+
+impl ShardOptions {
+    /// Sets the param path of the key, e.g. `user.id`, or `#path` to read it from meta.
+    /// Default: empty.
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = key.into();
+        self
+    }
+
+    /// Sets the virtual nodes per node on the ring. Default: 10.
+    pub fn vnodes(mut self, vnodes: usize) -> Self {
+        self.vnodes = vnodes;
+        self
+    }
+
+    /// Sets the ring size. Default: 2^32.
+    pub fn ring_size(mut self, ring_size: u64) -> Self {
+        self.ring_size = Some(ring_size);
+        self
     }
 }
 

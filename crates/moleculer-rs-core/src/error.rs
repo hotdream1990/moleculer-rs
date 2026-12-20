@@ -22,6 +22,7 @@ pub struct Error(Box<ErrorDetails>);
 /// Deserialization is lenient: JS errors may carry `null` or string codes, and any value
 /// where a string belongs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ErrorDetails {
     /// Error class name, e.g. `ServiceNotFoundError`.
     #[serde(default, deserialize_with = "text")]

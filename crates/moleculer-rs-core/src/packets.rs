@@ -14,6 +14,7 @@ use crate::{
 /// Version of Moleculer's protocol a node speaks. Every node of a cluster must speak the same
 /// one, unless the nodes accept packets of other versions (`disable_version_check`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum ProtocolVersion {
     /// Moleculer 0.14. Packets have no `headers`; the markers of a stream travel in `meta`.
     V4,
@@ -34,6 +35,7 @@ impl ProtocolVersion {
 
 /// Packet types, named by their topic command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum PacketType {
     /// `EVENT`
     Event,

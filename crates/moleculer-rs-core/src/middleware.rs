@@ -14,6 +14,7 @@ use crate::{
 };
 
 /// An outgoing call, as [`Middleware::call`] sees it.
+#[non_exhaustive]
 pub struct CallRequest {
     /// Action name.
     pub action: String,
@@ -30,6 +31,7 @@ pub type CallHandler = Arc<dyn Fn(CallRequest) -> BoxFuture<Result<Value>> + Sen
 
 /// An outgoing event, as [`Middleware::emit`], [`Middleware::broadcast`] and
 /// [`Middleware::broadcast_local`] see it.
+#[non_exhaustive]
 pub struct EventRequest {
     /// Event name.
     pub event: String,
@@ -46,6 +48,7 @@ pub type EmitHandler = Arc<dyn Fn(EventRequest) -> BoxFuture<Result<()>> + Send 
 
 /// Action as seen by middlewares.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ActionDef {
     /// Full action name, e.g. `v2.math.add`.
     pub name: Arc<str>,
@@ -116,6 +119,7 @@ impl Visibility {
 
 /// Event subscription as seen by middlewares.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct EventDef {
     /// Subscribed event name or pattern.
     pub name: Arc<str>,
@@ -138,6 +142,7 @@ pub struct EventDef {
 
 /// A local service as the service hooks of [`Middleware`] see it.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ServiceDef {
     /// Name without the version.
     pub name: Arc<str>,

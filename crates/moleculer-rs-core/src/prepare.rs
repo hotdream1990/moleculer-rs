@@ -11,11 +11,12 @@ use tokio::task::AbortHandle;
 
 use crate::{
     ActionDef, ActionHandler, BrokerOptions, CacheOptions, Context, EventDef, EventHandler,
-    FallbackHandler, Hook, Middleware, Service, Version, Visibility,
+    FallbackHandler, Middleware, Service, Version, Visibility,
     action::{BulkheadOptions, CircuitBreakerOptions, RetryOptions},
     hooks,
     middleware::ServiceDef,
     registry::{ActionEndpoint, EventEndpoint, ServiceEntry},
+    service::Hook,
     validator,
 };
 

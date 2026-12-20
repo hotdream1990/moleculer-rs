@@ -13,7 +13,12 @@ pub type DefaultTagsFn = Arc<dyn Fn(&Tracer) -> Map<String, Value> + Send + Sync
 pub(crate) const ERROR_FIELDS: [&str; 5] = ["name", "message", "code", "type", "data"];
 
 /// Sampling of traces. A trace is sampled once; every span in it follows that decision.
+///
+/// `#[non_exhaustive]`: build it with `Sampling::default()` and the setters, or assign a
+/// public field on a value. A struct literal, or `..Default::default()`, does not compile
+/// outside this crate.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct Sampling {
     /// Share of traces to keep: `0.0` never, `1.0` always, otherwise every `1/rate`-th trace.
     pub rate: f64,
@@ -33,8 +38,31 @@ impl Default for Sampling {
     }
 }
 
+impl Sampling {
+    /// Sets the share of traces to keep: `0.0` never, `1.0` always, otherwise every
+    /// `1/rate`-th trace. Default: `1.0`.
+    pub fn rate(mut self, rate: f64) -> Self {
+        self.rate = rate;
+        self
+    }
+
+    /// Keeps at most this many traces per second (`0.1` is one per 10 s), overriding `rate`.
+    /// Default: no limit.
+    pub fn traces_per_second(mut self, traces_per_second: f64) -> Self {
+        self.traces_per_second = Some(traces_per_second);
+        self
+    }
+
+    /// Drops spans with a lower priority. Default: none dropped.
+    pub fn min_priority(mut self, min_priority: u8) -> Self {
+        self.min_priority = Some(min_priority);
+        self
+    }
+}
+
 /// Which part of a value goes into the span tags.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
 pub enum Fields {
     /// Nothing.
     #[default]
@@ -111,7 +139,12 @@ fn set_path(out: &mut Map<String, Value>, parts: &[&str], value: Value) {
 /// a handler takes the broker's setting for it, and the broker's takes the default (params
 /// all, meta and response none). So `meta` can be set on the broker and `response` per handler,
 /// as in Moleculer.
+///
+/// `#[non_exhaustive]`: build it with `TagFields::default()` and the setters, or assign a public
+/// field on a value. A struct literal, or `..Default::default()`, does not compile outside this
+/// crate.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
 pub struct TagFields {
     /// Action params or event payload.
     pub params: Option<Fields>,
@@ -166,6 +199,7 @@ pub(crate) struct Picks {
 
 /// Tracing of one action or event handler, as its `tracing` option in Moleculer.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum HandlerTracing {
     /// No span for this handler, e.g. a health check.
     Off,
@@ -174,7 +208,12 @@ pub enum HandlerTracing {
 }
 
 /// Tracing settings. Pass them to [`BrokerBuilder::tracing`](crate::BrokerBuilder::tracing).
+///
+/// `#[non_exhaustive]`: build it with `Tracing::default()` and the setters, or assign a public
+/// field on a value. A struct literal, or `..Default::default()`, does not compile outside this
+/// crate.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct Tracing {
     /// Trace sampling.
     pub sampling: Sampling,

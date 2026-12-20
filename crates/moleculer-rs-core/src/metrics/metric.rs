@@ -50,7 +50,11 @@ impl MetricKind {
 }
 
 /// Definition of a metric, see [`MetricRegistry::register`](super::MetricRegistry::register).
+///
+/// `#[non_exhaustive]`: build it with [`MetricOptions::new`] and the setters, or assign a public
+/// field on a value. A struct literal does not compile outside this crate.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct MetricOptions {
     /// Metric name, e.g. `app.orders.total`.
     pub name: String,
@@ -190,6 +194,7 @@ pub struct Metric {
 
 /// Point-in-time state of a [`Metric`].
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct MetricSnapshot {
     /// Metric name.
     pub name: String,
@@ -207,6 +212,7 @@ pub struct MetricSnapshot {
 
 /// Point-in-time state of one label set of a [`Metric`].
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct SeriesSnapshot {
     /// The label values as Moleculer joins them, e.g. `"s"|"s.a"|"local"|`.
     pub key: String,
