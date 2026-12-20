@@ -40,3 +40,9 @@ The same goes for `EventExporterOptions`, `LockOptions`, `Sampling`, `MetricsOpt
 | `moleculer_rs_core::flatten_tags` | removed; it is 15 lines (`{"a": {"b": 1}}` to `{"a.b": 1}`), copy it if you use it |
 | the type aliases `ErrorHandler`, `ErrorRegenerator`, `UidGenerator`, `BeforeHook`, `AfterHook`, `ErrorHook`, `Hook` (core) and `AfterCall`, `AliasFn`, `Authenticate`, `Authorize`, `BeforeCall`, `Middleware`, `OnError` (web) | no longer public; they named closure types that no signature of the API uses, pass a closure to the builder method instead |
 | `impl BrokerBuilderEnv for MyBuilder` | the trait is sealed: only `BrokerBuilder` implements it |
+| `Compression::new(t, method, Some(1024))` | `Compression::new(t, method)` (1024 is the default) |
+| `Compression::new(t, method, Some(n))` | `Compression::new(t, method).threshold(n)` |
+| `Compression::new(t, method, Some(0))` or `None` | `Compression::new(t, method).threshold(0)`: every packet is compressed |
+| `Compression::with_max_inflated(n)` | `Compression::max_inflated_size(n)` (same default, 8 MiB) |
+| `impl Codec for MyCodec` with `Result<Vec<u8>, String>` | `Result<Vec<u8>, CodecError>`: `CodecError::Failed(message)` takes the old string |
+| `Encryption::new(t, key, iv)` returning `Result<_, String>` | `Result<_, CodecError>`: `InvalidKey` or `InvalidIv`, with the same message in `to_string()` |

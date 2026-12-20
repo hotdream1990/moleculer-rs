@@ -5,6 +5,15 @@ Transporter wrappers that match the Moleculer JS `Compression` and `Encryption` 
 - `Compression`: `deflate`, `deflateRaw` or `gzip`, with a 1-byte flag prefix and a size threshold.
 - `Encryption`: `aes-256-cbc` with a 32-byte key and a 16-byte IV, PKCS7 padding.
 
+```rust
+let packed = Compression::new(Nats::new(url), CompressionMethod::Gzip)
+    .threshold(512)           // default 1024 bytes, as in Moleculer; 0 compresses every packet
+    .max_inflated_size(1 << 20); // default 8 MiB: bigger packets are dropped
+let sealed = Encryption::new(packed, key, iv)?; // CodecError if the key or the IV has the wrong size
+```
+
+Failures are a `CodecError` (`#[non_exhaustive]`, implements `std::error::Error`).
+
 Stacking: JS `middlewares: [Compression(), Encryption(..)]` sends `compress(encrypt(packet))`.
 In Rust that is `Encryption::new(Compression::new(transporter, ..), ..)`: the outer wrapper runs first on send.
 
