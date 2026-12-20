@@ -1,6 +1,9 @@
 //! Procedural macros for [moleculer-rs](https://github.com/hotdream1990/moleculer-rs).
 //!
-//! Use them through the `moleculer-rs` crate.
+//! Use them through the `moleculer-rs` crate. The code of `#[service]` names items of that crate
+//! by path (`::moleculer_rs::Context`, `::moleculer_rs::Service`, ...), so this crate does not
+//! compile into anything useful alone, and the two are released together. A test in
+//! `moleculer-rs` checks that every path written here is exported there.
 
 mod parse;
 
