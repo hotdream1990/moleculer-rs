@@ -16,7 +16,7 @@ Actions, events (wildcards, groups), versions, action visibility, settings, meta
 
 ## API gateway
 
-The `web` feature answers as moleculer-web does: routes (also added and removed at run time), aliases (`REST` too), whitelists, params from query, body and path, JSON, form, raw and text bodies, file uploads (`stream:` and `multipart:` aliases), streamed and binary responses, static files, `autoAliases` from the actions' `rest` property, ETag, CORS, rate limits, call hooks and `use` middlewares, HTTPS (client certificates too) and HTTP/2.
+The `web` feature answers as moleculer-web does: routes (also added and removed at run time), aliases (`REST` too), whitelists, params from query, body and path, JSON, form, raw and text bodies, file uploads (`stream:` and `multipart:` aliases), streamed and binary responses, static files, `autoAliases` from the actions' `rest` property, ETag, CORS, rate limits, call hooks and `use` middlewares, HTTPS (client certificates too) and HTTP/2. A route can have its own time to receive a request (`RouteConfig::request_timeout`, JSON `requestTimeout` in milliseconds; an extension, moleculer-web has one for the whole service): not set, the gateway's; zero, no limit for that route; so a route for large uploads can wait minutes while the others keep their limit.
 
 ## Postgres
 

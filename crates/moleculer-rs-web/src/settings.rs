@@ -73,7 +73,8 @@ pub struct Settings {
     pub https: Option<Https>,
     /// Serve HTTP/2: over TLS through ALPN, else as prior-knowledge h2c. Default: false.
     pub http2: bool,
-    /// How long receiving a request may take; zero turns it off. Default: 300 s.
+    /// How long receiving a request may take; zero turns it off. Default: 300 s. A route can
+    /// have its own, longer or shorter, with [`RouteConfig::request_timeout`].
     pub request_timeout: Duration,
     /// Options of the query string parser (moleculer-web's `qsOptions`).
     pub qs_options: QsOptions,
@@ -207,7 +208,7 @@ impl Settings {
         self
     }
 
-    /// Sets the request timeout.
+    /// Sets the request timeout; see [`RouteConfig::request_timeout`] for one per route.
     pub fn request_timeout(mut self, timeout: Duration) -> Self {
         self.request_timeout = timeout;
         self
