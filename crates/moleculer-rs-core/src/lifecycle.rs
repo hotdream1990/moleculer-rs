@@ -11,6 +11,7 @@ use crate::{Error, Result, ServiceBroker, prepare::Prepared, services::ServiceHo
 /// Whether a service waited for by [`ServiceBroker::wait_for_services`] is published by some
 /// node.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ServiceStatus {
     /// Full service name.
     pub name: String,

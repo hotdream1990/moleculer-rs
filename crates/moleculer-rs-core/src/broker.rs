@@ -22,8 +22,10 @@ use crate::{
     transit::Transit,
 };
 
-/// Broker settings.
+/// Broker settings. Set them with [`BrokerBuilder`](crate::BrokerBuilder); the type is
+/// `#[non_exhaustive]`, so a struct literal does not compile outside this crate.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct BrokerOptions {
     /// Nodes only see nodes in the same namespace.
     pub namespace: String,
@@ -275,6 +277,7 @@ impl ServiceBroker {
 
 /// A subscription to an event, as [`ServiceBroker::event_listeners`] lists it.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct EventListener {
     /// Node that runs the handler.
     pub node_id: Arc<str>,

@@ -8,7 +8,12 @@ use super::{MetricRegistry, MetricSnapshot, SeriesSnapshot, SeriesValue, label::
 use crate::pattern::matches;
 
 /// Which metrics to list, as the `$node.metrics` params. Empty lists keep everything.
+///
+/// `#[non_exhaustive]`: build it with `MetricFilter::default()` and the setters, or assign a
+/// public field on a value. A struct literal, or `..Default::default()`, does not compile
+/// outside this crate.
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct MetricFilter {
     /// Metric types, e.g. `counter`.
     pub types: Vec<String>,
@@ -19,6 +24,37 @@ pub struct MetricFilter {
 }
 
 impl MetricFilter {
+    /// Keeps only these metric types, e.g. `counter`. Default: all types.
+    pub fn types<I, S>(mut self, types: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.types = types.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Keeps only the metrics whose name matches one of these patterns, e.g.
+    /// `moleculer.request.*`. Default: all names.
+    pub fn includes<I, S>(mut self, includes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.includes = includes.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Drops the metrics whose name matches one of these patterns. Default: none dropped.
+    pub fn excludes<I, S>(mut self, excludes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.excludes = excludes.into_iter().map(Into::into).collect();
+        self
+    }
+
     /// Reads `types`, `includes` and `excludes`, each a string or a list of strings.
     pub fn from_params(params: &Value) -> Self {
         let list = |key: &str| match &params[key] {

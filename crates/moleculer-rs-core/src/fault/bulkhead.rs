@@ -16,7 +16,12 @@ use crate::{
 /// Limits concurrent runs of each local action and event handler; extra calls wait in a queue.
 /// Enable it with [`BrokerBuilder::bulkhead`](crate::BrokerBuilder::bulkhead), or per action
 /// with [`Action::bulkhead`](crate::Action::bulkhead) and [`Event::bulkhead`](crate::Event::bulkhead).
+///
+/// `#[non_exhaustive]`: build it with `Bulkhead::default()` and the setters, or assign a public
+/// field on a value. A struct literal, or `..Default::default()`, does not compile outside this
+/// crate.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct Bulkhead {
     /// `false` turns it off, e.g. for one action when the broker has it on.
     pub enabled: bool,
@@ -33,6 +38,27 @@ impl Default for Bulkhead {
             concurrency: 10,
             max_queue_size: 100,
         }
+    }
+}
+
+impl Bulkhead {
+    /// Turns the bulkhead on or off, e.g. for one action when the broker has it on. Default: on.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Sets the runs at once, per handler. Default: 10.
+    pub fn concurrency(mut self, concurrency: usize) -> Self {
+        self.concurrency = concurrency;
+        self
+    }
+
+    /// Sets the waiting calls per handler; more fail with `QueueIsFullError`. `0` means no
+    /// limit. Default: 100.
+    pub fn max_queue_size(mut self, max_queue_size: usize) -> Self {
+        self.max_queue_size = max_queue_size;
+        self
     }
 }
 

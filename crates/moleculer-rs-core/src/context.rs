@@ -32,6 +32,7 @@ pub enum EventType {
 
 /// Event details carried by an event context.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct EventInfo {
     /// Emitted event name.
     pub name: Arc<str>,
@@ -42,7 +43,23 @@ pub struct EventInfo {
 }
 
 /// Options of [`ServiceBroker::call_with`].
+///
+/// The type is `#[non_exhaustive]`: build it with [`CallOptions::default`] and the setters, or
+/// assign a public field on a value. A struct literal, or `..Default::default()`, does not
+/// compile outside this crate.
+///
+/// ```
+/// use std::time::Duration;
+/// use moleculer_rs_core::CallOptions;
+///
+/// let opts = CallOptions::default()
+///     .timeout(Duration::from_secs(2))
+///     .retries(3)
+///     .request_id("req-1");
+/// assert_eq!(opts.retries, Some(3));
+/// ```
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct CallOptions {
     /// Request timeout. Overrides the action and broker timeouts.
     pub timeout: Option<Duration>,
@@ -68,8 +85,73 @@ pub struct CallOptions {
     pub tracking: Option<bool>,
 }
 
+impl CallOptions {
+    /// Sets the request timeout. Default: none, the action or broker timeout applies.
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// Sets the node to call instead of balancing. Default: none, the call is balanced.
+    pub fn node_id(mut self, node_id: impl Into<String>) -> Self {
+        self.node_id = Some(node_id.into());
+        self
+    }
+
+    /// Sets the meta merged over the parent meta. Default: none.
+    pub fn meta(mut self, meta: Map<String, Value>) -> Self {
+        self.meta = Some(meta);
+        self
+    }
+
+    /// Sets the stream sent with the request. Default: none.
+    pub fn stream(mut self, stream: Stream) -> Self {
+        self.stream = Some(stream);
+        self
+    }
+
+    /// Sets the retries of this call, over the broker's. Default: none, the retry policy of the
+    /// broker or action applies.
+    pub fn retries(mut self, retries: u32) -> Self {
+        self.retries = Some(retries);
+        self
+    }
+
+    /// Sets the response returned when the request fails. Default: none, the error is returned.
+    pub fn fallback(mut self, fallback: Fallback) -> Self {
+        self.fallback = Some(fallback);
+        self
+    }
+
+    /// Sets the request headers. Default: none.
+    pub fn headers(mut self, headers: Map<String, Value>) -> Self {
+        self.headers = Some(headers);
+        self
+    }
+
+    /// Sets the request ID of the call and its nested calls. Default: none, one is generated.
+    pub fn request_id(mut self, request_id: impl Into<Arc<str>>) -> Self {
+        self.request_id = Some(request_id.into());
+        self
+    }
+
+    /// Sets the caller name shown to the handler as `ctx.caller`. Default: none.
+    pub fn caller(mut self, caller: impl Into<Arc<str>>) -> Self {
+        self.caller = Some(caller.into());
+        self
+    }
+
+    /// Turns tracking of this call for the graceful stop on or off. Default: none, the
+    /// `tracking` setting of the broker applies.
+    pub fn tracking(mut self, tracking: bool) -> Self {
+        self.tracking = Some(tracking);
+        self
+    }
+}
+
 /// The `fallbackResponse` call option: what a failed call answers with.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum Fallback {
     /// A fixed response.
     Value(Value),
@@ -126,6 +208,7 @@ impl fmt::Debug for Fallback {
 
 /// A local service, as Moleculer's `ctx.service`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ServiceInfo {
     /// Full name, e.g. `v2.math`.
     pub name: Arc<str>,
@@ -140,7 +223,12 @@ pub struct ServiceInfo {
 }
 
 /// Options of [`ServiceBroker::emit_with`] and [`ServiceBroker::broadcast_with`].
+///
+/// The type is `#[non_exhaustive]`: build it with [`EventOptions::default`] and the setters, or
+/// assign a public field on a value. A struct literal, or `..Default::default()`, does not
+/// compile outside this crate.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct EventOptions {
     /// Target groups; empty means all.
     pub groups: Vec<String>,
@@ -151,6 +239,37 @@ pub struct EventOptions {
     /// Return the first error of sending or of a local handler; by default they are only
     /// logged, as Moleculer's `throwError` option.
     pub throw_error: bool,
+}
+
+impl EventOptions {
+    /// Sets the target groups. Default: none, all groups.
+    pub fn groups<I, S>(mut self, groups: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.groups = groups.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Sets the meta merged over the parent meta. Default: none.
+    pub fn meta(mut self, meta: Map<String, Value>) -> Self {
+        self.meta = Some(meta);
+        self
+    }
+
+    /// Sets the event headers. Default: none.
+    pub fn headers(mut self, headers: Map<String, Value>) -> Self {
+        self.headers = Some(headers);
+        self
+    }
+
+    /// Returns the first error of sending or of a local handler instead of only logging it.
+    /// Default: `false`.
+    pub fn throw_error(mut self, throw_error: bool) -> Self {
+        self.throw_error = throw_error;
+        self
+    }
 }
 
 /// State of one action call or event delivery.

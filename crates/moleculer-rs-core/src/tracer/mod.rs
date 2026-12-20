@@ -22,7 +22,7 @@ use serde_json::{Map, Value};
 
 pub use console_exporter::ConsoleExporter;
 pub use event_exporter::{EventExporter, EventExporterOptions, SpanConverter};
-pub use exporter::{Exporter, flatten_tags};
+pub use exporter::Exporter;
 pub(crate) use middleware::TracingMiddleware;
 
 /// Call-local key of the `retries` call option, shown in the `options` tag.

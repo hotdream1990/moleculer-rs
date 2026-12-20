@@ -21,6 +21,7 @@ use crate::{
 /// One call of an `mcall`: the action, its params and the options of this call. Without
 /// options, the common options of the `mcall` apply, as Moleculer's `item.options || options`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct McallDef {
     /// Action name.
     pub action: String,

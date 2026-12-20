@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// Lifecycle hook, called with the broker.
-pub type Hook = Arc<dyn Fn(ServiceBroker) -> BoxFuture<Result<()>> + Send + Sync>;
+pub(crate) type Hook = Arc<dyn Fn(ServiceBroker) -> BoxFuture<Result<()>> + Send + Sync>;
 /// Called once the mixins are merged, with the merged service.
 type MergedHook = Arc<dyn Fn(&mut Service) + Send + Sync>;
 /// Called when the service is created, with the service as middlewares see it.

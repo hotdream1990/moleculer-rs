@@ -15,7 +15,12 @@ use crate::{EventOptions, ServiceBroker};
 pub type SpanConverter = Arc<dyn Fn(&SpanData) -> Value + Send + Sync>;
 
 /// Settings of [`EventExporter`].
+///
+/// `#[non_exhaustive]`: build it with `EventExporterOptions::default()` and the setters, or assign a
+/// public field on a value. A struct literal, or `..Default::default()`, does not compile
+/// outside this crate.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct EventExporterOptions {
     /// Event to send. Default: `$tracing.spans`.
     pub event_name: String,
@@ -44,6 +49,57 @@ impl Default for EventExporterOptions {
             interval: Duration::from_secs(5),
             span_converter: None,
         }
+    }
+}
+
+impl EventExporterOptions {
+    /// Sets the event to send. Default: `$tracing.spans`.
+    pub fn event_name(mut self, event_name: impl Into<String>) -> Self {
+        self.event_name = event_name.into();
+        self
+    }
+
+    /// Sends spans when they start. Default: `false`.
+    pub fn send_start_span(mut self, send_start_span: bool) -> Self {
+        self.send_start_span = send_start_span;
+        self
+    }
+
+    /// Sends spans when they finish. Default: `true`.
+    pub fn send_finish_span(mut self, send_finish_span: bool) -> Self {
+        self.send_finish_span = send_finish_span;
+        self
+    }
+
+    /// Broadcasts the event instead of emitting it. Default: `false`.
+    pub fn broadcast(mut self, broadcast: bool) -> Self {
+        self.broadcast = broadcast;
+        self
+    }
+
+    /// Sets the target groups. Default: none, all groups.
+    pub fn groups<I, S>(mut self, groups: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.groups = groups.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Sets how often to send the queued spans; zero sends each span at once. Default: 5 s.
+    pub fn interval(mut self, interval: Duration) -> Self {
+        self.interval = interval;
+        self
+    }
+
+    /// Sets a custom payload of a span. Default: the span as Moleculer serializes it.
+    pub fn span_converter(
+        mut self,
+        converter: impl Fn(&SpanData) -> Value + Send + Sync + 'static,
+    ) -> Self {
+        self.span_converter = Some(Arc::new(converter));
+        self
     }
 }
 

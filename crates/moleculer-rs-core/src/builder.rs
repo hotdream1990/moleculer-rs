@@ -10,12 +10,11 @@ use serde_json::{Map, Value};
 use tokio::sync::watch;
 
 use crate::{
-    BrokerOptions, Bulkhead, Cacher, CircuitBreaker, Error, ErrorHandler, ErrorInfo, Middleware,
-    Result, RetryPolicy, Serializer, Service, ServiceBroker, Strategy, Tracer, Tracing,
-    Transporter,
+    BrokerOptions, Bulkhead, Cacher, CircuitBreaker, Error, ErrorInfo, Middleware, Result,
+    RetryPolicy, Serializer, Service, ServiceBroker, Strategy, Tracer, Tracing, Transporter,
     broker::Inner,
     cacher::CacherMiddleware,
-    error_handler::ErrorHandlerMiddleware,
+    error_handler::{ErrorHandler, ErrorHandlerMiddleware},
     metrics::{MetricRegistry, MetricsMiddleware, MetricsOptions, MetricsReporter},
     middleware::Timeout,
     pattern::matches,
@@ -46,9 +45,9 @@ pub struct BrokerBuilder {
 }
 
 /// Makes context, event and ping IDs; see [`BrokerBuilder::uid_generator`].
-pub type UidGenerator = Arc<dyn Fn() -> String + Send + Sync>;
+pub(crate) type UidGenerator = Arc<dyn Fn() -> String + Send + Sync>;
 /// Rebuilds an error received from another node; see [`BrokerBuilder::error_regenerator`].
-pub type ErrorRegenerator = Arc<dyn Fn(Error) -> Error + Send + Sync>;
+pub(crate) type ErrorRegenerator = Arc<dyn Fn(Error) -> Error + Send + Sync>;
 
 impl BrokerBuilder {
     /// Sets the node ID.

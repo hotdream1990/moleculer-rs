@@ -7,11 +7,11 @@ use serde_json::Value;
 use crate::{ActionHandler, BoxFuture, Context, Error, Result, pattern::matches};
 
 /// Runs before an action handler and returns the context to go on with.
-pub type BeforeHook = Arc<dyn Fn(Context) -> BoxFuture<Result<Context>> + Send + Sync>;
+pub(crate) type BeforeHook = Arc<dyn Fn(Context) -> BoxFuture<Result<Context>> + Send + Sync>;
 /// Runs after a successful handler and returns the response to send.
-pub type AfterHook = Arc<dyn Fn(Context, Value) -> BoxFuture<Result<Value>> + Send + Sync>;
+pub(crate) type AfterHook = Arc<dyn Fn(Context, Value) -> BoxFuture<Result<Value>> + Send + Sync>;
 /// Runs when the handler or a hook fails: return a response to recover, or an error.
-pub type ErrorHook = Arc<dyn Fn(Context, Error) -> BoxFuture<Result<Value>> + Send + Sync>;
+pub(crate) type ErrorHook = Arc<dyn Fn(Context, Error) -> BoxFuture<Result<Value>> + Send + Sync>;
 
 /// Hooks of one name pattern: the pattern, and its hooks in the order they run.
 type Group<T> = Vec<(String, Vec<T>)>;

@@ -113,7 +113,11 @@ impl PartialEq for EnabledIf {
 }
 
 /// Cache settings of an action.
+///
+/// `#[non_exhaustive]`: build it with [`CacheOptions::new`] and the setters, or assign a public
+/// field on a value. A struct literal does not compile outside this crate.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct CacheOptions {
     /// Caching is skipped when `false`.
     pub enabled: bool,
@@ -148,6 +152,12 @@ impl CacheOptions {
     /// Caches the action by all its params.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Turns caching on or off. Default: on.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 
     /// Uses the cache only for the calls `enabled` answers `true` to, as `enabled` given as a

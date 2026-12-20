@@ -16,6 +16,7 @@ use crate::{
 
 /// A node of the cluster, as the transporter sees it.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ClusterNode {
     /// Node ID.
     pub id: Arc<str>,

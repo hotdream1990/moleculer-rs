@@ -20,29 +20,6 @@ pub trait Exporter: Send + Sync + 'static {
     fn stop(&self) {}
 }
 
-/// Flattens nested tags to one level: `{"a": {"b": 1}}` becomes `{"a.b": 1}`.
-pub fn flatten_tags(tags: &Map<String, Value>) -> Map<String, Value> {
-    let mut out = Map::new();
-    flatten_into(&mut out, "", tags);
-    out
-}
-
-fn flatten_into(out: &mut Map<String, Value>, path: &str, tags: &Map<String, Value>) {
-    for (key, value) in tags {
-        let name = if path.is_empty() {
-            key.clone()
-        } else {
-            format!("{path}.{key}")
-        };
-        match value {
-            Value::Object(map) => flatten_into(out, &name, map),
-            other => {
-                out.insert(name, other.clone());
-            }
-        }
-    }
-}
-
 /// Error as a span records it: the `fields` that the error has, as lodash `pick` does.
 pub(crate) fn error_object(err: &Error, fields: &[String]) -> Value {
     let mut obj = Map::new();

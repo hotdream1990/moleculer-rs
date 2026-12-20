@@ -12,6 +12,7 @@ const MAX_DEPTH: usize = 128;
 
 /// Wire format of packets. Every node of a cluster must use the same one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Serializer {
     /// JSON, the Moleculer default.
     #[default]

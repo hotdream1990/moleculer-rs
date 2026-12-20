@@ -43,6 +43,7 @@ struct Histogram {
 
 /// Point-in-time value of a [`Series`].
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum SeriesValue {
     /// Counter or gauge value.
     Value(f64),
@@ -54,6 +55,7 @@ pub enum SeriesValue {
 
 /// Point-in-time state of a histogram.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct HistogramSnapshot {
     /// Cumulative count per upper bound.
     pub buckets: Vec<(f64, u64)>,
@@ -69,6 +71,7 @@ pub struct HistogramSnapshot {
 
 /// Sliding window statistics of a histogram.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Quantiles {
     /// Smallest sample.
     pub min: Option<f64>,

@@ -10,10 +10,12 @@ use crate::{
 };
 
 /// The broker's global error handler; see [`BrokerBuilder::error_handler`](crate::BrokerBuilder::error_handler).
-pub type ErrorHandler = Arc<dyn Fn(Error, ErrorInfo) -> BoxFuture<Result<Value>> + Send + Sync>;
+pub(crate) type ErrorHandler =
+    Arc<dyn Fn(Error, ErrorInfo) -> BoxFuture<Result<Value>> + Send + Sync>;
 
 /// Where an error happened, as the `info` argument of Moleculer's `errorHandler`.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct ErrorInfo {
     /// Context of the failed request or event, as it was when the handler started.
     pub ctx: Context,

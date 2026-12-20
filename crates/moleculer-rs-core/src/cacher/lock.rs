@@ -12,7 +12,12 @@ use tokio::sync::oneshot;
 pub(crate) const DEFAULT_LOCK_TTL: Duration = Duration::from_secs(15);
 
 /// Cache stampede protection of an action, the `lock` option of Moleculer.
+///
+/// `#[non_exhaustive]`: build it with `LockOptions::default()` and the setters, or assign a
+/// public field on a value. A struct literal, or `..Default::default()`, does not compile
+/// outside this crate.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct LockOptions {
     /// The lock is skipped when `false`.
     pub enabled: bool,
@@ -31,6 +36,27 @@ impl Default for LockOptions {
             ttl: None,
             stale_time: None,
         }
+    }
+}
+
+impl LockOptions {
+    /// Turns the lock on or off. Default: on.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Sets how long the lock is held at most. Default: 15 seconds.
+    pub fn ttl(mut self, ttl: Duration) -> Self {
+        self.ttl = Some(ttl);
+        self
+    }
+
+    /// Sets the time left below which a cached entry is refreshed in the background. Default:
+    /// none, entries are not refreshed early.
+    pub fn stale_time(mut self, stale_time: Duration) -> Self {
+        self.stale_time = Some(stale_time);
+        self
     }
 }
 
