@@ -12,11 +12,15 @@ use crate::{
 };
 
 /// `onError`: gets the request and the error; `None` leaves the default error response.
-pub type OnError = Arc<dyn Fn(&Request, &Error) -> Option<ErrorReply> + Send + Sync>;
+pub(crate) type OnError = Arc<dyn Fn(&Request, &Error) -> Option<ErrorReply> + Send + Sync>;
 
 /// An HTTP answer built by an `onError` hook. Headers already set for the request (CORS,
 /// `X-Request-ID`) stay unless the reply sets them again.
+///
+/// Build it with [`ErrorReply::new`], [`json`](ErrorReply::json) or [`text`](ErrorReply::text)
+/// and the setters; the type is `#[non_exhaustive]`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ErrorReply {
     /// Status code.
     pub status: u16,

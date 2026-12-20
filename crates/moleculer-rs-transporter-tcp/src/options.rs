@@ -5,7 +5,22 @@ use std::time::Duration;
 use moleculer_rs_core::{Error, Result, Value};
 
 /// Settings of the TCP transporter. Names follow the Moleculer JS options.
+///
+/// The type is `#[non_exhaustive]`: build it with `TcpOptions::default()` and the setters, or
+/// assign a public field on a value. A struct literal, or `..Default::default()`, does not
+/// compile outside this crate.
+///
+/// ```
+/// use moleculer_rs_transporter_tcp::TcpOptions;
+///
+/// // No UDP discovery: the nodes are listed, and this one listens on port 6000.
+/// let options = TcpOptions::default()
+///     .port(6000)
+///     .udp_discovery(false)
+///     .urls(["10.0.0.2:6000/node-2", "10.0.0.3:6000/node-3"]);
+/// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TcpOptions {
     /// TCP port to listen on. `0` picks a random port, unless `urls` names this node.
     pub port: u16,
@@ -75,6 +90,143 @@ impl Default for TcpOptions {
             read_timeout: Duration::from_secs(60),
             max_incoming_connections: 1024,
         }
+    }
+}
+
+impl TcpOptions {
+    /// Sets the TCP port to listen on; `0` picks a random port, unless `urls` names this node.
+    /// Default: 0.
+    #[must_use]
+    pub fn port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
+
+    /// Sets the known nodes as `host:port/nodeID`, for networks without UDP discovery; an entry
+    /// may be a comma separated list, or `file://path` to a file that holds them. Default: none.
+    #[must_use]
+    pub fn urls<I: IntoIterator<Item = S>, S: Into<String>>(mut self, urls: I) -> Self {
+        self.urls = urls.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Sets whether a node is reached by its host name; otherwise by its first IP address.
+    /// Default: true.
+    #[must_use]
+    pub fn use_hostname(mut self, on: bool) -> Self {
+        self.use_hostname = on;
+        self
+    }
+
+    /// Sets whether nodes are found with UDP multicast and broadcast. Default: true.
+    #[must_use]
+    pub fn udp_discovery(mut self, on: bool) -> Self {
+        self.udp_discovery = on;
+        self
+    }
+
+    /// Sets the UDP port of the discovery. Default: 4445.
+    #[must_use]
+    pub fn udp_port(mut self, port: u16) -> Self {
+        self.udp_port = port;
+        self
+    }
+
+    /// Sets the multicast group of the discovery; empty turns multicast off. Default: `239.0.0.0`.
+    #[must_use]
+    pub fn udp_multicast(mut self, group: impl Into<String>) -> Self {
+        self.udp_multicast = group.into();
+        self
+    }
+
+    /// Sets the time to live of the multicast packets. Default: 1.
+    #[must_use]
+    pub fn udp_multicast_ttl(mut self, ttl: u32) -> Self {
+        self.udp_multicast_ttl = ttl;
+        self
+    }
+
+    /// Sets the IPv4 address of the network interface for multicast. Default: the default
+    /// interface.
+    #[must_use]
+    pub fn udp_bind_address(mut self, address: impl Into<String>) -> Self {
+        self.udp_bind_address = Some(address.into());
+        self
+    }
+
+    /// Sets the broadcast addresses to announce this node to, e.g. `192.168.1.255`. Default: none.
+    #[must_use]
+    pub fn udp_broadcast<I: IntoIterator<Item = S>, S: Into<String>>(
+        mut self,
+        addresses: I,
+    ) -> Self {
+        self.udp_broadcast = addresses.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Sets how often this node is announced. Default: 30 s.
+    #[must_use]
+    pub fn udp_period(mut self, period: Duration) -> Self {
+        self.udp_period = period;
+        self
+    }
+
+    /// Sets how many times this node is announced; `0` means no limit. Default: 0.
+    #[must_use]
+    pub fn udp_max_discovery(mut self, count: u32) -> Self {
+        self.udp_max_discovery = count;
+        self
+    }
+
+    /// Sets how often another node is asked what it knows; at least one second. Default: 2 s.
+    #[must_use]
+    pub fn gossip_period(mut self, period: Duration) -> Self {
+        self.gossip_period = period;
+        self
+    }
+
+    /// Sets the largest packet to accept, in bytes; `0` means no limit. Default: 1 MiB.
+    #[must_use]
+    pub fn max_packet_size(mut self, bytes: usize) -> Self {
+        self.max_packet_size = bytes;
+        self
+    }
+
+    /// Sets the largest number of open outgoing connections. Default: 32.
+    #[must_use]
+    pub fn max_connections(mut self, count: usize) -> Self {
+        self.max_connections = count;
+        self
+    }
+
+    /// Sets the address to listen on, an IP address or a host name. Default: all interfaces.
+    #[must_use]
+    pub fn bind_address(mut self, address: impl Into<String>) -> Self {
+        self.bind_address = Some(address.into());
+        self
+    }
+
+    /// Sets the size of the node table at which discovery, gossip and hello packets stop adding
+    /// unknown nodes; `0` means no limit. Default: 4096.
+    #[must_use]
+    pub fn max_nodes(mut self, count: usize) -> Self {
+        self.max_nodes = count;
+        self
+    }
+
+    /// Sets the time a packet gets to arrive in full once it has started; `Duration::ZERO` turns
+    /// it off. Default: 60 s.
+    #[must_use]
+    pub fn read_timeout(mut self, timeout: Duration) -> Self {
+        self.read_timeout = timeout;
+        self
+    }
+
+    /// Sets the largest number of open incoming connections; `0` means no limit. Default: 1024.
+    #[must_use]
+    pub fn max_incoming_connections(mut self, count: usize) -> Self {
+        self.max_incoming_connections = count;
+        self
     }
 }
 

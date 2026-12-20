@@ -12,6 +12,7 @@ use crate::{Codec, Transmit};
 
 /// Compression method, named like the JS `method` option.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CompressionMethod {
     /// zlib format (JS `deflate`).
     #[default]

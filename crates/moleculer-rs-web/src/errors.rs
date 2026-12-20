@@ -14,8 +14,6 @@ pub const ERR_INVALID_TOKEN: &str = "INVALID_TOKEN";
 /// Type of the `BadRequestError` for a path param that cannot be decoded
 /// (`ERR_UNABLE_DECODE_PARAM`).
 pub const ERR_UNABLE_DECODE_PARAM: &str = "UNABLE_DECODE_PARAM";
-/// `ERR_ORIGIN_NOT_FOUND`; exported by moleculer-web, which never throws it.
-pub const ERR_ORIGIN_NOT_FOUND: &str = "ORIGIN_NOT_FOUND";
 /// Type of the `ForbiddenError` for an origin CORS does not allow (`ERR_ORIGIN_NOT_ALLOWED`).
 pub const ERR_ORIGIN_NOT_ALLOWED: &str = "ORIGIN_NOT_ALLOWED";
 

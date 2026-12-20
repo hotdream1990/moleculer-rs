@@ -12,6 +12,17 @@ let settings = Settings::default().port(3000).route(route);
 broker.add_service(ApiGateway::new(settings)).await?;
 ```
 
+The options types (`RateLimit`, `JsonOptions`, `UrlencodedOptions`, `RawOptions`, `TextOptions`, `BodyParsers`, `QsOptions`, `BusboyConfig`, `BusboyLimits`, `Cors`, `Https`, `Assets`, `AssetsOptions`, `ErrorReply`) are `#[non_exhaustive]`, so a field added later does not break your code. Build them with `Type::default()` (or `new()`) and the setters, or assign a public field on a value. A struct literal, or `..Default::default()`, does not compile outside the crate.
+
+```rust,ignore
+use std::time::Duration;
+use moleculer_rs::web::{BusboyConfig, BusboyLimits, RateLimit, RouteConfig};
+
+let mut route = RouteConfig::new("/api");
+route.rate_limit = Some(RateLimit::default().window(Duration::from_secs(10)).limit(100));
+route.busboy_config = BusboyConfig::default().limits(BusboyLimits::default().files(3));
+```
+
 Supported: routes, aliases (`REST`, `:param`), whitelist and blacklist, mapping policy, merged
 params, JSON and urlencoded body parsers, call options, CORS, rate limit, `before`, `after`,
 authentication and authorization hooks, `$statusCode`, `$statusMessage`, `$responseType`,

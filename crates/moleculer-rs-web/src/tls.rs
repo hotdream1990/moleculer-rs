@@ -15,7 +15,10 @@ use tokio_rustls::{
 };
 
 /// Certificate chain and private key, as PEM files; they turn HTTPS on.
+///
+/// Build it with [`Https::new`] and the setters; the type is `#[non_exhaustive]`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Https {
     /// PEM file with the certificate and the chain.
     pub cert: PathBuf,

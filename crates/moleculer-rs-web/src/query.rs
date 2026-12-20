@@ -81,7 +81,10 @@ pub(crate) fn decode_strict(s: &str) -> Option<String> {
 }
 
 /// The `qs.parse` options of the query string (moleculer-web's `qsOptions`), with `qs` defaults.
+///
+/// Build it with `QsOptions::default()` and the setters; the type is `#[non_exhaustive]`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct QsOptions {
     /// Read `a.b=c` as `a[b]=c`. Default: false.
     pub allow_dots: bool,
@@ -105,6 +108,44 @@ impl Default for QsOptions {
             comma: false,
             parameter_limit: 1000,
         }
+    }
+}
+
+impl QsOptions {
+    /// Sets whether `a.b=c` is read as `a[b]=c`. Default: false.
+    #[must_use]
+    pub fn allow_dots(mut self, on: bool) -> Self {
+        self.allow_dots = on;
+        self
+    }
+
+    /// Sets how deep `a[b][c]` nests; deeper brackets stay in the key. Default: 5.
+    #[must_use]
+    pub fn depth(mut self, depth: usize) -> Self {
+        self.depth = depth;
+        self
+    }
+
+    /// Sets the largest array index (and number of repeated or comma separated values) that
+    /// makes an array; more makes an object keyed by index. Default: 20.
+    #[must_use]
+    pub fn array_limit(mut self, limit: usize) -> Self {
+        self.array_limit = limit;
+        self
+    }
+
+    /// Sets whether `a=b,c` is split into an array. Default: false.
+    #[must_use]
+    pub fn comma(mut self, on: bool) -> Self {
+        self.comma = on;
+        self
+    }
+
+    /// Sets the most parameters read; the others are dropped. Default: 1000.
+    #[must_use]
+    pub fn parameter_limit(mut self, limit: usize) -> Self {
+        self.parameter_limit = limit;
+        self
     }
 }
 

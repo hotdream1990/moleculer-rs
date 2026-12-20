@@ -10,6 +10,7 @@ pub type EtagFn = Arc<dyn Fn(&[u8]) -> String + Send + Sync>;
 
 /// How the `ETag` header of a response is made (moleculer-web's `etag` option).
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub enum Etag {
     /// No `ETag` is added. The default.
     #[default]

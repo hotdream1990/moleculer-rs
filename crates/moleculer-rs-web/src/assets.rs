@@ -33,6 +33,7 @@ pub type ServeFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output =
 
 /// What `before_serve` is told about the file a request is about to get.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct AssetServe<'a> {
     /// The request.
     pub parts: &'a Parts,
@@ -63,7 +64,20 @@ pub enum Dotfiles {
 const MAX_AGE_LIMIT: Duration = Duration::from_secs(60 * 60 * 24 * 365);
 
 /// Options of serve-static and send.
+///
+/// Build it with `AssetsOptions::default()` and the setters; the type is `#[non_exhaustive]`.
+///
+/// ```
+/// use std::time::Duration;
+/// use moleculer_rs_web::{AssetsOptions, Dotfiles};
+///
+/// let options = AssetsOptions::default()
+///     .max_age(Duration::from_secs(3600))
+///     .extensions(["html"])
+///     .dotfiles(Dotfiles::Deny);
+/// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct AssetsOptions {
     /// `Cache-Control` max-age. Default: none.
     pub max_age: Duration,
@@ -95,6 +109,95 @@ pub struct AssetsOptions {
 }
 
 impl AssetsOptions {
+    /// Sets the `Cache-Control` max-age. Default: none.
+    #[must_use]
+    pub fn max_age(mut self, max_age: Duration) -> Self {
+        self.max_age = max_age;
+        self
+    }
+
+    /// Sets the files to serve for a folder. Default: `index.html`.
+    #[must_use]
+    pub fn index<I: IntoIterator<Item = S>, S: Into<String>>(mut self, files: I) -> Self {
+        self.index = files.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Sets the extensions to try when the file is not found. Default: none.
+    #[must_use]
+    pub fn extensions<I: IntoIterator<Item = S>, S: Into<String>>(mut self, extensions: I) -> Self {
+        self.extensions = extensions.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Sets what happens to files and folders that start with a dot. Default: [`Dotfiles::Ignore`].
+    #[must_use]
+    pub fn dotfiles(mut self, dotfiles: Dotfiles) -> Self {
+        self.dotfiles = dotfiles;
+        self
+    }
+
+    /// Sets whether `ETag` is sent. Default: true.
+    #[must_use]
+    pub fn etag(mut self, on: bool) -> Self {
+        self.etag = on;
+        self
+    }
+
+    /// Sets whether `Last-Modified` is sent. Default: true.
+    #[must_use]
+    pub fn last_modified(mut self, on: bool) -> Self {
+        self.last_modified = on;
+        self
+    }
+
+    /// Sets whether `Cache-Control` is sent. Default: true.
+    #[must_use]
+    pub fn cache_control(mut self, on: bool) -> Self {
+        self.cache_control = on;
+        self
+    }
+
+    /// Sets whether `immutable` is added to `Cache-Control`. Default: false.
+    #[must_use]
+    pub fn immutable(mut self, on: bool) -> Self {
+        self.immutable = on;
+        self
+    }
+
+    /// Sets whether `Range` requests are answered. Default: true.
+    #[must_use]
+    pub fn accept_ranges(mut self, on: bool) -> Self {
+        self.accept_ranges = on;
+        self
+    }
+
+    /// Sets whether a folder is redirected to its slash form. Default: true.
+    #[must_use]
+    pub fn redirect(mut self, on: bool) -> Self {
+        self.redirect = on;
+        self
+    }
+
+    /// Sets whether a miss goes on to the 404 answer; when false, a method other than GET and
+    /// HEAD gets a 405. Default: true.
+    #[must_use]
+    pub fn fallthrough(mut self, on: bool) -> Self {
+        self.fallthrough = on;
+        self
+    }
+
+    /// Sets the hook that is called for each file before the default headers are added.
+    /// Default: none.
+    #[must_use]
+    pub fn set_headers<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(&mut HeaderMap, &Path, &Metadata) + Send + Sync + 'static,
+    {
+        self.set_headers = Some(Callback::new(std::sync::Arc::new(hook)));
+        self
+    }
+
     /// Sets the hook that runs for each file before it is served; an `Err` answers the request with
     /// that error instead. Use it to hide files (answer a 404), to check a quota (answer a 403) or
     /// to count what is served: the hook can await a database or any other call.
@@ -117,7 +220,7 @@ impl AssetsOptions {
     where
         F: for<'a> Fn(AssetServe<'a>) -> ServeFuture<'a, Result<(), Error>> + Send + Sync + 'static,
     {
-        self.before_serve = Some(Callback(std::sync::Arc::new(hook)));
+        self.before_serve = Some(Callback::new(std::sync::Arc::new(hook)));
         self
     }
 }
@@ -143,7 +246,10 @@ impl Default for AssetsOptions {
 }
 
 /// moleculer-web's `settings.assets`: `{ folder, options }`.
+///
+/// Build it with [`Assets::new`] and the setters; the type is `#[non_exhaustive]`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Assets {
     /// The folder to serve.
     pub folder: PathBuf,
@@ -158,6 +264,13 @@ impl Assets {
             folder: folder.into(),
             options: AssetsOptions::default(),
         }
+    }
+
+    /// Sets the options. Default: [`AssetsOptions::default`].
+    #[must_use]
+    pub fn options(mut self, options: AssetsOptions) -> Self {
+        self.options = options;
+        self
     }
 
     /// Sets the [`before_serve`](AssetsOptions::before_serve) hook.
