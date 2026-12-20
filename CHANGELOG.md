@@ -4,6 +4,11 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added
+
+- *(mail)* `SmtpOptions::root_certificate(pem)` trusts a private CA (or a self-signed certificate) next to the public roots, for a relay with its own certificate: it takes a PEM or a bundle, can be called more than once, and a PEM without a valid certificate fails `Smtp::new` with `MAIL_INVALID`. The certificate and the server name are still verified, unless `danger_skip_cert_verification(true)` is set: it accepts any certificate for any name, so that whoever is on the path can read the SMTP password and the mails (for a trusted internal relay or a test environment; off by default, logs a warning when the sender is built, and wins over `root_certificate`).
+- *(moleculer-rs)* `init_logging` reads `LOGFORMAT` (`full`, the default, or `json`: one JSON object per line) and `LOGCOLORS` (`true`, `false`, `auto`: colors only on a terminal); `NO_COLOR` is honored. Without them the output is as before. The feature `logging` now enables the `json` feature of `tracing-subscriber`, which adds `tracing-serde`.
+
 ## [0.8.1](https://github.com/hotdream1990/moleculer-rs/compare/v0.8.0...v0.8.1) - 2026-12-19
 
 `moleculer-rs-outbox-sqlx` takes 0.3.0 because `Delivery` has a new variant, `Blank` (semver-checks counts that as breaking), so a `match` on a `Delivery` with no wildcard arm needs one; a handler that only returns a `Delivery` is not affected. `moleculer-rs` 0.8.1 asks for it. Nothing else breaks.
