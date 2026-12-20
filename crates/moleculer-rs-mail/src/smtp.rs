@@ -5,7 +5,7 @@ use lettre::{
     message::{Mailbox, MultiPart, SinglePart, header::ContentType},
     transport::smtp::{
         authentication::Credentials,
-        client::{Tls, TlsParameters},
+        client::{Certificate, Tls, TlsParameters},
     },
 };
 use moleculer_rs_core::{Error, Result};
@@ -36,6 +36,8 @@ pub struct SmtpOptions {
     reply_to: Option<String>,
     timeout: Duration,
     connect_to: Option<String>,
+    root_certificates: Vec<Vec<u8>>,
+    skip_cert_verification: bool,
 }
 
 impl SmtpOptions {
@@ -51,6 +53,8 @@ impl SmtpOptions {
             reply_to: None,
             timeout: Duration::from_secs(30),
             connect_to: None,
+            root_certificates: Vec::new(),
+            skip_cert_verification: false,
         }
     }
 
@@ -105,6 +109,31 @@ impl SmtpOptions {
         self.connect_to = Some(address.into());
         self
     }
+
+    /// Trusts the certificates in `pem` (one, or a bundle) next to the public roots, for a server
+    /// whose certificate comes from a private CA or is self-signed. Without it only the public
+    /// roots built into the crate are trusted: the system store and `SSL_CERT_FILE` are not read.
+    /// Can be called more than once. The certificate and the name of the server are still
+    /// checked; nothing here turns the check off. [`Smtp::new`] fails with `MAIL_INVALID` when
+    /// `pem` holds no valid certificate. Has no effect with [`Security::None`].
+    #[must_use]
+    pub fn root_certificate(mut self, pem: impl AsRef<[u8]>) -> Self {
+        self.root_certificates.push(pem.as_ref().to_vec());
+        self
+    }
+
+    /// Accepts any certificate of the server, whoever signed it and for whatever name, when
+    /// `skip` is `true`. Default `false`. **Whoever sits on the path to the server can then read
+    /// the SMTP password and the mails**: use it only for a trusted internal relay or for a test
+    /// environment, and prefer [`root_certificate`](Self::root_certificate), which keeps the
+    /// check. Together with `root_certificate` this wins, and the roots given are not used (they
+    /// still have to be valid PEM). Building the sender logs a warning when it is on. Has no
+    /// effect with [`Security::None`].
+    #[must_use]
+    pub fn danger_skip_cert_verification(mut self, skip: bool) -> Self {
+        self.skip_cert_verification = skip;
+        self
+    }
 }
 
 /// A sender: the connection settings plus who the messages come from.
@@ -122,8 +151,34 @@ impl Smtp {
     pub fn new(options: SmtpOptions) -> Result<Self> {
         let host = options.host.trim();
         let server = options.connect_to.as_deref().unwrap_or(host).to_owned();
+        let roots = options
+            .root_certificates
+            .iter()
+            .enumerate()
+            .map(|(n, pem)| {
+                Certificate::from_pem(pem).map_err(|e| {
+                    invalid(format!(
+                        "The root certificate no. {} is not a valid PEM certificate: {e}",
+                        n + 1
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let skip = options.skip_cert_verification && options.security != Security::None;
+        if skip {
+            tracing::warn!(
+                "Certificate verification of the mail server '{host}' is off: its password and mails can be read by whoever is on the path"
+            );
+        }
         let tls = |what: &str| {
-            TlsParameters::new(host.to_owned())
+            roots
+                .iter()
+                .fold(TlsParameters::builder(host.to_owned()), |builder, root| {
+                    builder.add_root_certificate(root.clone())
+                })
+                .dangerous_accept_invalid_certs(skip)
+                .dangerous_accept_invalid_hostnames(skip)
+                .build()
                 .map_err(|e| invalid(format!("Cannot start {what} for '{host}': {e}")))
         };
         let builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(server)
