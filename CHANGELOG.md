@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+
+- *(sqlx)* The pool logs a warning when it opens with a `PgOptions::test_after_idle` at or above `min(idle_timeout, max_lifetime)`: the pool's upkeep puts every idle connection back that often, which restarts its idle time, so such a threshold never pings and each connection the server closed fails one query. Docs of `test_after_idle` and `idle_timeout` say so: use 1 to 5 s, raise `idle_timeout` above a higher threshold, or use `None`. No change of behavior or defaults.
+
 ## [0.9.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.8.3...v0.9.0) - 2026-12-20
 
 ### Added

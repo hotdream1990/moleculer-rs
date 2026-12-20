@@ -40,6 +40,10 @@ pub struct PgOptions {
     /// How long a query waits for a free connection before it fails with 503. Default 10 s.
     pub acquire_timeout: Duration,
     /// How long a connection may sit idle before it is closed. Default 30 s.
+    ///
+    /// It also bounds [`test_after_idle`](Self::test_after_idle): the pool's upkeep takes each idle
+    /// connection and puts it back every `min(idle_timeout, max_lifetime)`, which restarts its
+    /// idle time, so a connection is never seen idle for longer than that.
     pub idle_timeout: Duration,
     /// `statement_timeout` of each connection: a query that runs longer is cancelled. Default:
     /// the server's.
@@ -83,6 +87,13 @@ pub struct PgOptions {
     /// Keep the default for most services; use `None` for one that must not lose a query to a
     /// restart and sits next to its database. Keep `idle_timeout` below the time after which
     /// the network drops idle connections.
+    ///
+    /// The threshold only works below `min(idle_timeout, max_lifetime)` (30 s with the defaults;
+    /// the pool's `max_lifetime` is 30 min): the pool's upkeep puts every idle connection back
+    /// that often, which restarts its idle time, so a connection is never seen idle for longer.
+    /// A threshold at or above that never pings, and a connection the server closed fails its
+    /// query. Use 1 to 5 s; for a higher one raise `idle_timeout` above it, or use `None` to ping
+    /// every time. The pool logs a warning when it opens with a threshold that cannot be reached.
     pub test_after_idle: Option<Duration>,
     /// Look at the database this often with a connection of its own, outside the pool (opened,
     /// pinged and closed), so `$pg.connected`, `$pg.disconnected` and the `moleculer.pg.*`
@@ -91,6 +102,18 @@ pub struct PgOptions {
     /// lost database is noticed by the calls that go through [`Pg::acquire`], [`Pg::begin`],
     /// [`Pg::transaction`] and [`Pg::ping`], not by a query run on [`Pg::pool`].
     pub health_interval: Option<Duration>,
+}
+
+/// The time above which the pool never sees a connection idle, when `test_after_idle` is at or
+/// above it (so no ping ever happens). The upkeep of the pool takes every idle connection and puts
+/// it back every `min(idle_timeout, max_lifetime)`, which restarts its idle time.
+fn unreachable_idle_threshold(
+    test_after_idle: Option<Duration>,
+    idle_timeout: Duration,
+    max_lifetime: Option<Duration>,
+) -> Option<Duration> {
+    let cap = max_lifetime.map_or(idle_timeout, |life| life.min(idle_timeout));
+    test_after_idle.filter(|after| *after >= cap).map(|_| cap)
 }
 
 /// The url with the password hidden, for logs.
@@ -307,6 +330,22 @@ impl Pg {
         }
         let options = &self.shared.options;
         let connect = options.connect_options()?;
+        if options.test_before_acquire {
+            // `max_lifetime` is the default of the pool: `pool_options` does not change it.
+            let max_lifetime = PgPoolOptions::new().get_max_lifetime();
+            let cap = unreachable_idle_threshold(
+                options.test_after_idle,
+                options.idle_timeout,
+                max_lifetime,
+            );
+            if let Some((after, cap)) = options.test_after_idle.zip(cap) {
+                tracing::warn!(
+                    "test_after_idle ({after:?}) is not below min(idle_timeout, max_lifetime) \
+                     ({cap:?}), so no connection is ever pinged before a query: use 1 to 5 s, raise \
+                     idle_timeout above it, or set test_after_idle to None to ping every time"
+                );
+            }
+        }
         let mut tries = 0;
         let pool = loop {
             let pool = self.pool_options().connect_with(connect.clone()).await;
@@ -533,5 +572,28 @@ fn is_starting_up(err: &sqlx::Error) -> bool {
             matches!(db.code().as_deref(), Some("57P03" | "53300"))
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn threshold_at_or_above_the_upkeep_period_is_unreachable() {
+        let secs = Duration::from_secs;
+        let cap = |after, idle, life| unreachable_idle_threshold(after, idle, life);
+        // The defaults: 1 s against min(30 s, 30 min).
+        assert_eq!(cap(Some(secs(1)), secs(30), Some(secs(1800))), None);
+        // At or above idle_timeout: never pinged.
+        assert_eq!(
+            cap(Some(secs(30)), secs(30), Some(secs(1800))),
+            Some(secs(30))
+        );
+        assert_eq!(cap(Some(secs(40)), secs(30), None), Some(secs(30)));
+        // max_lifetime shorter than idle_timeout sets the period.
+        assert_eq!(cap(Some(secs(10)), secs(30), Some(secs(5))), Some(secs(5)));
+        // `None` pings every time: nothing to warn about.
+        assert_eq!(cap(None, secs(30), Some(secs(1800))), None);
     }
 }
