@@ -181,8 +181,17 @@ fn debug_of_the_options_hides_the_password() {
 }
 
 #[test]
-fn the_defaults_test_a_connection_before_it_is_used() {
-    assert!(PgOptions::new("postgres://h/db").test_before_acquire);
+fn the_defaults_test_a_connection_before_it_is_used_when_it_was_idle_a_while() {
+    let options = PgOptions::new("postgres://h/db");
+    assert!(options.test_before_acquire);
+    assert_eq!(options.test_after_idle, Some(Duration::from_secs(1)));
+    assert_eq!(options.health_interval, None);
+}
+
+#[tokio::test]
+async fn acquire_before_the_pool_is_open_fails_as_not_started() {
+    let pg = Pg::new(PgOptions::new("postgres://postgres:pw@127.0.0.1:1/app"));
+    assert_eq!(pg.acquire().await.unwrap_err().kind, "DB_NOT_STARTED");
 }
 
 #[tokio::test]

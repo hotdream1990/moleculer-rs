@@ -355,6 +355,8 @@ async fn after_the_server_closed_the_idle_connection(test_before_acquire: bool) 
     let pg = Pg::new(PgOptions {
         max_connections: 1,
         test_before_acquire,
+        // Every idle connection is pinged, however short it was idle.
+        test_after_idle: None,
         ..PgOptions::new(url())
     });
     pg.connect().await.unwrap();
