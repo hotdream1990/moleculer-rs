@@ -4,7 +4,8 @@
 //! # Running a service binary
 //!
 //! What `moleculer-runner` does for a Node.js project takes three calls here. [`init_logging`]
-//! (feature `logging`) prints logs at the level of `LOGLEVEL` or `RUST_LOG`.
+//! (feature `logging`) prints logs at the level of `LOGLEVEL` or `RUST_LOG`, as text or, with
+//! `LOGFORMAT=json`, as JSON lines.
 //! [`BrokerBuilderEnv::from_env`] reads the runner's variables (`NODEID`, `NAMESPACE`,
 //! `TRANSPORTER`, `SERIALIZER`, `REQUESTTIMEOUT`, `CIRCUITBREAKER_ENABLED`, ..., or
 //! `MOL_<PATH>` for any option) into a broker builder, and [`transporter_from_url`] makes the

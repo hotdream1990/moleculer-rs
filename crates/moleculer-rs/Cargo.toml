@@ -69,7 +69,7 @@ msgpack = ["moleculer-rs-core/msgpack"]
 cbor = ["moleculer-rs-core/cbor"]
 # Faster JSON packet reading with SIMD (see moleculer-rs-core); turn off for the smallest binary.
 simd-json = ["moleculer-rs-core/simd-json"]
-# `init_logging`: console logs with the level of `LOGLEVEL` or `RUST_LOG`.
+# `init_logging`: console logs with the level of `LOGLEVEL` or `RUST_LOG`, as text or JSON.
 logging = ["dep:tracing-subscriber"]
 
 [dependencies]
@@ -101,7 +101,8 @@ moleculer-rs-transporter-kafka = { workspace = true, optional = true }
 moleculer-rs-transporter-redis = { workspace = true, optional = true }
 moleculer-rs-transporter-tcp = { workspace = true, optional = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true, optional = true }
+# `json` is for `LOGFORMAT=json` of `init_logging`; it adds `tracing-serde` (the rest is in the tree).
+tracing-subscriber = { workspace = true, optional = true, features = ["json"] }
 
 [dev-dependencies]
 serde.workspace = true
