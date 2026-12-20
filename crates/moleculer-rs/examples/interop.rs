@@ -378,7 +378,7 @@ async fn main() -> Result<()> {
             None => builder.transporter(Kafka::new(url)),
         },
         _ if std::env::var_os("TRANSMIT").is_some() => {
-            let packed = Compression::new(Nats::new(url), CompressionMethod::Deflate, Some(0));
+            let packed = Compression::new(Nats::new(url), CompressionMethod::Deflate).threshold(0);
             builder.transporter(
                 Encryption::new(
                     packed,

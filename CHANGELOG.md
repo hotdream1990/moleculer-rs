@@ -11,6 +11,9 @@ The API changes shape so that later releases do not break it: the options struct
 - *(core)* Setters, named like the fields, on `CallOptions`, `EventOptions`, `RetryPolicy`, `CircuitBreaker`, `Bulkhead`, `LockOptions`, `Sampling`, `CpuUsageOptions`, `LatencyOptions`, `ShardOptions`, `EventExporterOptions`, `MetricsOptions` and `MetricFilter`, so `CallOptions::default().timeout(d).node_id("b")` replaces a struct literal; also `CacheOptions::enabled` and `SpanOptions::{id, kind, service, sampled, priority}`.
 - *(web)* Setters on `BodyParsers`, `JsonOptions`, `UrlencodedOptions`, `RawOptions`, `TextOptions`, `QsOptions`, `RateLimit`, `BusboyConfig`, `BusboyLimits` and `AssetsOptions`, and `Assets::options`. A hook is given as a closure (`BusboyConfig::on_file_size_limit(|meta| ..)`, `RateLimit::ctx_key(..)`).
 - *(tcp)* Setters on `TcpOptions`.
+- *(transmit)* `CodecError` and `Compression::threshold`.
+- *(core)* The docs of `Cluster` group its methods for transporter authors and say they are stable from 1.0.
+- *(moleculer-rs)* A test checks that every `::moleculer_rs::` path the `#[service]` macro writes is exported by the crate, and the docs of `moleculer-rs-macros` say to use it through `moleculer-rs`.
 
 ### Changed
 
@@ -21,6 +24,7 @@ The API changes shape so that later releases do not break it: the options struct
 - *(core, web)* **Breaking**: the type aliases that no signature of the API uses are no longer public: `ErrorHandler`, `ErrorRegenerator`, `UidGenerator`, `BeforeHook`, `AfterHook`, `ErrorHook` and `Hook` in core, `AfterCall`, `AliasFn`, `Authenticate`, `Authorize`, `BeforeCall`, `Middleware` and `OnError` in web.
 - *(core)* **Breaking**: `flatten_tags` is no longer exported (only `moleculer-rs-otel` used it, and it keeps its own copy).
 - *(moleculer-rs)* **Breaking**: `BrokerBuilderEnv` is sealed (only `BrokerBuilder` implements it), so a method can be added to it without breaking an implementation.
+- *(transmit)* **Breaking**: `Codec::encode`, `Codec::decode` and `Encryption::new` return the new `CodecError` (`#[non_exhaustive]`, implements `std::error::Error`; the texts of the messages and the `TRANSMIT_ENCODE_ERROR` of a failed send are the same) instead of a `String`. `Compression::new(inner, method)` no longer takes the threshold: the default is 1024 bytes as in Moleculer, and `.threshold(n)` sets it (`0` compresses every packet; it was `Some(0)`, and `None` is gone). `Compression::with_max_inflated` is `max_inflated_size`.
 
 ## [0.8.3](https://github.com/hotdream1990/moleculer-rs/compare/v0.8.2...v0.8.3) - 2026-12-20
 

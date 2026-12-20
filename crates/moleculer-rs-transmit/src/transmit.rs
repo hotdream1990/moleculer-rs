@@ -6,12 +6,14 @@ use moleculer_rs_core::{
     BalancedSubscription, BoxFuture, Cluster, Error, Incoming, Result, Subscription, Transporter,
 };
 
+use crate::CodecError;
+
 /// Reversible byte transform applied to every packet.
 pub trait Codec: Send + Sync + 'static {
     /// Transforms an outgoing packet.
-    fn encode(&self, data: Vec<u8>) -> std::result::Result<Vec<u8>, String>;
+    fn encode(&self, data: Vec<u8>) -> std::result::Result<Vec<u8>, CodecError>;
     /// Restores an incoming packet.
-    fn decode(&self, data: &[u8]) -> std::result::Result<Vec<u8>, String>;
+    fn decode(&self, data: &[u8]) -> std::result::Result<Vec<u8>, CodecError>;
 }
 
 /// Transporter wrapper that runs every packet through a [`Codec`].
