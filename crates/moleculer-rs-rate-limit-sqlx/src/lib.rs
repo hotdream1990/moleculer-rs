@@ -13,11 +13,7 @@
 //! let pg = Pg::new(PgOptions::new("postgres://localhost/app"));
 //! let store = PgRateLimit::new(pg).prefix("api");
 //! store.ensure_table().await?; // once the pool is open; or create the table in a migration
-//! let limit = RateLimit {
-//!     limit: 5,
-//!     store: Some(store.factory()),
-//!     ..RateLimit::default()
-//! };
+//! let limit = RateLimit::default().limit(5).store(store.factory());
 //! # let _ = limit;
 //! # Ok(())
 //! # }

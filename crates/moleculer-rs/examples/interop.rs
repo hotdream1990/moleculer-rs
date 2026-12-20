@@ -115,10 +115,7 @@ impl Greeter {
     async fn chain(&self, ctx: Context) -> Result<Value> {
         let sum = ctx.call("js-math.add", json!({ "a": 20, "b": 22 })).await?;
         let meta = Map::from_iter([("user".to_owned(), json!("chain"))]);
-        let opts = CallOptions {
-            meta: Some(meta),
-            ..Default::default()
-        };
+        let opts = CallOptions::default().meta(meta);
         let user = ctx.call_with("js-math.meta", json!({}), opts).await?;
         Ok(json!({ "sum": sum, "user": user, "fromJs": ctx.meta.get("fromJs") }))
     }
@@ -166,7 +163,7 @@ impl Greeter {
 
     /// Fails once with a retryable error; its own retry policy makes callers try again.
     #[action(
-        retry_policy = RetryPolicy { retries: 3, delay: Duration::from_millis(10), ..Default::default() },
+        retry_policy = RetryPolicy::default().retries(3).delay(Duration::from_millis(10)),
         tracing = false
     )]
     async fn once(&self, _ctx: Context) -> Result<Value> {
@@ -180,7 +177,7 @@ impl Greeter {
     #[event(
         "js.checked",
         params = r#"{ "n": "number" }"#,
-        bulkhead = Bulkhead { concurrency: 1, ..Default::default() }
+        bulkhead = Bulkhead::default().concurrency(1)
     )]
     async fn js_checked(&self, _ctx: Context) -> Result<()> {
         CHECKED_EVENTS.fetch_add(1, Ordering::Relaxed);
@@ -297,12 +294,9 @@ async fn main() -> Result<()> {
         .metadata(Map::from_iter([("region".to_owned(), json!("test"))]))
         .metrics_reporter(EventReporter::new().interval(Duration::from_millis(300)))
         // The JS node reads these spans in its tracing check.
-        .tracing(
-            Tracing::default().exporter(EventExporter::new(EventExporterOptions {
-                interval: Duration::from_millis(200),
-                ..Default::default()
-            })),
-        )
+        .tracing(Tracing::default().exporter(EventExporter::new(
+            EventExporterOptions::default().interval(Duration::from_millis(200)),
+        )))
         .middleware(ActionLogger::new().whitelist(vec!["rust-greeter.*".into()]))
         .middleware(TagCalls)
         // Context, event and ping IDs `rs-1`, `rs-2`...: the JS node checks an event ID.
@@ -340,18 +334,18 @@ async fn main() -> Result<()> {
         false => builder,
     };
     let broker = match std::env::var("TRANSPORTER").as_deref() {
-        Ok("TCP") => builder.transporter(Tcp::new(TcpOptions {
-            port: 6100,
-            urls: vec!["127.0.0.1:6101/js-node".into()],
-            udp_discovery: false,
-            ..Default::default()
-        })),
-        Ok("TCP-UDP") => builder.transporter(Tcp::new(TcpOptions {
-            port: 6100,
-            udp_discovery: true,
-            udp_port: 4455,
-            ..Default::default()
-        })),
+        Ok("TCP") => builder.transporter(Tcp::new(
+            TcpOptions::default()
+                .port(6100)
+                .urls(["127.0.0.1:6101/js-node"])
+                .udp_discovery(false),
+        )),
+        Ok("TCP-UDP") => builder.transporter(Tcp::new(
+            TcpOptions::default()
+                .port(6100)
+                .udp_discovery(true)
+                .udp_port(4455),
+        )),
         // TLS_CA: a test CA for servers that only speak TLS (rediss://, mqtts://, amqps://, kafkas://).
         Ok("Redis") => match tls_ca() {
             Some(ca) => {
@@ -433,10 +427,7 @@ async fn main() -> Result<()> {
             let _ = tx.send(part).await;
         }
     });
-    let opts = CallOptions {
-        stream: Some(upload),
-        ..Default::default()
-    };
+    let opts = CallOptions::default().stream(upload);
     let echo = match broker.call_stream("js-math.echo", json!({}), opts).await {
         Ok(stream) => stream.bytes().await,
         Err(err) => Err(err),
@@ -454,10 +445,7 @@ async fn main() -> Result<()> {
         "",
     );
     let headers = Map::from_iter([("h".to_owned(), json!("rs"))]);
-    let opts = CallOptions {
-        headers: Some(headers.clone()),
-        ..Default::default()
-    };
+    let opts = CallOptions::default().headers(headers.clone());
     let echoed = broker.call_with("js-math.headers", json!({}), opts).await;
     let ok = echoed.as_ref().is_ok_and(|v| {
         (v4() || no_version_check() || v["headers"]["h"] == "rs") && v["viaHook"] == true
@@ -474,10 +462,7 @@ async fn main() -> Result<()> {
         flaky.as_ref().ok() == Some(&json!(2)),
         &flaky,
     );
-    let opts = EventOptions {
-        headers: Some(headers),
-        ..Default::default()
-    };
+    let opts = EventOptions::default().headers(headers);
     broker.emit_with("rust.headers", json!({}), opts).await?;
 
     let sum = broker.call("js-math.add", json!({ "a": 1, "b": 2 })).await;
@@ -518,10 +503,7 @@ async fn main() -> Result<()> {
     let ok = pong.as_ref().is_some_and(|p| p["nodeID"] == "js-node");
     check("ping js node", ok, &pong);
 
-    let opts = CallOptions {
-        node_id: Some("js-node".into()),
-        ..Default::default()
-    };
+    let opts = CallOptions::default().node_id("js-node");
     let health = broker.call_with("$node.health", json!({}), opts).await;
     let ok = health
         .as_ref()

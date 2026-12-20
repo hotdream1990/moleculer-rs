@@ -22,11 +22,9 @@ pub struct Plan {
 
 pub async fn run(broker: &ServiceBroker, plan: Plan) -> Result<(), String> {
     wait_for_action(broker, &plan.action, DEFAULT_WAIT).await;
-    let opts = CallOptions {
-        meta: plan.meta,
-        node_id: plan.node,
-        ..CallOptions::default()
-    };
+    let mut opts = CallOptions::default();
+    opts.meta = plan.meta;
+    opts.node_id = plan.node;
     let seconds = plan.time.or(plan.num.is_none().then_some(DEFAULT_SECONDS));
     let limit = seconds
         .map(|s| Duration::try_from_secs_f64(s).map_err(|_| format!("invalid --time {s}")))

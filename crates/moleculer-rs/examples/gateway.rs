@@ -36,31 +36,23 @@ fn routes() -> Vec<RouteConfig> {
             .exposed_headers(["X-Custom"])
             .max_age(60),
     );
-    api.body_parsers.urlencoded = Some(UrlencodedOptions {
-        extended: true,
-        ..Default::default()
-    });
+    api.body_parsers.urlencoded = Some(UrlencodedOptions::default().extended(true));
     let mut strict = RouteConfig::new("/strict").alias("GET ping", "gw.hello");
     strict.mapping_policy = Some(MappingPolicy::Restrict);
     let mut limited = RouteConfig::new("/limited");
     limited.whitelist = Some(vec!["gw.hello".into()]);
-    limited.rate_limit = Some(RateLimit {
-        window: Duration::from_secs(60),
-        limit: 2,
-        headers: true,
-        ..Default::default()
-    });
+    limited.rate_limit = Some(
+        RateLimit::default()
+            .window(Duration::from_secs(60))
+            .limit(2)
+            .headers(true),
+    );
     let mut plain = RouteConfig::new("/plain");
     plain.merge_params = false;
     let mut form = RouteConfig::new("/form").alias("POST upload", "multipart:gw.upload");
     form.busboy_config.empty = true;
     let mut limits = RouteConfig::new("/limits").alias("POST upload", "multipart:gw.upload");
-    limits.busboy_config.limits = BusboyLimits {
-        files: Some(1),
-        file_size: Some(5),
-        fields: Some(1),
-        ..Default::default()
-    };
+    limits.busboy_config.limits = BusboyLimits::default().files(1).file_size(5).fields(1);
     let mut auto = RouteConfig::new("/auto");
     auto.auto_aliases = true;
     auto.whitelist = Some(vec!["auto.*".into(), "autors.*".into()]);

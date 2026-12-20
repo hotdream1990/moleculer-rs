@@ -13,10 +13,7 @@ const PING_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Calls an internal action on this node, so a remote `$node` never answers instead.
 async fn local(broker: &ServiceBroker, action: &str, params: Value) -> Value {
-    let opts = CallOptions {
-        node_id: Some(broker.node_id().to_owned()),
-        ..CallOptions::default()
-    };
+    let opts = CallOptions::default().node_id(broker.node_id());
     broker
         .call_with(action, params, opts)
         .await

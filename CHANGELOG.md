@@ -4,6 +4,24 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+The API changes shape so that later releases do not break it: the options structs, the data structs and the enums that may grow are `#[non_exhaustive]`, and every options struct has chained setters. Behavior, defaults, error names, metric names and the wire format do not change. `moleculer-rs-core`, `moleculer-rs-web`, `moleculer-rs-transporter-tcp`, `moleculer-rs-transmit` and `moleculer-rs` (0.9.0) take a new minor version; [docs/migrating-to-0.9.md](docs/migrating-to-0.9.md) lists the old and the new form of each change.
+
+### Added
+
+- *(core)* Setters, named like the fields, on `CallOptions`, `EventOptions`, `RetryPolicy`, `CircuitBreaker`, `Bulkhead`, `LockOptions`, `Sampling`, `CpuUsageOptions`, `LatencyOptions`, `ShardOptions`, `EventExporterOptions`, `MetricsOptions` and `MetricFilter`, so `CallOptions::default().timeout(d).node_id("b")` replaces a struct literal; also `CacheOptions::enabled` and `SpanOptions::{id, kind, service, sampled, priority}`.
+- *(web)* Setters on `BodyParsers`, `JsonOptions`, `UrlencodedOptions`, `RawOptions`, `TextOptions`, `QsOptions`, `RateLimit`, `BusboyConfig`, `BusboyLimits` and `AssetsOptions`, and `Assets::options`. A hook is given as a closure (`BusboyConfig::on_file_size_limit(|meta| ..)`, `RateLimit::ctx_key(..)`).
+- *(tcp)* Setters on `TcpOptions`.
+
+### Changed
+
+- *(core, web, tcp)* **Breaking**: these structs are `#[non_exhaustive]`, so a struct literal and `..Default::default()` of them no longer compile outside their crate (use `Type::default()` and the setters, or assign a field of a value): in core `CallOptions`, `EventOptions`, `BrokerOptions`, `RetryPolicy`, `CircuitBreaker`, `Bulkhead`, `LockOptions`, `Sampling`, `CpuUsageOptions`, `LatencyOptions`, `ShardOptions`, `EventExporterOptions`, `MetricsOptions`, `MetricFilter`, `CacheOptions`, `BulkheadOptions`, `CircuitBreakerOptions`, `RetryOptions`, `MetricOptions`, `SpanOptions`, `Tracing`, `TagFields`; in web `BodyParsers`, `JsonOptions`, `UrlencodedOptions`, `RawOptions`, `TextOptions`, `QsOptions`, `RateLimit`, `BusboyConfig`, `BusboyLimits`, `AssetsOptions`, `Cors`, `Https`, `Assets`, `ErrorReply`; in tcp `TcpOptions`.
+- *(core, web)* **Breaking**: the structs that the library builds and you read are `#[non_exhaustive]` (they cannot be built with a literal, and a `let` pattern needs `..`): `ActionDef`, `EventDef`, `ServiceDef`, `ServiceInfo`, `ServiceStatus`, `EventInfo`, `EventListener`, `McallDef`, `CallRequest`, `EventRequest`, `ErrorDetails`, `ErrorInfo`, `ClusterNode`, `SpanData`, `SpanLog`, `SpanService`, `MetricSnapshot`, `SeriesSnapshot`, `HistogramSnapshot`, `Quantiles`, and in web `Request`, `MiddlewareCall`, `AssetServe`, `Usage`.
+- *(core, web, transmit)* **Breaking**: these enums are `#[non_exhaustive]`, so a `match` on one needs a `_` arm: `Strategy`, `Serializer`, `ProtocolVersion`, `PacketType`, `Fallback`, `HandlerTracing`, `Fields`, `SeriesValue`, `AliasKind`, `Etag`, `Origin`, `Flow`, `Mask`, `CompressionMethod`.
+- *(web)* **Breaking**: `Callback` has a private field, built with `Callback::new(Arc::new(..))`; `errors::ERR_ORIGIN_NOT_FOUND` is removed (moleculer-web exports it and never throws it).
+- *(core, web)* **Breaking**: the type aliases that no signature of the API uses are no longer public: `ErrorHandler`, `ErrorRegenerator`, `UidGenerator`, `BeforeHook`, `AfterHook`, `ErrorHook` and `Hook` in core, `AfterCall`, `AliasFn`, `Authenticate`, `Authorize`, `BeforeCall`, `Middleware` and `OnError` in web.
+- *(core)* **Breaking**: `flatten_tags` is no longer exported (only `moleculer-rs-otel` used it, and it keeps its own copy).
+- *(moleculer-rs)* **Breaking**: `BrokerBuilderEnv` is sealed (only `BrokerBuilder` implements it), so a method can be added to it without breaking an implementation.
+
 ## [0.8.3](https://github.com/hotdream1990/moleculer-rs/compare/v0.8.2...v0.8.3) - 2026-12-20
 
 ### Other

@@ -1,9 +1,6 @@
 //! Rate limits counted in a real Postgres. Ignored until `TEST_DATABASE_URL` is set; see
 //! `tests/README.md`.
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use moleculer_rs_core::{Action, Context, Service, ServiceBroker};
 use moleculer_rs_rate_limit_sqlx::PgRateLimit;
@@ -36,12 +33,12 @@ async fn store(prefix: &str) -> (Pg, PgRateLimit) {
 }
 
 fn limiter(store: &PgRateLimit, limit: u64) -> RateLimiter {
-    RateLimiter::new(RateLimit {
-        limit,
-        window: Duration::from_secs(60),
-        store: Some(store.factory()),
-        ..RateLimit::default()
-    })
+    RateLimiter::new(
+        RateLimit::default()
+            .limit(limit)
+            .window(Duration::from_secs(60))
+            .store(store.factory()),
+    )
 }
 
 #[tokio::test]
@@ -197,26 +194,26 @@ async fn the_gateway_limits_per_user_through_the_database_and_reports_the_limit_
                 .and_then(|v| v.to_str().ok())
                 .map(|u| moleculer_rs_core::json!({ "id": u })))
         });
-    route.rate_limit = Some(RateLimit {
-        limit: 2,
-        window: Duration::from_secs(30),
-        headers: true,
-        retry_after: true,
-        ctx_key: Some(Arc::new(|ctx, _req| {
-            ctx.meta
-                .get("user")
-                .and_then(|u| u.get("id").and_then(|id| id.as_str().map(str::to_owned)))
-        })),
-        store: Some(store.factory()),
-        ..RateLimit::default()
-    });
+    route.rate_limit = Some(
+        RateLimit::default()
+            .limit(2)
+            .window(Duration::from_secs(30))
+            .headers(true)
+            .retry_after(true)
+            .ctx_key(|ctx, _req| {
+                ctx.meta
+                    .get("user")
+                    .and_then(|u| u.get("id").and_then(|id| id.as_str().map(str::to_owned)))
+            })
+            .store(store.factory()),
+    );
     // A second, wider limit on the address, in memory: the one that is over is the one reported.
-    route.rate_limits.push(RateLimit {
-        limit: 50,
-        window: Duration::from_secs(30),
-        headers: true,
-        ..RateLimit::default()
-    });
+    route.rate_limits.push(
+        RateLimit::default()
+            .limit(50)
+            .window(Duration::from_secs(30))
+            .headers(true),
+    );
     let port = free_port();
     let svc = Service::new("svc")
         .mixin(pg.service())

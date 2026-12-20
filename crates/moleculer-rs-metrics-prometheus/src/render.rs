@@ -98,6 +98,8 @@ fn render_metric(out: &mut String, opts: &Options, defaults: &Labels, metric: &M
                 at.put(out, &name, &[("value", v)], &1);
             }
             SeriesValue::Histogram(h) => histogram(out, &at, &name, h, rate),
+            // A kind this version does not know is left out of the text
+            _ => {}
         }
     }
     out.push('\n');
