@@ -4,6 +4,12 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.8.3](https://github.com/hotdream1990/moleculer-rs/compare/v0.8.2...v0.8.3) - 2026-12-20
+
+### Other
+
+- updated the following local packages: moleculer-rs-sqlx
+
 ### Added
 
 - *(sqlx)* `PgOptions::test_after_idle` makes the pool ping only a connection that was idle at least that long (the pool already tests a connection when a query gives it back). After a ping fails, or a call could not reach the database, every idle connection is pinged for 5 s, so a restart does not fail one query per connection. Measured on a pool of 20 in Docker: where a round trip takes about 1 ms it gave 1.9 to 2.4 times the queries per second of a ping before every query (the same as no ping), on the same host no change in speed and a fourth less CPU per query; while the database restarted under load a median of 10 queries failed (6 with a ping before every query, 9 with none).

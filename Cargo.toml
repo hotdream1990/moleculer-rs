@@ -21,7 +21,7 @@ moleculer-rs-transmit = { path = "crates/moleculer-rs-transmit", version = "0.6"
 moleculer-rs-transporter-amqp = { path = "crates/moleculer-rs-transporter-amqp", version = "0.6" }
 moleculer-rs-transporter-amqp10 = { path = "crates/moleculer-rs-transporter-amqp10", version = "0.6" }
 moleculer-rs-web = { path = "crates/moleculer-rs-web", version = "0.7" }
-moleculer-rs-sqlx = { path = "crates/moleculer-rs-sqlx", version = "0.1" }
+moleculer-rs-sqlx = { path = "crates/moleculer-rs-sqlx", version = "0.2" }
 moleculer-rs-rate-limit-sqlx = { path = "crates/moleculer-rs-rate-limit-sqlx", version = "0.1" }
 moleculer-rs-cron = { path = "crates/moleculer-rs-cron", version = "0.1" }
 moleculer-rs-cron-sqlx = { path = "crates/moleculer-rs-cron-sqlx", version = "0.1" }

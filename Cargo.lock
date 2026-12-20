@@ -2801,7 +2801,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "moleculer-rs-cacher-redis",
  "moleculer-rs-core",
@@ -2901,7 +2901,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-cron-sqlx"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-cron",
@@ -2933,7 +2933,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-jobs-sqlx"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-jobs",
@@ -2998,7 +2998,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-outbox-sqlx"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-cron",
@@ -3009,7 +3009,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-rate-limit-sqlx"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-sqlx",
@@ -3020,7 +3020,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-sqlx"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "moleculer-rs-core",
  "sqlx",
@@ -3157,7 +3157,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-web"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "base64 0.23.1",
  "brotli-decompressor",
