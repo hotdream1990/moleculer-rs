@@ -4,13 +4,19 @@ all-features = true
 [advisories]
 yanked = "deny"
 ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "chrono is part of rskafka's API (Kafka transporter only); no replacement yet" },
+    # Unmaintained, no vulnerability. chrono is in the API of croner (cron expressions) and of rskafka
+    # (Kafka transporter); jiff or time would mean replacing both.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; croner and rskafka take its types, no replacement yet" },
+    # ed25519-dalek 2 through nkeys (NATS). The AVX-512 backend of curve25519-dalek 4 is only built on nightly.
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4 uses AVX-512 only on nightly; builds use stable" },
-    { id = "RUSTSEC-2026-0049", reason = "rustls-webpki 0.102 comes with rumqttc 0.25 and the opt-in mqtt-tls feature only; no CRLs are used" },
-    { id = "RUSTSEC-2026-0098", reason = "rustls-webpki 0.102, opt-in mqtt-tls only; name constraints are checked wrongly for MQTT TLS users, no fixed rumqttc release yet" },
-    { id = "RUSTSEC-2026-0099", reason = "rustls-webpki 0.102, opt-in mqtt-tls only; name constraints are checked wrongly for MQTT TLS users, no fixed rumqttc release yet" },
-    { id = "RUSTSEC-2026-0104", reason = "rustls-webpki 0.102, opt-in mqtt-tls only; no CRLs are parsed" },
-    { id = "RUSTSEC-2026-0382", reason = "rustls-webpki 0.102, opt-in mqtt-tls only; distrusted intermediates are accepted for MQTT TLS users, no fixed rumqttc release yet" },
+    # rustls-webpki 0.102.8 comes with rumqttc 0.25.1 (opt-in mqtt-tls) and is only named in its TLS error type
+    # (`webpki::Error`, rumqttc/src/tls.rs). rumqttc checks certificates with a tokio-rustls ClientConfig, that
+    # is rustls 0.23 with rustls-webpki 0.103 (patched). No fixed 0.102 exists and rumqttc still pins it.
+    { id = "RUSTSEC-2026-0049", reason = "rustls-webpki 0.102 is only an error type of rumqttc (mqtt-tls); certificates are checked by rustls-webpki 0.103" },
+    { id = "RUSTSEC-2026-0098", reason = "rustls-webpki 0.102 is only an error type of rumqttc (mqtt-tls); certificates are checked by rustls-webpki 0.103" },
+    { id = "RUSTSEC-2026-0099", reason = "rustls-webpki 0.102 is only an error type of rumqttc (mqtt-tls); certificates are checked by rustls-webpki 0.103" },
+    { id = "RUSTSEC-2026-0104", reason = "rustls-webpki 0.102 is only an error type of rumqttc (mqtt-tls); certificates are checked by rustls-webpki 0.103" },
+    { id = "RUSTSEC-2026-0382", reason = "rustls-webpki 0.102 is only an error type of rumqttc (mqtt-tls); certificates are checked by rustls-webpki 0.103" },
 ]
 
 [licenses]
