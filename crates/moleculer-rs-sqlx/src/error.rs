@@ -1,6 +1,14 @@
 // A database error as the error an action returns. The text the database gives is not sent to
 // the caller (it names tables and columns); it is logged.
 
+use std::{
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::{Duration, Instant},
+};
+
 use moleculer_rs_core::{Error, Result};
 use sqlx::error::ErrorKind;
 
@@ -20,6 +28,9 @@ use sqlx::error::ErrorKind;
 ///
 /// The name of the constraint is logged, not sent: it names a table and a column.
 pub fn db_error(err: sqlx::Error) -> Error {
+    if is_unreachable(&err) {
+        note_unreachable();
+    }
     if matches!(err, sqlx::Error::RowNotFound) {
         return Error::new("Not found", 404, "NOT_FOUND");
     }
@@ -64,6 +75,39 @@ pub fn db_error(err: sqlx::Error) -> Error {
         s if s.starts_with("08") || s == "53300" || s.starts_with("57P") => unavailable(&err),
         _ => internal(&err),
     }
+}
+
+/// Whether the database could not be reached: a lost or refused connection, TLS, or a server that
+/// is going away or full. A closed or busy pool is not.
+pub(crate) fn is_unreachable(err: &sqlx::Error) -> bool {
+    match err {
+        sqlx::Error::Io(_) | sqlx::Error::Tls(_) => true,
+        sqlx::Error::Database(db) => db
+            .code()
+            .is_some_and(|c| c.starts_with("08") || c == "53300" || c.starts_with("57P")),
+        _ => false,
+    }
+}
+
+/// When a database was last found unreachable, in milliseconds since the first call of `now`; 0
+/// for never. Of the process, not of a pool: a pool pings a little more for a while after any,
+/// which does no harm, and the queries that fail are the ones the pool cannot see.
+static LAST_UNREACHABLE: AtomicU64 = AtomicU64::new(0);
+
+fn now() -> u64 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    // Never 0, which says never.
+    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+fn note_unreachable() {
+    LAST_UNREACHABLE.store(now(), Relaxed);
+}
+
+/// Whether a database was found unreachable in the last `within`.
+pub(crate) fn unreachable_within(within: Duration) -> bool {
+    let last = LAST_UNREACHABLE.load(Relaxed);
+    last != 0 && now().saturating_sub(last) < within.as_millis() as u64
 }
 
 fn unavailable(err: &sqlx::Error) -> Error {

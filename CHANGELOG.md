@@ -4,6 +4,16 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added
+
+- *(sqlx)* `PgOptions::test_after_idle` makes the pool ping only a connection that was idle at least that long (the pool already tests a connection when a query gives it back). After a ping fails, or a call could not reach the database, every idle connection is pinged for 5 s, so a restart does not fail one query per connection. Measured on a pool of 20 in Docker: where a round trip takes about 1 ms it gave 1.9 to 2.4 times the queries per second of a ping before every query (the same as no ping), on the same host no change in speed and a fourth less CPU per query; while the database restarted under load a median of 10 queries failed (6 with a ping before every query, 9 with none).
+- *(sqlx)* `Pg::service()` sends the local events `$pg.connected` (when the pool opens and when the database is back, with `wasReconnect`) and `$pg.disconnected` (with the `error`) when the state changes, with `host`, `port` and `database` in the payload and never the password; with metrics on in the broker it keeps `moleculer.pg.connected`, `moleculer.pg.pool.{size,idle,active}`, `moleculer.pg.pool.acquire.time` and `.acquire.timeout.total`, `moleculer.pg.ping.total` and `.ping.error.total` and `moleculer.pg.connection.error.total`, labelled with `host`, `port` and `database`.
+- *(sqlx)* `PgOptions::health_interval` checks the database with a connection of its own at that interval, so the events and metrics follow a service nobody calls; off by default. `Pg::acquire()` is `pool().acquire()` with its wait in the metrics.
+
+### Changed
+
+- *(sqlx)* The default of `PgOptions::test_after_idle` is 1 s, so a connection that was used within the last second is no longer pinged before a query; set it to `None` for a ping before every query as before. A query can fail once with 503 where the server went away within that second and nothing had noticed yet.
+
 ## [0.8.2](https://github.com/hotdream1990/moleculer-rs/compare/v0.8.1...v0.8.2) - 2026-12-20
 
 ### Added
