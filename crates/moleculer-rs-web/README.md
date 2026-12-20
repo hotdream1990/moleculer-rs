@@ -39,6 +39,15 @@ Differences from moleculer-web that make the gateway safer:
 - `addRoute` and `removeRoute` are `Protected`: only services on the gateway's own node (and `ApiGateway::handle()`) can call them, because a peer that can would replace a route with one without its authentication, or remove it. A service on another node that registers its routes with `broker.call("api.addRoute", ...)` needs `Settings::remote_route_actions(true)`; a route in the settings with an alias to its actions, or `autoAliases`, needs neither. Even then one call reaches one gateway only, so with several gateways add the route on each.
 
 
+Extension that moleculer-web does not have: a route can have its own time to receive a request. `Settings::request_timeout` (default 300 s) is one number for the whole gateway, and raising it for large uploads raises it for every route. `RouteConfig::request_timeout` (JSON key `requestTimeout`, in milliseconds) sets it for one route: not set, the gateway's number; `Duration::ZERO`, no limit for that route even when the gateway has one; any other value, that long, counted from the same start as the gateway's. It covers what the gateway's does, the body parsers and the `multipart:` and `stream:` aliases (a body that is late answers 408), and nothing else: the 60 s limit on the request head stays, and so do `call_options` `timeout` and the timeout of the action, which also bind the action that reads an upload, so give it room too. A reverse proxy has limits of its own (for nginx `client_body_timeout`, `proxy_read_timeout`, `client_max_body_size`) that must be raised as well.
+
+```rust,ignore
+// A video takes minutes to upload; the other routes keep the gateway's limit.
+let files = RouteConfig::new("/files")
+    .alias("PUT :name", "stream:files.content")
+    .request_timeout(Duration::from_secs(30 * 60));
+```
+
 JSON object keys are always sorted, so the ETag of a body can differ from the one a moleculer-web gateway makes for the same data.
 
 Not supported: WebSockets (moleculer-web has none either; that is moleculer-io).

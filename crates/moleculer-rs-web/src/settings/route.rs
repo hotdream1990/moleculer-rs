@@ -50,6 +50,31 @@ pub struct RouteConfig {
     pub camel_case_names: bool,
     /// Log the requests and responses of this route. Default: true.
     pub logging: bool,
+    /// How long receiving a request of this route may take, over [`Settings::request_timeout`]
+    /// (an extension: moleculer-web has one `requestTimeout` for the whole service). `None`, the
+    /// default, takes the setting of the gateway; [`Duration::ZERO`] means no limit for this
+    /// route, even when the gateway has one; any other value is the window of this route.
+    ///
+    /// The window starts when the gateway begins to handle the request, as the gateway's own
+    /// does (when the gateway has no limit, as the route is matched), and covers what that one
+    /// does: reading the body for the body parsers, a `multipart:` upload and the stream of a
+    /// `stream:` alias; a body that is late fails with 408 `request.timeout`.
+    ///
+    /// It changes nothing else. The 60 s limit on the request head stays, and so does the time
+    /// an action may take (`call_options` `timeout`, or the action's own): an action that reads
+    /// a long upload as a stream is bound by them too, so give it room. A reverse proxy has
+    /// limits of its own (nginx `client_body_timeout`, `proxy_read_timeout`,
+    /// `client_max_body_size`) that must be raised for a long upload to get here.
+    ///
+    /// ```
+    /// # use moleculer_rs_web::RouteConfig;
+    /// # use std::time::Duration;
+    /// // Uploads of large files take minutes; the other routes keep the gateway's limit.
+    /// let upload = RouteConfig::new("/files")
+    ///     .alias("PUT :name", "stream:files.content")
+    ///     .request_timeout(Duration::from_secs(30 * 60));
+    /// ```
+    pub request_timeout: Option<Duration>,
     /// Aliases with options and function aliases, with the number of string aliases before each.
     pub(crate) specs: Vec<(usize, String, AliasSpec)>,
     pub(crate) middlewares: Vec<Middleware>,
@@ -81,6 +106,7 @@ impl RouteConfig {
             auto_aliases: false,
             camel_case_names: false,
             logging: true,
+            request_timeout: None,
             specs: Vec::new(),
             middlewares: Vec::new(),
             on_error: None,
@@ -100,6 +126,12 @@ impl RouteConfig {
     {
         self.middlewares
             .push(Arc::new(move |c| Box::pin(middleware(c))));
+        self
+    }
+
+    /// Sets [`request_timeout`](Self::request_timeout) of this route.
+    pub fn request_timeout(mut self, timeout: Duration) -> Self {
+        self.request_timeout = Some(timeout);
         self
     }
 

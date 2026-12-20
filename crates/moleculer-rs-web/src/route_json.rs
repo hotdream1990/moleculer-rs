@@ -1,6 +1,8 @@
 // A route given as JSON, as the `addRoute` action gets it: every plain-data option of a
 // moleculer-web route, and an error for any other key.
 
+use std::time::Duration;
+
 use moleculer_rs_core::{Error, Value};
 
 use crate::{
@@ -10,7 +12,7 @@ use crate::{
     settings::{MappingPolicy, RouteConfig},
 };
 
-const KEYS: [&str; 16] = [
+const KEYS: [&str; 17] = [
     "path",
     "name",
     "aliases",
@@ -27,6 +29,7 @@ const KEYS: [&str; 16] = [
     "autoAliases",
     "camelCaseNames",
     "logging",
+    "requestTimeout",
 ];
 
 /// The route of `opts`; fails for an option that is not known or has the wrong type.
@@ -75,6 +78,9 @@ pub(crate) fn route_config(opts: &Obj) -> Result<RouteConfig, Error> {
     cfg.auto_aliases = flag("autoAliases")?.unwrap_or(false);
     cfg.camel_case_names = flag("camelCaseNames")?.unwrap_or(false);
     cfg.logging = flag("logging")?.unwrap_or(true);
+    cfg.request_timeout = get(o, "requestTimeout")
+        .map(|v| j::uint("route.requestTimeout", v).map(Duration::from_millis))
+        .transpose()?;
     if let Some(v) = get(o, "bodyParsers") {
         cfg.body_parsers = j::body_parsers(v)?;
     }

@@ -1,6 +1,6 @@
 // Ported from moleculer-web src/alias.js and the route and alias setup of src/index.js.
 
-use std::cmp::Ordering;
+use std::{cmp::Ordering, time::Duration};
 
 use moleculer_rs_core::{CallOptions, Error, Value, json};
 
@@ -44,6 +44,8 @@ pub(crate) struct Route {
     pub middlewares: Vec<Middleware>,
     pub on_error: Option<OnError>,
     pub logging: bool,
+    /// The receive window of the route, over the gateway's; see `RouteConfig::request_timeout`.
+    pub request_timeout: Option<Duration>,
     /// Whether a hook of the route reads the params, body, alias and action of the request, so
     /// they are put into it.
     pub wants_req: bool,
@@ -229,6 +231,7 @@ fn compile(cfg: &RouteConfig, settings: &Settings, path: &str) -> Route {
             .collect(),
         on_error: cfg.on_error.clone(),
         logging: cfg.logging,
+        request_timeout: cfg.request_timeout,
         wants_req: cfg.before.is_some()
             || cfg.after.is_some()
             || cfg.authenticate.is_some()

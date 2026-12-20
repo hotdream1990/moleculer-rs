@@ -8,7 +8,7 @@ use std::{
     borrow::Cow,
     net::SocketAddr,
     sync::{Arc, RwLock},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use bytes::Bytes;
@@ -242,15 +242,13 @@ impl Gateway {
                 format!("=> {method} {}", parts.uri.path())
             });
         }
+        let deadline = match route.request_timeout {
+            None => body::deadline(parts),
+            Some(window) => self.route_deadline(window, parts),
+        };
         let mut body = Some(body);
         let parsed = if route.parsers.any() {
-            body::parse(
-                &route.parsers,
-                &parts.headers,
-                &mut body,
-                body::deadline(parts),
-            )
-            .await?
+            body::parse(&route.parsers, &parts.headers, &mut body, deadline).await?
         } else {
             None
         };
@@ -368,12 +366,27 @@ impl Gateway {
             alias,
             head: parts.method == hyper::Method::HEAD,
             body,
-            deadline: body::deadline(parts),
+            deadline,
             wants,
         };
         self.call(ctx, route, req, params, target, &mut st.out)
             .await
             .map(Some)
+    }
+
+    /// When a route with its own `request_timeout` must have the request: `window` from the
+    /// start of the gateway's own window, none for zero. Off the path of a route without one.
+    #[cold]
+    fn route_deadline(&self, window: Duration, parts: &Parts) -> Option<Instant> {
+        if window.is_zero() {
+            return None;
+        }
+        // The server sets the start plus the gateway's window; without a gateway window the
+        // start is not kept, and the route is matched a moment after it.
+        let start = body::deadline(parts)
+            .and_then(|at| at.checked_sub(self.settings.request_timeout))
+            .unwrap_or_else(Instant::now);
+        start.checked_add(window)
     }
 
     /// CORS headers, and the answer of a preflight request.
