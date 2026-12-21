@@ -1,7 +1,8 @@
 # Tests
 
-`offline.rs` runs with `cargo test -p moleculer-rs-sqlx`. The tests in `postgres.rs` and
-`pool_health.rs` need a Postgres and are ignored by default.
+`offline.rs` runs with `cargo test -p moleculer-rs-sqlx`. The tests in `postgres.rs`,
+`pool_health.rs`, `fast_pool.rs` and `fast_pool_safety.rs` need a Postgres and are ignored by
+default.
 
 Start a throwaway database, point `TEST_DATABASE_URL` at it and run the ignored tests:
 
@@ -21,6 +22,16 @@ docker rm -f mrs-test-pg
 needs no more than the database: for the events it puts a small TCP forwarder in front of it and
 stops it and starts it again, as a restart of the server would, and for the ping it ends the
 backends of its own connections (by `application_name`) with `pg_terminate_backend`.
+
+`fast_pool.rs` tests the pool that does not ping on release (`Pg::fast_pool`): queries through
+`&FastPool`, a connection that goes back at once after a normal query, cut and failed queries,
+transactions, a killed backend, `max_connections`, `idle_timeout` and `min_connections`, and a
+database that goes away and comes back (through the forwarder). `fast_pool_safety.rs` is what must
+hold when things go wrong: a `BEGIN` cut on its way, nested transactions as savepoints, a pool
+closed or dropped while connections come back, a server that comes back after a long wait, a
+query the server still runs after the caller left (it takes 12 s), the gauges of a pool that
+shrinks, and a stress test on two threads that cuts queries, transactions and `BEGIN` at random.
+The unit test of `max_lifetime` is in `src/fast.rs` and runs with the same `--ignored`.
 
 The tests create their own tables (named `t_*`, or the table of the crate) and drop the ones they
 made themselves, so use a database you can write to, not one with data you care about.

@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added
+
+- *(sqlx)* `Pg::fast_pool()`, a `FastPool` that does not ping a connection when it goes back to the pool after a query that ended normally. sqlx pings every connection on release and no option turns that off, so a short query costs two round trips; on short queries the pool gave twice the requests per second (8,400 to 16,600 with one query per request, 2,760 to 5,490 with three, on a Mac with Postgres in Docker). A connection that may be in a state nobody knows (a query dropped half way, an error, a stream not read to its end, a transaction left open) is rolled back and pinged before it is used again. `&FastPool` takes the place of `&PgPool` in `fetch_all`, `fetch_one`, `fetch_optional`, `fetch`, `execute`, `prepare` and `describe`; `begin()` makes transactions with savepoints as in sqlx, `acquire()` gives a connection that is pinged when it is dropped. It keeps `max_connections`, `min_connections`, `acquire_timeout`, `idle_timeout`, `test_before_acquire`, `test_after_idle`, the `$pg.*` events and the `moleculer.pg.*` metrics. Also `Pg::lease()`; once `fast_pool()` has been called, `Pg::begin`, `Pg::transaction` and `Pg::ping` use it. Nothing changes for code that does not call it. Known limits (a query the caller gave up keeps its place until the server is done, `execute(&db)` of `BEGIN`, no `sqlx::Acquire`) are in the README of the crate. New dependency: `async-stream`.
+
 ### Changed
 
 - *(sqlx)* The pool logs a warning when it opens with a `PgOptions::test_after_idle` at or above `min(idle_timeout, max_lifetime)`: the pool's upkeep puts every idle connection back that often, which restarts its idle time, so such a threshold never pings and each connection the server closed fails one query. Docs of `test_after_idle` and `idle_timeout` say so: use 1 to 5 s, raise `idle_timeout` above a higher threshold, or use `None`. No change of behavior or defaults.
