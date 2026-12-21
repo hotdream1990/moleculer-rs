@@ -105,6 +105,8 @@ Known limits:
   the connection goes back inside the transaction. Use `db.begin()` or `pg.begin()`.
 - `FastPool` does not implement `sqlx::Acquire`: a `Transaction<'_, Postgres>` cannot own one of its
   connections. Use `begin()` for a transaction, `acquire()` for a connection.
+  A function that took `&mut Transaction<'_, Postgres>` takes `&mut PgConnection` instead (a `Tx`
+  dereferences to one), and `Tx::commit` returns this crate's `Error`, not `sqlx::Error`.
 - A connection of `acquire()` or `lease()` is pinged when it is dropped, in a task of its own,
   because the pool cannot know what was done with it.
 - A pool dropped without `close()` closes its connections without telling the server, which logs

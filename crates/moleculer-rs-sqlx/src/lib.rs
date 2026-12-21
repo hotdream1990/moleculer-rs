@@ -75,8 +75,10 @@
 //! - A transaction started with `execute(&db)` of `BEGIN` is not seen, and the connection goes back
 //!   inside it. Use [`FastPool::begin`] or [`Pg::begin`]; a `begin()` inside one is a savepoint.
 //! - [`FastPool`] does not implement `sqlx::Acquire`; use [`FastPool::begin`] and
-//!   [`FastPool::acquire`]. A connection of `acquire` is pinged when it is dropped, in a task of its
-//!   own.
+//!   [`FastPool::acquire`]. A function that took `&mut Transaction<'_, Postgres>` takes
+//!   `&mut PgConnection` instead (a `Tx` dereferences to one), and `Tx::commit` returns this
+//!   crate's `Error`, not `sqlx::Error`. A connection of `acquire` is pinged when it is dropped, in a
+//!   task of its own.
 //! - A pool dropped without `close` closes its connections without telling the server.
 //! - It relies on how sqlx 0.8 reads an answer and counts a transaction: run the tests in
 //!   `tests/fast_pool.rs` and `tests/fast_pool_safety.rs` when you upgrade sqlx.
