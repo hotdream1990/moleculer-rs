@@ -14,8 +14,8 @@
 //!
 //! [`PgOptions::test_before_acquire`] (default true) has the pool ping an idle connection before a
 //! query uses it, and [`PgOptions::test_after_idle`] (default 1 s) limits that to a connection
-//! that was idle at least that long: the pool already tests a connection when a query gives it
-//! back, so the ping of one used a moment ago only adds a round trip. Where a round trip takes
+//! that was idle at least that long: the pool of sqlx tests a connection when a query gives it
+//! back (it always pings it), so the ping of one used a moment ago only adds a round trip. Where a round trip takes
 //! about 1 ms that doubled the queries per second. The price is that a query that finds a
 //! connection used within the last second dead (the server restarted or failed over just then)
 //! fails once with 503 `DB_UNAVAILABLE`; for 5 s after a failed ping or a call that could not
@@ -30,6 +30,56 @@
 //! connection the server closed fails its query. Use 1 to 5 s; for a higher one raise
 //! `idle_timeout` above it, or use `None`. The pool logs a warning when it opens with a threshold
 //! it cannot reach.
+//!
+//! # A pool that does not ping on release
+//!
+//! sqlx pings every connection that goes back to its pool, a round trip while the connection is
+//! still held, and no option turns that off. [`Pg::fast_pool`] gives a [`FastPool`] that does not
+//! ping a connection whose last query ended normally; it checks only a connection that may be in a
+//! state nobody knows: a query dropped half way, an error, a result not read to its end, a
+//! transaction neither committed nor rolled back. On short queries it gave twice the requests per
+//! second (8,400 to 16,600 with one query per request, 2,760 to 5,490 with three, on a Mac with
+//! Postgres in Docker; the README of the crate has the conditions and the other figures).
+//!
+//! Use [`Pg::pool`] where you need sqlx's own pool (`sqlx::Acquire`, a library that takes a
+//! `PgPool`), [`Pg::fast_pool`] for a service that runs short queries; take one of them, a service
+//! that takes both has two pools. Change `pg.pool()?` into `pg.fast_pool()?` and `&PgPool` into
+//! `&FastPool`:
+//!
+//! ```no_run
+//! use moleculer_rs_sqlx::{DbResultExt, FastPool, Pg, sqlx};
+//!
+//! async fn user_name(db: &FastPool, id: i32) -> moleculer_rs_core::Result<String> {
+//!     sqlx::query_scalar("SELECT name FROM users WHERE id = $1")
+//!         .bind(id)
+//!         .fetch_one(db)
+//!         .await
+//!         .map_db()
+//! }
+//!
+//! # async fn demo(pg: Pg) -> moleculer_rs_core::Result<()> {
+//! let db = pg.fast_pool()?; // opened on the first call; `begin`, `transaction` and `ping` use it
+//! let name = user_name(&db, 7).await?;
+//! # let _ = name;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! What to know:
+//!
+//! - A query that the caller gave up (a timeout, a cancelled request) is still running on the
+//!   server, and its connection is not free until the server has finished and the pool has checked
+//!   it, as in sqlx; the place in the pool is held until then. Set
+//!   [`PgOptions::statement_timeout`] so that a forgotten query ends. [`FastPool::close`] waits for
+//!   these too.
+//! - A transaction started with `execute(&db)` of `BEGIN` is not seen, and the connection goes back
+//!   inside it. Use [`FastPool::begin`] or [`Pg::begin`]; a `begin()` inside one is a savepoint.
+//! - [`FastPool`] does not implement `sqlx::Acquire`; use [`FastPool::begin`] and
+//!   [`FastPool::acquire`]. A connection of `acquire` is pinged when it is dropped, in a task of its
+//!   own.
+//! - A pool dropped without `close` closes its connections without telling the server.
+//! - It relies on how sqlx 0.8 reads an answer and counts a transaction: run the tests in
+//!   `tests/fast_pool.rs` and `tests/fast_pool_safety.rs` when you upgrade sqlx.
 //!
 //! # Events and metrics
 //!
