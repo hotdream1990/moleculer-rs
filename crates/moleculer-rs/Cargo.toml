@@ -1,6 +1,6 @@
 [package]
 name = "moleculer-rs"
-description = "Fast, lightweight microservices framework for Rust, wire-compatible with Moleculer. Works with MoleculerJS or standalone."
+description = "Fast, lightweight microservices framework for Rust, wire-compatible with Moleculer 0.14 and 0.15. Works with MoleculerJS or standalone."
 readme = "README.md"
 keywords = ["microservices", "moleculer", "rpc", "nats", "framework"]
 categories = ["network-programming", "asynchronous", "web-programming"]

@@ -7,9 +7,10 @@ points before the switch.
 
 1. **The cluster needs a transporter.** If the JS gateway and its services run in one process with no transporter,
    add one (NATS, Redis, ...) to both sides. A Rust node only talks to others through a transporter.
-2. **Pick the protocol of the cluster.** Moleculer 0.14 speaks v4, 0.15 speaks v5. Set the Rust node to the same one
-   (`.protocol_version(ProtocolVersion::V4)` or `MOL_TRANSIT__PROTOCOL_VERSION=4`). A cluster that mixes the two
-   needs the version check off on every node; see the README.
+2. **Pick the Moleculer version of the cluster.** Moleculer 0.15 speaks protocol v5, the default here; 0.14 speaks v4.
+   For a 0.14 cluster, set the Rust node to v4 (`.protocol_version(ProtocolVersion::V4)` or
+   `MOL_TRANSIT__PROTOCOL_VERSION=4`). A cluster that mixes 0.14 and 0.15 nodes needs the version check off on every
+   node; see the README.
 3. **Take the old service off the JS node.** `preferLocal` is on by default: a JS node that still runs the old
    service answers its own calls and never sends them to the Rust node. Stop the service there, or set
    `preferLocal: false` while both run.
@@ -30,7 +31,7 @@ points before the switch.
   (`success` first). The JSON means the same; do not compare raw bytes, compare parsed values.
 - **Cache keys.** Keys are built from sorted params, so a Rust node and a JS node share cache entries only when the
   action lists `keys`, or its params are already in alphabetical order.
-- **Headers.** Version 4 has no request or event headers; they are dropped on a v4 link.
+- **Headers.** Moleculer 0.14 (protocol v4) has no request or event headers; they are dropped on a link to a 0.14 node.
 - **Types.** `use moleculer_rs::prelude::*;` gives `Value`, `Map` and `json!`; the whole crate is at
   `moleculer_rs::serde_json`, so you do not need to add `serde_json` to `Cargo.toml` for them.
 
