@@ -1,10 +1,21 @@
-// A pool of Postgres connections that does not ping a connection when it comes back.
+// The pool of the crate: a pool of Postgres connections that does not ping a connection when it
+// comes back.
 //
-// The pool of sqlx pings every connection it gets back (`PoolConnection::return_to_pool`), a round
-// trip while the connection is still held, and no option turns that off. This pool trusts a
-// connection whose last operation ended normally and only checks one that may be in a state
-// nobody knows: an operation dropped half way, a result cut short, an error, a transaction that
-// was neither committed nor rolled back.
+// A STOPGAP. The pool of sqlx pings every connection it gets back (`PoolConnection::return_to_pool`,
+// sqlx-core/src/pool/connection.rs: `self.raw.ping()`, in sqlx 0.8.6, 0.9.1 and main), a round trip
+// while the connection is still held, and no option turns that off. This pool trusts a connection
+// whose last operation ended normally and only checks one that may be in a state nobody knows: an
+// operation dropped half way, a result cut short, an error, a transaction that was neither committed
+// nor rolled back.
+//
+// Upstream: https://github.com/transact-rs/sqlx/issues/4469 and the pull request
+// https://github.com/transact-rs/sqlx/pull/4470 skip the ping when the connection is idle, the same
+// condition as here (changes were requested on 2026-11-24 and it was reworked on 2026-11-30 as
+// `on_pool_release()`; it conflicted with main on 2026-12-21). When a sqlx release has it (read
+// `return_to_pool` again), delete this module, make `Pg::pool` return `sqlx::PgPool` and
+// `Pg::acquire` a `PoolConnection<Postgres>`, and keep the names `Pool` and `PoolConn` as aliases
+// of those two types in lib.rs, so the code of the users does not change. `Tx` and `Pg::begin` are
+// types of this crate and stay.
 
 use std::{
     fmt,
@@ -33,7 +44,7 @@ use crate::{pg::PgOptions, tx::Tx, watch::Watch};
 mod executor;
 
 /// How long a connection may live; sqlx's default, which `PgOptions` does not change.
-const MAX_LIFETIME: Duration = Duration::from_secs(30 * 60);
+pub(crate) const MAX_LIFETIME: Duration = Duration::from_secs(30 * 60);
 
 /// The longest wait between two tries to open a connection.
 const MAX_BACKOFF: Duration = Duration::from_secs(1);
@@ -41,11 +52,12 @@ const MAX_BACKOFF: Duration = Duration::from_secs(1);
 /// What sqlx does for a transaction on a connection: `BEGIN` at depth 0, a savepoint below it.
 type Transactions = <Postgres as Database>::TransactionManager;
 
-/// A pool of Postgres connections that does not ping a connection that comes back after a normal
-/// query. Get it from [`Pg::fast_pool`](crate::Pg::fast_pool).
+/// The pool of connections, from [`Pg::pool`](crate::Pg::pool). It does not ping a connection that
+/// comes back after a query that ended normally: sqlx pings every one, a round trip while the
+/// connection is still held, and no option of sqlx turns that off.
 ///
 /// It stands where `&PgPool` stands for a query: `sqlx::query(..).fetch_all(&pool)`, `fetch_one`,
-/// `fetch_optional`, `fetch` and `execute` all take `&FastPool`, and so do `query_as` and
+/// `fetch_optional`, `fetch` and `execute` all take `&Pool`, and so do `query_as` and
 /// `query_scalar`. A connection used by one of these goes back without a round trip when the
 /// query ended normally. A connection whose query was dropped before it ended (a timeout, a
 /// cancelled request), that ended with an error, or whose stream was not read to its end, is
@@ -68,13 +80,13 @@ type Transactions = <Postgres as Database>::TransactionManager;
 /// A pool dropped without [`close`](Self::close) closes its connections, but without telling the
 /// server (it logs a lost client); close it to stop cleanly.
 #[derive(Clone)]
-pub struct FastPool {
+pub struct Pool {
     inner: Arc<Inner>,
 }
 
-impl fmt::Debug for FastPool {
+impl fmt::Debug for Pool {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FastPool")
+        f.debug_struct("Pool")
             .field("size", &self.size())
             .field("idle", &self.num_idle())
             .finish()
@@ -132,8 +144,8 @@ impl Drop for Counted {
     }
 }
 
-impl FastPool {
-    /// Opens no connection yet: the caller has proved the database answers.
+impl Pool {
+    /// Opens no connection yet; [`connect`](Self::connect) does.
     pub(crate) fn new(options: &PgOptions, connect: PgConnectOptions, watch: Arc<Watch>) -> Self {
         Self::build(options, connect, watch, MAX_LIFETIME)
     }
@@ -168,6 +180,14 @@ impl FastPool {
         Self { inner }
     }
 
+    /// Opens one connection to prove the database answers, and keeps it for the first query.
+    pub(crate) async fn connect(&self) -> Result<(), Error> {
+        let mut conn = self.inner.lease().await?;
+        // Nothing was done with it, so nothing to check when it goes back.
+        conn.finished();
+        Ok(())
+    }
+
     /// Connections open, in use or not.
     pub fn size(&self) -> usize {
         self.inner.size.load(Relaxed)
@@ -190,7 +210,7 @@ impl FastPool {
     /// (in a task of its own, the caller does not wait), as the pool of sqlx does. One
     /// acquire for the several queries of a request still costs one ping, not one per query.
     /// Fails with `PoolTimedOut` when none is free within `acquire_timeout`.
-    pub async fn acquire(&self) -> Result<FastConn, Error> {
+    pub async fn acquire(&self) -> Result<PoolConn, Error> {
         self.inner.lease().await
     }
 
@@ -205,7 +225,7 @@ impl FastPool {
         // the server may be in the transaction already, and the connection has to roll back.
         conn.in_tx = true;
         Transactions::begin(&mut conn, None).await?;
-        Ok(Tx::fast(conn))
+        Ok(Tx::new(conn))
     }
 
     /// Stops handing out connections and closes the idle ones; the ones in use close when they
@@ -239,14 +259,14 @@ impl Inner {
     }
 
     /// A connection to use, `clean` false until an operation of the pool says it ended well.
-    async fn lease(self: &Arc<Self>) -> Result<FastConn, Error> {
+    async fn lease(self: &Arc<Self>) -> Result<PoolConn, Error> {
         let deadline = TokioInstant::now() + self.acquire_timeout;
         timeout_at(deadline, self.lease_by(deadline))
             .await
             .unwrap_or(Err(Error::PoolTimedOut))
     }
 
-    async fn lease_by(self: &Arc<Self>, deadline: TokioInstant) -> Result<FastConn, Error> {
+    async fn lease_by(self: &Arc<Self>, deadline: TokioInstant) -> Result<PoolConn, Error> {
         if self.closed.load(Acquire) {
             return Err(Error::PoolClosed);
         }
@@ -275,10 +295,10 @@ impl Inner {
                     _ => continue,
                 }
             }
-            return Ok(FastConn::new(slot, permit, self.clone()));
+            return Ok(PoolConn::new(slot, permit, self.clone()));
         }
         let slot = self.open(deadline).await?;
-        Ok(FastConn::new(slot, permit, self.clone()))
+        Ok(PoolConn::new(slot, permit, self.clone()))
     }
 
     /// A new connection, waiting for a server that refuses connections while it starts.
@@ -330,8 +350,8 @@ impl Inner {
     }
 }
 
-/// A connection of a [`FastPool`], in use. It derefs to `PgConnection`.
-pub struct FastConn {
+/// A connection of a [`Pool`], in use. It derefs to `PgConnection`.
+pub struct PoolConn {
     slot: Option<Slot>,
     permit: Option<OwnedSemaphorePermit>,
     pool: Arc<Inner>,
@@ -341,7 +361,7 @@ pub struct FastConn {
     pub(crate) in_tx: bool,
 }
 
-impl FastConn {
+impl PoolConn {
     fn new(slot: Slot, permit: OwnedSemaphorePermit, pool: Arc<Inner>) -> Self {
         Self {
             slot: Some(slot),
@@ -372,7 +392,7 @@ impl FastConn {
     }
 }
 
-impl Deref for FastConn {
+impl Deref for PoolConn {
     type Target = PgConnection;
 
     fn deref(&self) -> &PgConnection {
@@ -380,7 +400,7 @@ impl Deref for FastConn {
     }
 }
 
-impl DerefMut for FastConn {
+impl DerefMut for PoolConn {
     fn deref_mut(&mut self) -> &mut PgConnection {
         // Whatever is done with it from here on, nobody has seen it end.
         self.clean = false;
@@ -388,16 +408,16 @@ impl DerefMut for FastConn {
     }
 }
 
-impl fmt::Debug for FastConn {
+impl fmt::Debug for PoolConn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FastConn")
+        f.debug_struct("PoolConn")
             .field("clean", &self.clean)
             .field("in_tx", &self.in_tx)
             .finish()
     }
 }
 
-impl Drop for FastConn {
+impl Drop for PoolConn {
     fn drop(&mut self) {
         let (Some(slot), Some(permit)) = (self.slot.take(), self.permit.take()) else {
             return;
@@ -511,7 +531,7 @@ mod tests {
             ..PgOptions::new(url)
         };
         let watch = Arc::new(Watch::new(Target::default()));
-        let pool = FastPool::build(&options, connect, watch, Duration::from_millis(400));
+        let pool = Pool::build(&options, connect, watch, Duration::from_millis(400));
         let pid = || async {
             sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
                 .fetch_one(&pool)

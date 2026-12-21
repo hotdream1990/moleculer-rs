@@ -89,10 +89,9 @@ async fn after_a_failed_ping_the_connections_idle_less_than_the_threshold_are_pi
     });
     pg.connect().await.unwrap();
     let admin = PgPool::connect(&url()).await.unwrap();
-    // Two connections, `a` released first, so the pool hands it out first.
+    // Two connections, both back in the pool a moment ago.
     let (a, b) = (pg.acquire().await.unwrap(), pg.acquire().await.unwrap());
     drop(a);
-    sleep(Duration::from_millis(600)).await;
     drop(b);
     sleep(Duration::from_millis(100)).await;
     sqlx::query(
@@ -103,9 +102,14 @@ async fn after_a_failed_ping_the_connections_idle_less_than_the_threshold_are_pi
     .await
     .unwrap();
     sleep(Duration::from_millis(300)).await;
-    // `a` was idle 1 s: pinged, dead, and a new connection takes its place. `b` was idle 0.4 s,
-    // under the threshold, but the failed ping has the next one pinged anyway.
-    assert!(works(&pg).await, "the first query failed");
+    // Both were idle 0.4 s, under the threshold, so the connection that is handed out first (the
+    // last one back) is not pinged and its query fails: the price of the threshold. The check that
+    // the pool then does fails, and that has the next connection pinged anyway.
+    assert!(
+        !works(&pg).await,
+        "a dead connection idle for less than the threshold was pinged"
+    );
+    sleep(Duration::from_millis(300)).await;
     assert!(
         works(&pg).await,
         "the second dead connection failed a query"

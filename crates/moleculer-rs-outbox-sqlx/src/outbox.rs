@@ -66,7 +66,6 @@ impl Outbox {
                 "A table with no payload column has columns of its own: create it in a migration",
             ));
         };
-        let pool = self.pg.pool()?;
         let (t, c) = (&self.table, &self.cols);
         let index = t.replace('.', "_");
         let id = match c.id_type {
@@ -100,7 +99,7 @@ impl Outbox {
             c.next_attempt_at, c.status
         );
         // One node at a time: two `CREATE TABLE IF NOT EXISTS` at once can fail on a new database.
-        let mut tx = pool.begin().await.map_db()?;
+        let mut tx = self.pg.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
             .bind(format!("moleculer-rs:ensure:{t}"))
             .execute(&mut *tx)
@@ -108,7 +107,7 @@ impl Outbox {
             .map_db()?;
         sqlx::query(&create).execute(&mut *tx).await.map_db()?;
         sqlx::query(&due).execute(&mut *tx).await.map_db()?;
-        tx.commit().await.map_db()
+        tx.commit().await
     }
 
     /// Writes a message to deliver as soon as possible. Give it the connection of your
