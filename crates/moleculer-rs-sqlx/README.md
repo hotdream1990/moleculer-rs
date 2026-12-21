@@ -103,13 +103,24 @@ one only adds a round trip. Where a round trip takes about 1 ms the default gave
 per second of a ping before every query; on the same host it saved a fourth of the CPU per query.
 The price: when the server goes away (restart, failover) a query that finds a connection used
 within the last second can fail once with 503 `DB_UNAVAILABLE`. After a failed ping or a call that
-could not reach the database every idle connection is pinged for 5 s, so it is a few queries, not
-one per connection. A connection that came back after an error, a cancelled query or a transaction
-left open is always pinged first.
+could not reach the database every idle connection is pinged for 5 s. A restart under load still
+fails about one query per connection that was busy at that moment. A connection that came back
+after an error, a cancelled query or a transaction left open is always pinged first.
+
+Queries that failed in one restart of Postgres under load (a pool of 20, Docker, the median of 5
+rounds; the pool of sqlx with `test_after_idle` as named):
+
+| Queries in flight | this pool, default | sqlx pool, default | this pool, `None` | sqlx pool, ping before every query |
+|---|---|---|---|---|
+| 10 | 10 | 8 | 5 | 6 |
+| 50 | 20 | 10 | 7 | 9 |
+
+Over the same runs the default served 15 to 31 percent more queries than the pool of sqlx, and
+`None` 3 to 18 percent more than sqlx with a ping before every query.
 
 - Keep the default for most services.
-- `test_after_idle: None` pings before every query: for a service that must not lose a query to
-  a restart and sits next to its database.
+- `test_after_idle: None` pings before every query, one more round trip each: for a service that
+  must not lose a query to a restart and sits next to its database.
 - `test_before_acquire: false` never pings: after a restart each dead connection fails one query.
 - Keep `idle_timeout` below the time after which the network drops idle connections.
 - `test_after_idle` only works below `min(idle_timeout, max_lifetime)` (30 s with the defaults):

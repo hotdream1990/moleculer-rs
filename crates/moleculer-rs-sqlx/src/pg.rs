@@ -76,13 +76,14 @@ pub struct PgOptions {
     /// The price: when the server goes away just after a query used a connection (restart,
     /// failover), the next query on it fails once with 503. For 5 s after a ping fails, after a
     /// call that could not reach the database (an error made by [`db_error`]) or after the
-    /// health check saw the database down or back, every idle connection is pinged again, so
-    /// that is a few queries, not one per connection: while the server restarted under load
-    /// about 4 more queries failed than with a ping before every query (10 against 6, most of
-    /// them the queries that were running when it stopped).
+    /// health check saw the database down or back, every idle connection is pinged again, but
+    /// the connections that were busy when the server went away each fail one query: in a
+    /// measured restart under load (a pool of 20, 50 queries in flight, five rounds) the default
+    /// failed 20 queries, the pool of sqlx 10, and `None` 7 (sqlx with a ping before every query:
+    /// 9); with 10 in flight 10, 8, 5 and 6.
     ///
     /// Keep the default for most services; use `None` for one that must not lose a query to a
-    /// restart and sits next to its database. Keep `idle_timeout` below the time after which
+    /// restart and sits next to its database: it costs one round trip before each query. Keep `idle_timeout` below the time after which
     /// the network drops idle connections.
     ///
     /// The threshold only works below `min(idle_timeout, max_lifetime)` (30 s with the defaults;
