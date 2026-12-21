@@ -21,21 +21,25 @@ fn url() -> String {
 /// A table of the test's own, so tests can run side by side.
 async fn table(pg: &Pg, name: &str, columns: &str) {
     let pool = pg.pool().unwrap();
-    sqlx::query(&format!("DROP TABLE IF EXISTS {name}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {name}")))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query(&format!("CREATE TABLE {name} ({columns})"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE TABLE {name} ({columns})"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
 }
 
 async fn count(pool: &Pool, table: &str, filter: &str) -> i64 {
-    sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE {filter}"))
-        .fetch_one(pool)
-        .await
-        .unwrap()
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM {table} WHERE {filter}"
+    )))
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 fn hook(
@@ -253,7 +257,7 @@ async fn a_filter_built_for_a_real_table_selects_the_matching_rows() {
             &format!(" ORDER BY name LIMIT {limit}"),
         )
         .unwrap();
-    let rows: Vec<(String,)> = sqlx::query_as_with(&sql, args)
+    let rows: Vec<(String,)> = sqlx::query_as_with(sqlx::AssertSqlSafe(sql), args)
         .fetch_all(&pool)
         .await
         .unwrap();
@@ -262,7 +266,7 @@ async fn a_filter_built_for_a_real_table_selects_the_matching_rows() {
         .build("SELECT name FROM t_sqlx_filter", "")
         .unwrap();
     assert_eq!(
-        sqlx::query_as_with::<_, (String,), _>(&sql, args)
+        sqlx::query_as_with::<_, (String,), _>(sqlx::AssertSqlSafe(sql), args)
             .fetch_all(&pool)
             .await
             .unwrap()

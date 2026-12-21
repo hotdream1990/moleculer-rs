@@ -1,4 +1,7 @@
 // Takes the messages that are due, hands each to its handler and records what came of it.
+// The SQL here is built with `format!` from the table and column names, which `identifier`
+// accepted as plain identifiers when they were configured, and every value is a bind: that is
+// why it is given to sqlx as `AssertSqlSafe`.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -350,7 +353,7 @@ impl Worker {
             due = c.next_attempt_at,
         );
         let topics: Vec<String> = self.handlers.keys().cloned().collect();
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(topics)
             .fetch_all(&pool)
             .await
@@ -405,7 +408,7 @@ impl Worker {
             status = c.status,
             due = c.next_attempt_at,
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(self.stuck_after.as_secs_f64())
             .execute(&pool)
             .await
@@ -442,7 +445,7 @@ impl Worker {
                 last_error = c.last_error,
                 topic = c.topic,
             );
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(any_topic)
                 .bind(&topics)
                 .bind(reason)
@@ -491,7 +494,7 @@ impl Worker {
             topic = c.topic,
             attempts = c.attempts,
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(self.batch)
             .bind(self.emit_events || self.default_handler.is_some())
             .bind(topics)
@@ -575,7 +578,7 @@ impl Worker {
             id = c.id,
             id_type = c.id_type.sql(),
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(status)
             .bind(note)
@@ -616,7 +619,7 @@ impl Worker {
             id = c.id,
             id_type = c.id_type.sql(),
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(note)
             .bind(wait)
@@ -646,7 +649,7 @@ impl Worker {
             status = c.status,
             finished = c.finished_at,
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(keep.as_secs_f64())
             .execute(&pool)
             .await

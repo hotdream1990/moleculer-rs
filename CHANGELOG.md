@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+
+- *(sqlx)* [**breaking**] Move to sqlx 0.9 (0.9.1). `moleculer_rs_sqlx::sqlx` (and `moleculer_rs::sqlx`) is sqlx 0.9, so a library that shares the pool with it, such as SeaORM 2, must be on the same major; the types of a `Pool` and a `PoolConn` in queries are the ones of sqlx 0.9. Needs Rust 1.94: `moleculer-rs-sqlx`, `moleculer-rs-cron-sqlx`, `moleculer-rs-outbox-sqlx`, `moleculer-rs-jobs-sqlx`, `moleculer-rs-rate-limit-sqlx` and the features of `moleculer-rs` with `sqlx` in their name declare `rust-version = "1.94"`; the rest of the workspace stays on 1.91 (CI checks both). In your code: sqlx 0.9 takes only a literal as SQL text, so text built at run time goes in as `sqlx::AssertSqlSafe(text)` (this includes the `String` that `Filter::build` returns, whose `head` and `tail` you wrote); `TransactionManager` is no longer re-exported by sqlx. The pool is not changed: sqlx 0.9.1 still pings every connection on release, so `Pool` stays. Behavior, defaults, error names and metric names do not change.
+
 ## [0.10.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.9.1...v0.10.0) - 2026-12-21
 
 ### Fixed

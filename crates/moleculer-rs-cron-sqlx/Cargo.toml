@@ -7,7 +7,9 @@ categories = ["network-programming", "asynchronous"]
 # Own version, not the workspace one: a crate is raised only when it changes.
 version = "0.2.0"
 edition.workspace = true
-rust-version.workspace = true
+# sqlx 0.9 needs a newer Rust than the rest of the workspace (1.91): this crate and the `sqlx`
+# features of the facade need 1.94.
+rust-version = "1.94"
 license.workspace = true
 authors.workspace = true
 repository.workspace = true

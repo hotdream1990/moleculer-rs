@@ -25,7 +25,7 @@ async fn state(pg: &Pg, table: &str, id: &str) -> (String, i32, Option<String>, 
     let sql = format!(
         "SELECT status, attempts, last_error, html_body, text_body FROM {table} WHERE id = $1::uuid"
     );
-    let r = sqlx::query(&sql)
+    let r = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .fetch_one(&pg.pool().unwrap())
         .await
@@ -139,7 +139,10 @@ async fn a_handler_empties_chosen_columns_in_the_same_update_that_marks_the_mess
              FOR EACH ROW EXECUTE FUNCTION {table}_log()"
         ),
     ] {
-        sqlx::query(&sql).execute(&pool).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(&pool)
+            .await
+            .unwrap();
     }
     let mut ids = std::collections::HashMap::new();
     for topic in [
@@ -205,19 +208,19 @@ async fn a_handler_empties_chosen_columns_in_the_same_update_that_marks_the_mess
         ("skipped".into(), none.clone(), full_text.clone())
     );
     for topic in ["sent_blank", "skip_blank", "fail_blank"] {
-        let leaked: i64 = sqlx::query_scalar(&format!(
+        let leaked: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT count(*) FROM {table}_log WHERE id = $1::uuid
                AND status IN ('sent','skipped','failed') AND (html_body <> '' AND text_body <> '')"
-        ))
+        )))
         .bind(&ids[topic])
         .fetch_one(&pool)
         .await
         .unwrap();
         assert_eq!(leaked, 0, "{topic}: marked with both bodies still there");
     }
-    let marked: i64 = sqlx::query_scalar(&format!(
+    let marked: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM {table}_log WHERE id = $1::uuid AND status = 'sent' AND html_body = ''"
-    ))
+    )))
     .bind(&ids["sent_blank"])
     .fetch_one(&pool)
     .await
@@ -235,16 +238,16 @@ async fn claim_where_takes_only_matching_rows_and_leaves_the_others_untouched() 
     let blocked = insert_mail(&pg, table, "welcome").await;
     let held = insert_mail(&pg, table, "welcome").await;
     let pool = pg.pool().unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {table} SET to_email = 'x@blocked.test' WHERE id = $1::uuid"
-    ))
+    )))
     .bind(&blocked)
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {table} SET subject = 'hold' WHERE id = $1::uuid"
-    ))
+    )))
     .bind(&held)
     .execute(&pool)
     .await
@@ -298,11 +301,11 @@ async fn no_sweep_keeps_finished_messages_that_the_sweep_would_delete() {
         let (pg, outbox) = flat_table(table).await;
         for status in ["sent", "skipped"] {
             let id = insert_mail(&pg, table, "none").await;
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE {table} SET status = $2, created_at = now() - interval '1 hour',
                    sent_at = CASE WHEN $2 = 'sent' THEN now() - interval '1 hour' END
                  WHERE id = $1::uuid"
-            ))
+            )))
             .bind(&id)
             .bind(status)
             .execute(&pg.pool().unwrap())
@@ -358,11 +361,11 @@ async fn requeue_where_filters_by_other_columns_and_can_take_pending_tried_messa
                subject: &'static str| {
         let (pool, table) = (pool.clone(), table);
         async move {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE {table} SET status = $2, attempts = $3, tenant_id = $4::uuid, subject = $5,
                    last_error = CASE WHEN $2 = 'pending' THEN NULL ELSE 'x' END,
                    next_attempt_at = now() + interval '1 hour' WHERE id = $1::uuid"
-            ))
+            )))
             .bind(id)
             .bind(status)
             .bind(attempts)
@@ -410,9 +413,9 @@ async fn requeue_where_filters_by_other_columns_and_can_take_pending_tried_messa
     assert_eq!(n, 2);
     let (status, attempts, ..) = state(&pg, table, &r4).await;
     assert_eq!((status.as_str(), attempts), ("pending", 0));
-    let due: i64 = sqlx::query_scalar(&format!(
+    let due: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM {table} WHERE id = $1::uuid AND next_attempt_at <= now()"
-    ))
+    )))
     .bind(&r4)
     .fetch_one(&pool)
     .await
@@ -486,10 +489,10 @@ async fn skip_where_finishes_the_pending_messages_that_claim_where_would_leave_f
         (&failed, "failed", 6, "welcome"),
         (&other_topic, "pending", 0, "other"), // a topic this worker does not take
     ] {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE {table} SET subject = 'expired', status = $2, attempts = $3, template_key = $4,
                next_attempt_at = now() + interval '1 hour' WHERE id = $1::uuid"
-        ))
+        )))
         .bind(id)
         .bind(status)
         .bind(attempts)
@@ -524,9 +527,9 @@ async fn skip_where_finishes_the_pending_messages_that_claim_where_would_leave_f
         assert_eq!(error.as_deref(), Some("the link has expired"));
         assert_eq!((html.as_str(), text.as_str()), ("", ""), "bodies emptied");
     }
-    let sent_at: Option<String> = sqlx::query_scalar(&format!(
+    let sent_at: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT sent_at::text FROM {table} WHERE id = $1::uuid"
-    ))
+    )))
     .bind(&expired)
     .fetch_one(&pool)
     .await
@@ -552,10 +555,10 @@ async fn requeue_any_age_takes_a_message_that_within_leaves_because_it_is_old() 
     let old = insert_mail(&pg, table, "welcome").await;
     let recent = insert_mail(&pg, table, "welcome").await;
     for (id, age) in [(&old, "10 years"), (&recent, "1 minute")] {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE {table} SET status = 'failed', attempts = 6, last_error = 'x',
                created_at = now() - $2::interval WHERE id = $1::uuid"
-        ))
+        )))
         .bind(id)
         .bind(age)
         .execute(&pool)

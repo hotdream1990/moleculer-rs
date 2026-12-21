@@ -34,7 +34,7 @@ async fn open(table: &str, fresh: bool) -> Pg {
     let pg = Pg::new(PgOptions::new(url()));
     pg.connect().await.unwrap();
     if fresh {
-        sqlx::query(&format!("DROP TABLE IF EXISTS {table}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
             .execute(&pg.pool().unwrap())
             .await
             .unwrap();
@@ -87,7 +87,7 @@ async fn the_service_creates_the_table_and_deletes_expired_rows_when_it_starts()
         .await
         .unwrap();
     assert!(exists, "the table was not created");
-    sqlx::query(&format!("INSERT INTO {table} (id, kind, owner, node_id, status, expires_at) VALUES ('old', 'k', 'o', 'x', 'done', now() - interval '3 days'), ('new', 'k', 'o', 'x', 'done', now() + interval '1 hour')"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO {table} (id, kind, owner, node_id, status, expires_at) VALUES ('old', 'k', 'o', 'x', 'done', now() - interval '3 days'), ('new', 'k', 'o', 'x', 'done', now() + interval '1 hour')")))
         .execute(&pg.pool().unwrap())
         .await
         .unwrap();
@@ -95,10 +95,12 @@ async fn the_service_creates_the_table_and_deletes_expired_rows_when_it_starts()
     let again = open(table, false).await;
     let broker = node("fresh2", &Jobs::new(store(&again, table)), &again);
     broker.start().await.unwrap();
-    let ids: Vec<String> = sqlx::query_scalar(&format!("SELECT id FROM {table} ORDER BY id"))
-        .fetch_all(&again.pool().unwrap())
-        .await
-        .unwrap();
+    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {table} ORDER BY id"
+    )))
+    .fetch_all(&again.pool().unwrap())
+    .await
+    .unwrap();
     assert_eq!(
         ids,
         ["new"],
@@ -334,19 +336,19 @@ async fn a_table_of_version_0_1_gets_the_meta_column_and_meta_comes_back_with_th
     let pg = open(table, true).await;
     let pool = pg.pool().unwrap();
     // What 0.1 created: no `meta`.
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE TABLE {table} (id text PRIMARY KEY, kind text NOT NULL, owner text NOT NULL,
            node_id text NOT NULL, status text NOT NULL DEFAULT 'running', result jsonb,
            error_code text, error_message text, created_at timestamptz NOT NULL DEFAULT now(),
            expires_at timestamptz NOT NULL)"
-    ))
+    )))
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO {table} (id, kind, owner, node_id, expires_at)
          VALUES ('old', 'stt', 'ann', 'other', now() + interval '1 hour')"
-    ))
+    )))
     .execute(&pool)
     .await
     .unwrap();
@@ -484,9 +486,9 @@ async fn running_count_and_peek_count_across_nodes_and_ignore_expired_jobs() {
     );
     assert_eq!(jobs_a.running_count("stt", None).await.unwrap(), 2);
     // Expired: not counted.
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {table} SET expires_at = now() - interval '1 second'"
-    ))
+    )))
     .execute(&pg_a.pool().unwrap())
     .await
     .unwrap();

@@ -1,4 +1,7 @@
 // The table: how a message is written and how it is put back.
+// The SQL here is built with `format!` from the table and column names, which `identifier`
+// accepted as plain identifiers when they were configured, and every value is a bind: that is
+// why it is given to sqlx as `AssertSqlSafe`.
 
 use std::time::Duration;
 
@@ -105,8 +108,14 @@ impl Outbox {
             .execute(&mut *tx)
             .await
             .map_db()?;
-        sqlx::query(&create).execute(&mut *tx).await.map_db()?;
-        sqlx::query(&due).execute(&mut *tx).await.map_db()?;
+        sqlx::query(sqlx::AssertSqlSafe(create.as_str()))
+            .execute(&mut *tx)
+            .await
+            .map_db()?;
+        sqlx::query(sqlx::AssertSqlSafe(due.as_str()))
+            .execute(&mut *tx)
+            .await
+            .map_db()?;
         tx.commit().await
     }
 
@@ -142,7 +151,7 @@ impl Outbox {
              RETURNING {}::text",
             self.table, c.topic, c.next_attempt_at, c.id
         );
-        sqlx::query_scalar(&sql)
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(topic)
             .bind(payload.into())
             .bind(delay.as_secs_f64())
@@ -215,7 +224,7 @@ impl Outbox {
             topic = c.topic,
             created = c.created_at,
         );
-        let mut query = sqlx::query(&sql)
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(request.id)
             .bind(request.topic)
             .bind(request.within.map(|within| within.as_secs_f64()));

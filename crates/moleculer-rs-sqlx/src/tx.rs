@@ -8,7 +8,8 @@ use std::{
 };
 
 use moleculer_rs_core::Result;
-use sqlx::{Database, PgConnection, Postgres, TransactionManager};
+use sqlx::{Database, PgConnection, Postgres};
+use sqlx_core::transaction::TransactionManager;
 
 use crate::{
     error::{DbResultExt, db_error},

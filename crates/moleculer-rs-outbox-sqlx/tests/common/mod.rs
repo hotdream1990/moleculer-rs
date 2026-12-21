@@ -15,10 +15,12 @@ pub async fn sleep(ms: u64) {
 }
 
 pub async fn count(pg: &Pg, table: &str, filter: &str) -> i64 {
-    sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE {filter}"))
-        .fetch_one(&pg.pool().unwrap())
-        .await
-        .unwrap()
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM {table} WHERE {filter}"
+    )))
+    .fetch_one(&pg.pool().unwrap())
+    .await
+    .unwrap()
 }
 
 pub async fn eventually<F, Fut>(what: &str, mut check: F)
@@ -40,11 +42,11 @@ pub async fn flat_table(table: &str) -> (Pg, Outbox) {
     let pg = Pg::new(PgOptions::new(url()));
     pg.connect().await.unwrap();
     let pool = pg.pool().unwrap();
-    sqlx::query(&format!("DROP TABLE IF EXISTS {table}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE TABLE {table} (
            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
            tenant_id uuid,
@@ -59,7 +61,7 @@ pub async fn flat_table(table: &str) -> (Pg, Outbox) {
            last_error text,
            created_at timestamptz NOT NULL DEFAULT now()
          )"
-    ))
+    )))
     .execute(&pool)
     .await
     .unwrap();
@@ -74,10 +76,10 @@ pub async fn flat_table(table: &str) -> (Pg, Outbox) {
 }
 
 pub async fn insert_mail(pg: &Pg, table: &str, template: &str) -> String {
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "INSERT INTO {table} (template_key, to_email, subject, html_body, text_body)
          VALUES ($1, 'a@example.com', 'Hello', '<p>hi</p>', 'hi') RETURNING id::text"
-    ))
+    )))
     .bind(template)
     .fetch_one(&pg.pool().unwrap())
     .await

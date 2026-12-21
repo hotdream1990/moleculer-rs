@@ -30,7 +30,8 @@ amqp-tls = ["amqp", "moleculer-rs-transporter-amqp/tls"]
 kafka-tls = ["kafka", "moleculer-rs-transporter-kafka/tls"]
 tcp = ["dep:moleculer-rs-transporter-tcp"]
 redis-cacher = ["dep:moleculer-rs-cacher-redis"]
-# Postgres through sqlx: a pool tied to the service life cycle, transactions, typed filters.
+# Postgres through sqlx: a pool tied to the service life cycle, transactions, typed filters. Every feature that
+# has `sqlx` in its name needs Rust 1.94 (sqlx 0.9 does).
 sqlx = ["dep:moleculer-rs-sqlx"]
 sqlx-uuid = ["sqlx", "moleculer-rs-sqlx/uuid"]
 sqlx-chrono = ["sqlx", "moleculer-rs-sqlx/chrono"]
