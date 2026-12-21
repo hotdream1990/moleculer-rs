@@ -5,7 +5,7 @@ readme = "README.md"
 keywords = ["microservices", "moleculer", "jobs", "postgres", "sqlx"]
 categories = ["network-programming", "asynchronous", "database"]
 # Own version, not the workspace one: a crate is raised only when it changes.
-version = "0.2.3"
+version = "0.3.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
