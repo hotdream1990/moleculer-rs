@@ -1,7 +1,7 @@
 # Tests
 
 `offline.rs` runs with `cargo test -p moleculer-rs-sqlx`. The tests in `postgres.rs`,
-`pool_health.rs`, `fast_pool.rs` and `fast_pool_safety.rs` need a Postgres and are ignored by
+`pool_health.rs`, `migrate.rs`, `fast_pool.rs` and `fast_pool_safety.rs` need a Postgres and are ignored by
 default.
 
 Start a throwaway database, point `TEST_DATABASE_URL` at it and run the ignored tests:
@@ -23,8 +23,8 @@ needs no more than the database: for the events it puts a small TCP forwarder in
 stops it and starts it again, as a restart of the server would, and for the ping it ends the
 backends of its own connections (by `application_name`) with `pg_terminate_backend`.
 
-`fast_pool.rs` tests the pool that does not ping on release (`Pg::fast_pool`): queries through
-`&FastPool`, a connection that goes back at once after a normal query, cut and failed queries,
+`migrate.rs` runs a sqlx `Migrator` on a connection of `pg.acquire()`. `fast_pool.rs` tests the
+pool, which does not ping on release (`Pg::pool`): queries through `&Pool`, a connection that goes back at once after a normal query, cut and failed queries,
 transactions, a killed backend, `max_connections`, `idle_timeout` and `min_connections`, and a
 database that goes away and comes back (through the forwarder). `fast_pool_safety.rs` is what must
 hold when things go wrong: a `BEGIN` cut on its way, nested transactions as savepoints, a pool
