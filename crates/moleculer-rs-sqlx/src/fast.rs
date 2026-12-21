@@ -19,11 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures_util::{TryStreamExt, future::BoxFuture, stream::BoxStream};
 use sqlx::{
-    Connection, Database, Describe, Either, Error, Execute, Executor, PgConnection, Postgres,
-    TransactionManager,
-    postgres::{PgConnectOptions, PgQueryResult, PgRow, PgStatement, PgTypeInfo},
+    Connection, Database, Error, Executor, PgConnection, Postgres, TransactionManager,
+    postgres::PgConnectOptions,
 };
 use tokio::{
     sync::{Notify, OwnedSemaphorePermit, Semaphore},
@@ -31,6 +29,8 @@ use tokio::{
 };
 
 use crate::{pg::PgOptions, tx::Tx, watch::Watch};
+
+mod executor;
 
 /// How long a connection may live; sqlx's default, which `PgOptions` does not change.
 const MAX_LIFETIME: Duration = Duration::from_secs(30 * 60);
@@ -493,104 +493,6 @@ async fn upkeep(pool: Weak<Inner>) {
                 Err(_) => break,
             }
         }
-    }
-}
-
-impl<'p> Executor<'p> for &'_ FastPool {
-    type Database = Postgres;
-
-    fn fetch_many<'e, 'q: 'e, E>(
-        self,
-        query: E,
-    ) -> BoxStream<'e, Result<Either<PgQueryResult, PgRow>, Error>>
-    where
-        'p: 'e,
-        E: 'q + Execute<'q, Postgres>,
-    {
-        let pool = self.inner.clone();
-        Box::pin(async_stream::try_stream! {
-            let mut lease = pool.lease().await?;
-            {
-                let mut rows = lease.conn().fetch_many(query);
-                while let Some(step) = rows.try_next().await? {
-                    yield step;
-                }
-            }
-            // Only a stream read to its end gets here.
-            lease.finished();
-        })
-    }
-
-    fn fetch_all<'e, 'q: 'e, E>(self, query: E) -> BoxFuture<'e, Result<Vec<PgRow>, Error>>
-    where
-        'p: 'e,
-        E: 'q + Execute<'q, Postgres>,
-    {
-        let pool = self.inner.clone();
-        Box::pin(async move {
-            let mut lease = pool.lease().await?;
-            let rows = lease.conn().fetch_all(query).await?;
-            lease.finished();
-            Ok(rows)
-        })
-    }
-
-    fn fetch_optional<'e, 'q: 'e, E>(self, query: E) -> BoxFuture<'e, Result<Option<PgRow>, Error>>
-    where
-        'p: 'e,
-        E: 'q + Execute<'q, Postgres>,
-    {
-        let pool = self.inner.clone();
-        Box::pin(async move {
-            let mut lease = pool.lease().await?;
-            let row = lease.conn().fetch_optional(query).await?;
-            lease.finished();
-            Ok(row)
-        })
-    }
-
-    fn execute<'e, 'q: 'e, E>(self, query: E) -> BoxFuture<'e, Result<PgQueryResult, Error>>
-    where
-        'p: 'e,
-        E: 'q + Execute<'q, Postgres>,
-    {
-        let pool = self.inner.clone();
-        Box::pin(async move {
-            let mut lease = pool.lease().await?;
-            let done = lease.conn().execute(query).await?;
-            lease.finished();
-            Ok(done)
-        })
-    }
-
-    fn prepare_with<'e, 'q: 'e>(
-        self,
-        sql: &'q str,
-        parameters: &'e [PgTypeInfo],
-    ) -> BoxFuture<'e, Result<PgStatement<'q>, Error>>
-    where
-        'p: 'e,
-    {
-        let pool = self.inner.clone();
-        Box::pin(async move {
-            let mut lease = pool.lease().await?;
-            let statement = lease.conn().prepare_with(sql, parameters).await?;
-            lease.finished();
-            Ok(statement)
-        })
-    }
-
-    fn describe<'e, 'q: 'e>(self, sql: &'q str) -> BoxFuture<'e, Result<Describe<Postgres>, Error>>
-    where
-        'p: 'e,
-    {
-        let pool = self.inner.clone();
-        Box::pin(async move {
-            let mut lease = pool.lease().await?;
-            let described = lease.conn().describe(sql).await?;
-            lease.finished();
-            Ok(described)
-        })
     }
 }
 
