@@ -10,16 +10,12 @@ use std::{
 };
 
 use moleculer_rs_core::{Error, Result, Service};
-use sqlx::{
-    PgPool, Postgres,
-    pool::PoolConnection,
-    postgres::{PgConnectOptions, PgPoolOptions},
-};
+use sqlx::postgres::PgConnectOptions;
 use tokio::{sync::Mutex, task::JoinHandle};
 
 use crate::{
     error::{DbResultExt, db_error},
-    fast::{FastConn, FastPool},
+    fast::{MAX_LIFETIME, Pool, PoolConn},
     tx::{Tx, TxFuture},
     watch::{Target, Watch},
 };
@@ -42,9 +38,9 @@ pub struct PgOptions {
     pub acquire_timeout: Duration,
     /// How long a connection may sit idle before it is closed. Default 30 s.
     ///
-    /// It also bounds [`test_after_idle`](Self::test_after_idle): the pool's upkeep takes each idle
-    /// connection and puts it back every `min(idle_timeout, max_lifetime)`, which restarts its
-    /// idle time, so a connection is never seen idle for longer than that.
+    /// It also bounds [`test_after_idle`](Self::test_after_idle): the pool's upkeep closes a
+    /// connection idle for this long (it looks every `idle_timeout`), so a connection is rarely
+    /// seen idle for longer than that.
     pub idle_timeout: Duration,
     /// `statement_timeout` of each connection: a query that runs longer is cancelled. Default:
     /// the server's.
@@ -72,13 +68,10 @@ pub struct PgOptions {
     /// With `test_before_acquire`: ping only a connection that was idle at least this long.
     /// Default 1 s; `None` pings every idle connection.
     ///
-    /// The pool of sqlx tests a connection when a query gives it back (it always pings it), so the
-    /// ping of one used a moment ago only adds a round trip: skipping it gave the speed of
-    /// `test_before_acquire: false` in a measured pool (twice the queries per second where a
-    /// round trip takes about 1 ms; on the same host no change in speed and a fourth less CPU per
-    /// query). The pool of [`Pg::fast_pool`] does not ping on release after a query that ended
-    /// normally, and tests a connection that sat idle as this setting says; one that went back
-    /// after an error, a cancelled query or a transaction left open is always pinged first.
+    /// A connection that went back after a query that ended normally is not pinged on release, so
+    /// one used a moment ago is not pinged here either: a ping costs a round trip (twice the
+    /// queries per second where a round trip takes about 1 ms). One that went back after an error,
+    /// a cancelled query or a transaction left open is always pinged first, whatever this says.
     ///
     /// The price: when the server goes away just after a query used a connection (restart,
     /// failover), the next query on it fails once with 503. For 5 s after a ping fails, after a
@@ -93,11 +86,11 @@ pub struct PgOptions {
     /// the network drops idle connections.
     ///
     /// The threshold only works below `min(idle_timeout, max_lifetime)` (30 s with the defaults;
-    /// the pool's `max_lifetime` is 30 min): the pool's upkeep puts every idle connection back
-    /// that often, which restarts its idle time, so a connection is never seen idle for longer.
-    /// A threshold at or above that never pings, and a connection the server closed fails its
-    /// query. Use 1 to 5 s; for a higher one raise `idle_timeout` above it, or use `None` to ping
-    /// every time. The pool logs a warning when it opens with a threshold that cannot be reached.
+    /// the pool's `max_lifetime` is 30 min): the pool's upkeep closes a connection idle for that
+    /// long, so almost none is ever seen idle for longer. A threshold at or above that hardly ever
+    /// pings, and a connection the server closed fails its query. Use 1 to 5 s; for a higher one
+    /// raise `idle_timeout` above it, or use `None` to ping every time. The pool logs a warning
+    /// when it opens with a threshold that cannot be reached.
     pub test_after_idle: Option<Duration>,
     /// Look at the database this often with a connection of its own, outside the pool (opened,
     /// pinged and closed), so `$pg.connected`, `$pg.disconnected` and the `moleculer.pg.*`
@@ -108,9 +101,9 @@ pub struct PgOptions {
     pub health_interval: Option<Duration>,
 }
 
-/// The time above which the pool never sees a connection idle, when `test_after_idle` is at or
-/// above it (so no ping ever happens). The upkeep of the pool takes every idle connection and puts
-/// it back every `min(idle_timeout, max_lifetime)`, which restarts its idle time.
+/// The time above which the pool hardly ever sees a connection idle, when `test_after_idle` is at or
+/// above it (so almost no ping happens): the upkeep of the pool closes a connection idle for
+/// `min(idle_timeout, max_lifetime)`.
 fn unreachable_idle_threshold(
     test_after_idle: Option<Duration>,
     idle_timeout: Duration,
@@ -219,9 +212,7 @@ pub struct Pg {
 
 struct Shared {
     options: PgOptions,
-    pool: RwLock<Option<PgPool>>,
-    /// The pool without a ping on release, once [`Pg::fast_pool`] has made it.
-    fast: RwLock<Option<FastPool>>,
+    pool: RwLock<Option<Pool>>,
     /// Services started that use the pool; the last one to stop closes it. The lock also keeps
     /// two services from opening a pool each, and a stop from closing under a start.
     users: Mutex<usize>,
@@ -241,7 +232,6 @@ impl Pg {
                 watch: Arc::new(Watch::new(target.unwrap_or_default())),
                 options,
                 pool: RwLock::new(None),
-                fast: RwLock::new(None),
                 users: Mutex::new(0),
                 tasks: std::sync::Mutex::default(),
             }),
@@ -338,12 +328,10 @@ impl Pg {
         let options = &self.shared.options;
         let connect = options.connect_options()?;
         if options.test_before_acquire {
-            // `max_lifetime` is the default of the pool: `pool_options` does not change it.
-            let max_lifetime = PgPoolOptions::new().get_max_lifetime();
             let cap = unreachable_idle_threshold(
                 options.test_after_idle,
                 options.idle_timeout,
-                max_lifetime,
+                Some(MAX_LIFETIME),
             );
             if let Some((after, cap)) = options.test_after_idle.zip(cap) {
                 tracing::warn!(
@@ -353,56 +341,28 @@ impl Pg {
                 );
             }
         }
+        let pool = Pool::new(options, connect, self.shared.watch.clone());
         let mut tries = 0;
-        let pool = loop {
-            let pool = self.pool_options().connect_with(connect.clone()).await;
-            match pool {
-                Ok(pool) => break pool,
+        loop {
+            match pool.connect().await {
+                Ok(()) => break,
                 Err(err) if tries < options.connect_retries && is_starting_up(&err) => {
                     tries += 1;
                     tracing::warn!("Postgres is not reachable (try {tries}): {err}");
                     tokio::time::sleep(options.retry_delay).await;
                 }
-                Err(err) => return Err(db_error(err)),
+                Err(err) => {
+                    pool.close().await;
+                    return Err(db_error(err));
+                }
             }
-        };
+        }
         *self
             .shared
             .pool
             .write()
             .unwrap_or_else(PoisonError::into_inner) = Some(pool);
         Ok(())
-    }
-
-    /// The pool settings, with the hooks that keep the state of the database up to date.
-    fn pool_options(&self) -> PgPoolOptions {
-        let options = &self.shared.options;
-        let watch = self.shared.watch.clone();
-        let pool_options = PgPoolOptions::new()
-            .max_connections(options.max_connections)
-            .min_connections(options.min_connections)
-            .acquire_timeout(options.acquire_timeout)
-            .idle_timeout(options.idle_timeout)
-            // The ping is ours, to count it and to skip it for a connection used a moment ago.
-            .test_before_acquire(false)
-            .after_connect({
-                let watch = watch.clone();
-                move |_, _| {
-                    let watch = watch.clone();
-                    Box::pin(async move {
-                        watch.up();
-                        Ok(())
-                    })
-                }
-            });
-        if !options.test_before_acquire {
-            return pool_options;
-        }
-        let after_idle = options.test_after_idle;
-        pool_options.before_acquire(move |conn, meta| {
-            let watch = watch.clone();
-            Box::pin(async move { watch.check(conn, meta.idle_for, after_idle).await })
-        })
     }
 
     /// Starts the tasks that read the gauges (when the broker has metrics) and check the
@@ -442,92 +402,41 @@ impl Pg {
         for task in tasks {
             task.abort();
         }
-        // The pool of sqlx leaves its slot first: `fast_pool` opens its pool only while that slot is
-        // full (checked under the lock of its own), so none can open once this has begun.
         let pool = self
             .shared
             .pool
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        let fast = self
-            .shared
-            .fast
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(fast) = fast {
-            fast.close().await;
-        }
         if let Some(pool) = pool {
             pool.close().await;
         }
         self.shared.watch.detach();
     }
 
-    /// The pool, to give to sqlx as an executor. A clone is cheap. Fails with 503
-    /// `DB_NOT_STARTED` before the pool is open.
-    pub fn pool(&self) -> Result<PgPool> {
-        self.slot()
-            .ok_or_else(|| Error::new("Database is not started", 503, "DB_NOT_STARTED"))
-    }
-
-    /// A pool that does not ping a connection when it comes back, to give to sqlx as an executor
-    /// where [`pool`](Self::pool) goes. A clone is cheap. Fails with 503 `DB_NOT_STARTED` before
-    /// the database is open.
+    /// The pool, to give to sqlx as an executor: `sqlx::query(..).fetch_all(&pool)`. A clone is
+    /// cheap. Fails with 503 `DB_NOT_STARTED` before the pool is open.
     ///
     /// sqlx pings every connection that returns to its pool: a round trip while the connection is
     /// still held, so a query costs two, and no option of sqlx turns it off. This pool trusts a
     /// connection whose query ended normally and only checks one that may be in a state nobody
-    /// knows (see [`FastPool`]). In a measured service that doubled the queries per second of a
-    /// route that reads with one short query.
+    /// knows (see [`Pool`]). In a measured service that doubled the queries per second of a route
+    /// that reads with one short query.
     ///
-    /// It is opened on the first call, with the settings of [`PgOptions`] (`max_connections`,
-    /// `min_connections`, `acquire_timeout`, `idle_timeout`, `test_before_acquire`,
-    /// `test_after_idle`), and from then on [`begin`](Self::begin),
-    /// [`transaction`](Self::transaction) and [`ping`](Self::ping) go through it, so a service
-    /// that takes it once uses this pool and not the other. [`pool`](Self::pool) and
-    /// [`acquire`](Self::acquire) still give the pool of sqlx, which keeps the connection that
-    /// proved the database was there until `idle_timeout`; a service that takes both has two
-    /// pools, up to `max_connections` each. Take one.
-    ///
-    /// The events and metrics of the mixin work with it: `moleculer.pg.pool.*` count both pools.
-    pub fn fast_pool(&self) -> Result<FastPool> {
-        if let Some(pool) = self.fast_slot() {
-            return Ok(pool);
-        }
-        let options = &self.shared.options;
-        let connect = options.connect_options()?;
-        let mut slot = self
-            .shared
-            .fast
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        // Under the lock, so a `close` that is taking the pools sees this one or none.
-        if self.slot().is_none() {
-            return Err(Error::new("Database is not started", 503, "DB_NOT_STARTED"));
-        }
-        let pool =
-            slot.get_or_insert_with(|| FastPool::new(options, connect, self.shared.watch.clone()));
-        Ok(pool.clone())
+    /// It is a stopgap: it goes when sqlx can skip that ping, and `pool()` then gives sqlx's own
+    /// `PgPool` under the same name `Pool`.
+    pub fn pool(&self) -> Result<Pool> {
+        self.slot()
+            .ok_or_else(|| Error::new("Database is not started", 503, "DB_NOT_STARTED"))
     }
 
-    /// A connection of [`fast_pool`](Self::fast_pool), for several statements on the same one,
-    /// with the wait for it in the metrics (`moleculer.pg.pool.acquire.time`, `.timeout.total`),
-    /// as [`acquire`](Self::acquire) does for the pool of sqlx. When it is dropped it is pinged,
-    /// in a task of its own; see [`FastPool::acquire`].
-    pub async fn lease(&self) -> Result<FastConn> {
-        let pool = self.fast_pool()?;
-        let start = Instant::now();
-        let conn = pool.acquire().await.map_err(|e| self.failed(e))?;
-        self.shared.watch.acquired(start.elapsed());
-        Ok(conn)
-    }
-
-    /// A connection of the pool, as `pool().acquire()` gives it, with the wait for it in the
-    /// metrics (`moleculer.pg.pool.acquire.time`, `.timeout.total`). Fails with 503 as a query
-    /// does when none comes within `acquire_timeout`.
-    pub async fn acquire(&self) -> Result<PoolConnection<Postgres>> {
+    /// A connection of the pool for several statements on the same one, with the wait for it in
+    /// the metrics (`moleculer.pg.pool.acquire.time`, `.timeout.total`). It derefs to
+    /// `PgConnection`, so `&mut *conn` goes where sqlx wants an executor, a `Migrator::run`
+    /// included. Fails with 503 as a query does when none comes within `acquire_timeout`. When it is
+    /// dropped it is pinged, in a task of its own, because the pool cannot know what was done
+    /// with it; see [`Pool::acquire`].
+    pub async fn acquire(&self) -> Result<PoolConn> {
         let pool = self.pool()?;
         let start = Instant::now();
         let conn = pool.acquire().await.map_err(|e| self.failed(e))?;
@@ -537,12 +446,10 @@ impl Pg {
 
     /// `SELECT 1`: whether the database answers; for a health check.
     pub async fn ping(&self) -> Result<()> {
-        let query = sqlx::query("SELECT 1");
-        match self.fast_slot() {
-            Some(fast) => query.execute(&fast).await,
-            None => query.execute(&self.pool()?).await,
-        }
-        .map_err(|e| self.failed(e))?;
+        sqlx::query("SELECT 1")
+            .execute(&self.pool()?)
+            .await
+            .map_err(|e| self.failed(e))?;
         self.shared.watch.alive();
         Ok(())
     }
@@ -550,11 +457,7 @@ impl Pg {
     /// Starts a transaction. Take what you need from the pool before this, not while it is open:
     /// a second connection taken while holding one can exhaust the pool.
     pub async fn begin(&self) -> Result<Tx> {
-        let tx = match self.fast_slot() {
-            Some(fast) => fast.begin().await,
-            None => self.pool()?.begin().await.map(Tx::new),
-        }
-        .map_err(|e| self.failed(e))?;
+        let tx = self.pool()?.begin().await.map_err(|e| self.failed(e))?;
         self.shared.watch.alive();
         Ok(tx)
     }
@@ -592,15 +495,7 @@ impl Pg {
         }
     }
 
-    fn fast_slot(&self) -> Option<FastPool> {
-        self.shared
-            .fast
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    fn slot(&self) -> Option<PgPool> {
+    fn slot(&self) -> Option<Pool> {
         self.shared
             .pool
             .read()
@@ -622,12 +517,7 @@ async fn sample(shared: Weak<Shared>) {
         let Some(pool) = pg.slot() else {
             continue;
         };
-        let (mut size, mut idle) = (pool.size() as usize, pool.num_idle());
-        if let Some(pool) = pg.fast_slot() {
-            size += pool.size();
-            idle += pool.num_idle();
-        }
-        pg.shared.watch.sample(size, idle);
+        pg.shared.watch.sample(pool.size(), pool.num_idle());
     }
 }
 

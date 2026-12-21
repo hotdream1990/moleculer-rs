@@ -8,11 +8,11 @@ use std::{
 };
 
 use moleculer_rs_core::Result;
-use sqlx::{Database, PgConnection, Postgres, Transaction, TransactionManager};
+use sqlx::{Database, PgConnection, Postgres, TransactionManager};
 
 use crate::{
     error::{DbResultExt, db_error},
-    fast::FastConn,
+    fast::PoolConn,
 };
 
 /// What a closure given to [`Pg::transaction`](crate::Pg::transaction) returns.
@@ -26,59 +26,15 @@ type Transactions = <Postgres as Database>::TransactionManager;
 /// A transaction. It derefs to the connection, so `&mut *tx` goes where sqlx wants an executor.
 /// Dropping it without [`commit`](Self::commit) rolls back and forgets the hooks.
 pub struct Tx {
-    inner: Inner,
+    conn: PoolConn,
     after: Vec<Hook>,
 }
 
-/// The transaction of sqlx on a connection of its pool, or one made by hand (`BEGIN`, `COMMIT`)
-/// on a connection of a [`FastPool`](crate::FastPool).
-enum Inner {
-    Pool(Transaction<'static, Postgres>),
-    Fast(FastConn),
-}
-
-impl Inner {
-    fn conn(&mut self) -> &mut PgConnection {
-        match self {
-            Inner::Pool(tx) => tx,
-            Inner::Fast(conn) => conn,
-        }
-    }
-
-    async fn commit(self) -> Result<(), sqlx::Error> {
-        match self {
-            Inner::Pool(tx) => tx.commit().await,
-            Inner::Fast(mut conn) => {
-                Transactions::commit(&mut conn).await?;
-                conn.ended();
-                Ok(())
-            }
-        }
-    }
-
-    async fn rollback(self) -> Result<(), sqlx::Error> {
-        match self {
-            Inner::Pool(tx) => tx.rollback().await,
-            Inner::Fast(mut conn) => {
-                Transactions::rollback(&mut conn).await?;
-                conn.ended();
-                Ok(())
-            }
-        }
-    }
-}
-
 impl Tx {
-    pub(crate) fn new(inner: Transaction<'static, Postgres>) -> Self {
+    /// `conn` has begun the transaction: `BEGIN` was sent through it.
+    pub(crate) fn new(conn: PoolConn) -> Self {
         Self {
-            inner: Inner::Pool(inner),
-            after: Vec::new(),
-        }
-    }
-
-    pub(crate) fn fast(conn: FastConn) -> Self {
-        Self {
-            inner: Inner::Fast(conn),
+            conn,
             after: Vec::new(),
         }
     }
@@ -105,12 +61,13 @@ impl Tx {
     /// returned), Postgres turns the `COMMIT` into a rollback without saying so; this checks first
     /// and fails, so the hooks do not run for data that is not stored.
     pub async fn commit(mut self) -> Result<()> {
-        if let Err(err) = sqlx::query("SELECT 1").execute(self.inner.conn()).await {
+        if let Err(err) = sqlx::query("SELECT 1").execute(&mut *self.conn).await {
             tracing::error!("transaction cannot commit, it is rolled back: {err}");
-            let _ = self.inner.rollback().await;
+            let _ = self.rollback_now().await;
             return Err(db_error(err));
         }
-        self.inner.commit().await.map_db()?;
+        Transactions::commit(&mut self.conn).await.map_db()?;
+        self.conn.ended();
         for hook in self.after {
             hook.await;
         }
@@ -118,8 +75,14 @@ impl Tx {
     }
 
     /// Rolls back and forgets the hooks.
-    pub async fn rollback(self) -> Result<()> {
-        self.inner.rollback().await.map_db()
+    pub async fn rollback(mut self) -> Result<()> {
+        self.rollback_now().await.map_db()
+    }
+
+    async fn rollback_now(&mut self) -> std::result::Result<(), sqlx::Error> {
+        Transactions::rollback(&mut self.conn).await?;
+        self.conn.ended();
+        Ok(())
     }
 }
 
@@ -127,15 +90,12 @@ impl Deref for Tx {
     type Target = PgConnection;
 
     fn deref(&self) -> &PgConnection {
-        match &self.inner {
-            Inner::Pool(tx) => tx,
-            Inner::Fast(conn) => conn,
-        }
+        &self.conn
     }
 }
 
 impl DerefMut for Tx {
     fn deref_mut(&mut self) -> &mut PgConnection {
-        self.inner.conn()
+        &mut self.conn
     }
 }

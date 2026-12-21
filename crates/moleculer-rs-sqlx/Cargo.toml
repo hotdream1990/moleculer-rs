@@ -28,6 +28,8 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# `migrate` only for tests/migrate.rs: sqlx's `Migrator` runs on a connection of the pool.
+sqlx = { version = "0.8", default-features = false, features = ["migrate"] }
 tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread"] }
 
 [lints]

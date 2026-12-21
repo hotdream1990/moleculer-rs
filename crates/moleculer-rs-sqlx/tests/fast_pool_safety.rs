@@ -1,4 +1,4 @@
-//! What the pool that does not ping on release (`Pg::fast_pool`) must get right when things go
+//! What the pool that does not ping on release (`Pg::pool`) must get right when things go
 //! wrong: a transaction cut while it starts, nested transactions, a pool closed or dropped while
 //! connections come back, a server that is away, a query the server still runs after the caller
 //! left. Every test is ignored until `TEST_DATABASE_URL` is set; see `tests/README.md`.
@@ -13,7 +13,7 @@ use std::{
 
 use moleculer_rs_core::{Service, ServiceBroker};
 use moleculer_rs_sqlx::{
-    FastPool, Pg, PgOptions,
+    Pg, PgOptions, Pool,
     sqlx::{self, Connection, Executor, PgPool, postgres::PgConnectOptions},
 };
 use tokio::{
@@ -27,10 +27,10 @@ fn url() -> String {
     std::env::var("TEST_DATABASE_URL").expect("set TEST_DATABASE_URL, see tests/README.md")
 }
 
-async fn open(options: PgOptions) -> (Pg, FastPool) {
+async fn open(options: PgOptions) -> (Pg, Pool) {
     let pg = Pg::new(options);
     pg.connect().await.unwrap();
-    let fast = pg.fast_pool().unwrap();
+    let fast = pg.pool().unwrap();
     (pg, fast)
 }
 
@@ -524,7 +524,7 @@ async fn the_gauges_of_the_pool_fall_to_zero_when_it_shrinks() {
         .service(Service::new("db").mixin(pg.service()))
         .build();
     broker.start().await.unwrap();
-    let fast = pg.fast_pool().unwrap();
+    let fast = pg.pool().unwrap();
     let queries: Vec<_> = (0..4)
         .map(|_| {
             let fast = fast.clone();
@@ -678,6 +678,6 @@ async fn after_close_there_is_no_pool_to_take() {
     let (pg, fast) = open(PgOptions::new(url())).await;
     pg.close().await;
     assert!(fast.is_closed());
-    assert!(pg.fast_pool().is_err());
+    assert!(pg.pool().is_err());
     assert!(sqlx::query("SELECT 1").execute(&fast).await.is_err());
 }

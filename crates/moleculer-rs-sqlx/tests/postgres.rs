@@ -10,7 +10,7 @@ use std::{
 
 use moleculer_rs_core::{Error, Service, ServiceBroker};
 use moleculer_rs_sqlx::{
-    DbResultExt, Pg, PgOptions, db_error,
+    DbResultExt, Pg, PgOptions, Pool, db_error,
     sqlx::{self, PgPool},
 };
 
@@ -31,7 +31,7 @@ async fn table(pg: &Pg, name: &str, columns: &str) {
         .unwrap();
 }
 
-async fn count(pool: &PgPool, table: &str, filter: &str) -> i64 {
+async fn count(pool: &Pool, table: &str, filter: &str) -> i64 {
     sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE {filter}"))
         .fetch_one(pool)
         .await

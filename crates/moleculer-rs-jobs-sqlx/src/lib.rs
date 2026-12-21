@@ -72,7 +72,6 @@ impl PgJobStore {
     /// starts when the table or the column is missing; call it yourself to do it at another time.
     /// A table made by a migration needs `meta jsonb`.
     pub async fn ensure_table(&self) -> Result<()> {
-        let pool = self.pg.pool()?;
         let (t, index) = (&self.table, self.table.replace('.', "_"));
         let statements = [
             format!(
@@ -101,7 +100,7 @@ impl PgJobStore {
             format!("ALTER TABLE {t} ADD COLUMN IF NOT EXISTS meta jsonb"),
         ];
         // One node at a time: two `CREATE TABLE IF NOT EXISTS` at once can fail on a new database.
-        let mut tx = pool.begin().await.map_db()?;
+        let mut tx = self.pg.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
             .bind(format!("moleculer-rs:ensure:{t}"))
             .execute(&mut *tx)
@@ -110,7 +109,7 @@ impl PgJobStore {
         for sql in statements {
             sqlx::query(&sql).execute(&mut *tx).await.map_db()?;
         }
-        tx.commit().await.map_db()
+        tx.commit().await
     }
 
     fn sweep_sql(&self) -> String {

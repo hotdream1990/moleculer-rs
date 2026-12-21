@@ -1,4 +1,4 @@
-//! The pool that does not ping on release (`Pg::fast_pool`), against a real Postgres.
+//! The pool that does not ping on release (`Pg::pool`), against a real Postgres.
 //! Every test is ignored until `TEST_DATABASE_URL` is set; see `tests/README.md`.
 use std::{
     net::SocketAddr,
@@ -8,7 +8,7 @@ use std::{
 
 use futures_util::TryStreamExt;
 use moleculer_rs_sqlx::{
-    FastPool, Pg, PgOptions,
+    Pg, PgOptions, Pool,
     sqlx::{self, Executor, PgPool, Row, postgres::PgConnectOptions},
 };
 use tokio::{
@@ -22,14 +22,14 @@ fn url() -> String {
     std::env::var("TEST_DATABASE_URL").expect("set TEST_DATABASE_URL, see tests/README.md")
 }
 
-async fn open(options: PgOptions) -> (Pg, FastPool) {
+async fn open(options: PgOptions) -> (Pg, Pool) {
     let pg = Pg::new(options);
     pg.connect().await.unwrap();
-    let fast = pg.fast_pool().unwrap();
+    let fast = pg.pool().unwrap();
     (pg, fast)
 }
 
-async fn one() -> (Pg, FastPool) {
+async fn one() -> (Pg, Pool) {
     open(PgOptions {
         max_connections: 1,
         ..PgOptions::new(url())
@@ -37,7 +37,7 @@ async fn one() -> (Pg, FastPool) {
     .await
 }
 
-async fn scalar(fast: &FastPool, sql: &str) -> i64 {
+async fn scalar(fast: &Pool, sql: &str) -> i64 {
     sqlx::query_scalar::<_, i64>(&format!("SELECT x::int8 FROM ({sql}) q(x)"))
         .fetch_one(fast)
         .await
@@ -46,7 +46,7 @@ async fn scalar(fast: &FastPool, sql: &str) -> i64 {
 
 /// Waits until the pool has `n` idle connections: a connection that was not clean is checked in
 /// a task of its own before it comes back.
-async fn idle_is(fast: &FastPool, n: usize) {
+async fn idle_is(fast: &Pool, n: usize) {
     for _ in 0..300 {
         if fast.num_idle() == n {
             return;
@@ -197,8 +197,7 @@ async fn transactions_commit_roll_back_and_leave_the_connection_free_of_them() {
         .execute("DROP TABLE IF EXISTS t_fast_tx; CREATE TABLE t_fast_tx (n int)")
         .await
         .unwrap();
-    let count =
-        |fast: FastPool| async move { scalar(&fast, "SELECT count(*) FROM t_fast_tx").await };
+    let count = |fast: Pool| async move { scalar(&fast, "SELECT count(*) FROM t_fast_tx").await };
 
     let mut tx = pg.begin().await.unwrap();
     sqlx::query("INSERT INTO t_fast_tx VALUES (1)")
@@ -347,7 +346,7 @@ async fn the_pool_has_at_most_max_connections_and_a_waiter_times_out() {
         ..PgOptions::new(url())
     })
     .await;
-    let slow = |f: FastPool| async move { sqlx::query("SELECT pg_sleep(0.6)").execute(&f).await };
+    let slow = |f: Pool| async move { sqlx::query("SELECT pg_sleep(0.6)").execute(&f).await };
     let (a, b) = (
         tokio::spawn(slow(fast.clone())),
         tokio::spawn(slow(fast.clone())),
@@ -408,7 +407,7 @@ async fn acquire_gives_a_connection_for_several_statements_and_it_is_checked_whe
         }
     }
     idle_is(&fast, 1).await;
-    let conn = pg.lease().await.unwrap();
+    let conn = pg.acquire().await.unwrap();
     assert_eq!(fast.num_idle(), 0);
     drop(conn);
     idle_is(&fast, 1).await;

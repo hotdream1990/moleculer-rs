@@ -96,9 +96,8 @@ impl PgRateLimit {
 
     /// Creates the table and its index if they are not there.
     pub async fn ensure_table(&self) -> Result<()> {
-        let pool = self.pg.pool()?;
         // One node at a time: two `CREATE TABLE IF NOT EXISTS` at once can fail on a new database.
-        let mut tx = pool.begin().await.map_db()?;
+        let mut tx = self.pg.begin().await?;
         sqlx::query(
             "SELECT pg_advisory_xact_lock(hashtext('moleculer-rs:ensure:rate_limit_buckets'))",
         )
@@ -115,7 +114,7 @@ impl PgRateLimit {
         ] {
             sqlx::query(sql).execute(&mut *tx).await.map_db()?;
         }
-        tx.commit().await.map_db()
+        tx.commit().await
     }
 
     /// For [`RateLimit::store`](moleculer_rs_web::RateLimit::store): makes the store of a limit

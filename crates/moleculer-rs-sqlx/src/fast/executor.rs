@@ -1,4 +1,4 @@
-// `FastPool` as an sqlx executor: the queries that take `&PgPool` take `&FastPool`.
+// `Pool` as an sqlx executor: the queries that take `&PgPool` take `&Pool`.
 //
 // Each method leases a connection, runs the operation on it and marks the lease finished only when
 // the operation returned `Ok`; a future dropped half way, an error or a stream not read to its end
@@ -10,9 +10,9 @@ use sqlx::{
     postgres::{PgQueryResult, PgRow, PgStatement, PgTypeInfo},
 };
 
-use super::FastPool;
+use super::Pool;
 
-impl<'p> Executor<'p> for &'_ FastPool {
+impl<'p> Executor<'p> for &'_ Pool {
     type Database = Postgres;
 
     fn fetch_many<'e, 'q: 'e, E>(
