@@ -82,9 +82,11 @@
 //! trip. The price is that a query that finds a connection used within the last second dead (the
 //! server restarted or failed over just then) fails once with 503 `DB_UNAVAILABLE`; for 5 s after a
 //! failed ping or a call that could not reach the database every idle connection is pinged again,
-//! so a restart fails a few queries, not one per connection. Set `test_after_idle` to `None` to
-//! ping before every query (for a service that must not lose a query to a restart), or
-//! `test_before_acquire` to false to never ping.
+//! but a restart under load fails about one query per connection that was busy at that moment (in
+//! a measured restart with a pool of 20 and 50 queries in flight: 20 queries, 10 with the pool of
+//! sqlx). Set `test_after_idle` to `None` to ping before every query: 7 queries, as many as sqlx
+//! with a ping before each (9), at the price of one round trip per query (for a service that must
+//! not lose a query to a restart). Set `test_before_acquire` to false to never ping.
 //!
 //! The threshold only works below `min(idle_timeout, max_lifetime)` (30 s with the defaults): the
 //! upkeep of the pool closes a connection idle for that long, so almost none is seen idle for
