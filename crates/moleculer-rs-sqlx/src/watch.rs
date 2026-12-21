@@ -16,7 +16,7 @@ use moleculer_rs_core::{
     ServiceBroker,
     serde_json::{Value, json},
 };
-use sqlx::{Connection, PgConnection, PgPool, postgres::PgConnectOptions};
+use sqlx::{Connection, PgConnection, postgres::PgConnectOptions};
 
 use crate::{
     error::{is_unreachable, unreachable_within},
@@ -195,9 +195,9 @@ impl Watch {
     }
 
     /// Sets the gauges of the pool.
-    pub fn sample(&self, pool: &PgPool) {
+    pub fn sample(&self, size: usize, idle: usize) {
         if let Some(m) = self.metrics() {
-            let (size, idle) = (pool.size() as f64, pool.num_idle() as f64);
+            let (size, idle) = (size as f64, idle as f64);
             m.size.set(size);
             m.idle.set(idle);
             m.active.set((size - idle).max(0.0));
