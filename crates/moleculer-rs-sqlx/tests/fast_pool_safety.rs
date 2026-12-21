@@ -35,10 +35,12 @@ async fn open(options: PgOptions) -> (Pg, Pool) {
 }
 
 async fn scalar(pool: impl sqlx::Executor<'_, Database = sqlx::Postgres>, sql: &str) -> i64 {
-    sqlx::query_scalar::<_, i64>(&format!("SELECT x::int8 FROM ({sql}) q(x)"))
-        .fetch_one(pool)
-        .await
-        .unwrap()
+    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT x::int8 FROM ({sql}) q(x)"
+    )))
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 /// Backends of the server that carry `name` as their `application_name`.

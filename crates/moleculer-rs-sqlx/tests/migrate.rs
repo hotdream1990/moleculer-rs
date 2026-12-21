@@ -37,7 +37,7 @@ async fn a_migrator_runs_on_a_connection_of_the_pool() {
             1,
             Cow::Borrowed("create the table"),
             MigrationType::Simple,
-            Cow::Borrowed("CREATE TABLE t_sqlx_migrated (id int PRIMARY KEY)"),
+            sqlx::SqlSafeStr::into_sql_str("CREATE TABLE t_sqlx_migrated (id int PRIMARY KEY)"),
             false,
         )]),
         ..Migrator::DEFAULT

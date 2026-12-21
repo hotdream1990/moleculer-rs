@@ -118,9 +118,11 @@ impl Filter {
     }
 
     /// The SQL (`head`, the `WHERE`, then `tail`) and the values bound, for
-    /// `sqlx::query_with(&sql, args)` and `query_as_with`. `head` and `tail` are SQL text that
-    /// is not checked: keep request data out of them (a column to sort by must come from a list
-    /// of yours), and put values in with [`bind`](Self::bind).
+    /// `sqlx::query_with(sqlx::AssertSqlSafe(sql), args)` and `query_as_with`: sqlx 0.9 takes
+    /// only a literal or an `AssertSqlSafe` string as SQL, and wrapping `sql` says that you have
+    /// seen what went into `head` and `tail`. They are SQL text that is not checked: keep
+    /// request data out of them (a column to sort by must come from a list of yours), and put
+    /// values in with [`bind`](Self::bind).
     pub fn build(self, head: &str, tail: &str) -> Result<(String, PgArguments)> {
         if let Some(reason) = self.failed {
             return Err(Error::new(

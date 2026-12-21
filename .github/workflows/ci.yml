@@ -81,12 +81,22 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install 1.91 --profile minimal
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
-      # moleculer-rs-storage-s3 needs Rust 1.94.1 (aws-sdk-s3), so the facade is checked on 1.91
-      # with every feature but `storage-s3`.
-      - run: cargo +1.91 check --workspace --exclude moleculer-rs --exclude moleculer-rs-storage-s3 --all-features
+      # moleculer-rs-storage-s3 needs Rust 1.94.1 (aws-sdk-s3) and the crates on sqlx 0.9 need 1.94,
+      # so the facade is checked on 1.91 with every feature but `storage-s3` and the ones with
+      # `sqlx` in their name; the sqlx crates are checked on 1.94 below.
+      - run: >-
+          cargo +1.91 check --workspace --exclude moleculer-rs --exclude moleculer-rs-storage-s3
+          --exclude moleculer-rs-sqlx --exclude moleculer-rs-cron-sqlx
+          --exclude moleculer-rs-outbox-sqlx --exclude moleculer-rs-jobs-sqlx
+          --exclude moleculer-rs-rate-limit-sqlx --all-features
       - run: |
-          features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "moleculer-rs") | .features | keys | map(select(. != "storage-s3")) | join(",")')
+          features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "moleculer-rs") | .features | keys | map(select(. != "storage-s3" and (contains("sqlx") | not))) | join(",")')
           cargo +1.91 check -p moleculer-rs --features "$features"
+      - run: rustup toolchain install 1.94 --profile minimal
+      - run: >-
+          cargo +1.94 check --all-features -p moleculer-rs-sqlx -p moleculer-rs-cron-sqlx
+          -p moleculer-rs-outbox-sqlx -p moleculer-rs-jobs-sqlx -p moleculer-rs-rate-limit-sqlx
+      - run: cargo +1.94 check -p moleculer-rs --features sqlx-uuid,sqlx-chrono,sqlx-json,sqlx-tls-rustls,rate-limit-sqlx,cron-sqlx,outbox-sqlx,jobs-sqlx
 
   interop:
     runs-on: ubuntu-24.04

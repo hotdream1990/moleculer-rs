@@ -38,10 +38,12 @@ async fn one() -> (Pg, Pool) {
 }
 
 async fn scalar(fast: &Pool, sql: &str) -> i64 {
-    sqlx::query_scalar::<_, i64>(&format!("SELECT x::int8 FROM ({sql}) q(x)"))
-        .fetch_one(fast)
-        .await
-        .unwrap()
+    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT x::int8 FROM ({sql}) q(x)"
+    )))
+    .fetch_one(fast)
+    .await
+    .unwrap()
 }
 
 /// Waits until the pool has `n` idle connections: a connection that was not clean is checked in
@@ -105,7 +107,10 @@ async fn queries_run_through_the_pool_as_they_do_through_the_pool_of_sqlx() {
         .unwrap();
     assert_eq!(rows.len(), 1000);
     // The statement is prepared and described through the pool too.
-    let described = (&fast).describe("SELECT $1::int AS x").await.unwrap();
+    let described = (&fast)
+        .describe(sqlx::SqlSafeStr::into_sql_str("SELECT $1::int AS x"))
+        .await
+        .unwrap();
     assert_eq!(described.columns().len(), 1);
     pg.close().await;
     assert_eq!(fast.size(), 0);
@@ -130,7 +135,7 @@ async fn a_query_that_ended_normally_goes_back_at_once_and_is_not_pinged() {
 #[ignore = "needs Postgres, see tests/README.md"]
 async fn a_stream_dropped_before_its_end_leaves_a_connection_that_serves_the_next_query() {
     let (pg, fast) = one().await;
-    // `fetch_one` of several rows: sqlx 0.8 reads the whole answer (it has to see the error of a
+    // `fetch_one` of several rows: sqlx 0.9 reads the whole answer (it has to see the error of a
     // deferred constraint), so it is no different from a query that ends normally.
     let first: i64 = sqlx::query_scalar("SELECT g::int8 FROM generate_series(1, 5) g")
         .fetch_one(&fast)
@@ -273,10 +278,12 @@ async fn transactions_commit_roll_back_and_leave_the_connection_free_of_them() {
 }
 
 async fn scalar_on(pool: &PgPool, sql: &str) -> i64 {
-    sqlx::query_scalar::<_, i64>(&format!("SELECT x::int8 FROM ({sql}) q(x)"))
-        .fetch_one(pool)
-        .await
-        .unwrap()
+    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT x::int8 FROM ({sql}) q(x)"
+    )))
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 #[tokio::test]

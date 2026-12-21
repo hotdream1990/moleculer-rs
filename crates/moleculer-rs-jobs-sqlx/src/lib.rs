@@ -72,6 +72,9 @@ impl PgJobStore {
     /// starts when the table or the column is missing; call it yourself to do it at another time.
     /// A table made by a migration needs `meta jsonb`.
     pub async fn ensure_table(&self) -> Result<()> {
+        // The SQL of this store is built with `format!` from the table name, which `table`
+        // checked as a plain identifier, and every value is a bind: that is why it is given to
+        // sqlx as `AssertSqlSafe`.
         let (t, index) = (&self.table, self.table.replace('.', "_"));
         let statements = [
             format!(
@@ -107,7 +110,10 @@ impl PgJobStore {
             .await
             .map_db()?;
         for sql in statements {
-            sqlx::query(&sql).execute(&mut *tx).await.map_db()?;
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .execute(&mut *tx)
+                .await
+                .map_db()?;
         }
         tx.commit().await
     }
@@ -175,7 +181,7 @@ impl JobStore for PgJobStore {
                 self.ensure_table().await?;
             }
             if self.sweep_due() {
-                sqlx::query(&self.sweep_sql())
+                sqlx::query(sqlx::AssertSqlSafe(self.sweep_sql()))
                     .execute(&pool)
                     .await
                     .map_db()?;
@@ -207,7 +213,7 @@ impl JobStore for PgJobStore {
                             .execute(&mut **tx)
                             .await
                             .map_db()?;
-                        let row = sqlx::query(&counts)
+                        let row = sqlx::query(sqlx::AssertSqlSafe(counts.as_str()))
                             .bind(&new_job.kind)
                             .bind(&new_job.owner)
                             .fetch_one(&mut **tx)
@@ -221,7 +227,7 @@ impl JobStore for PgJobStore {
                         if limits.per_kind.is_some_and(|max| kind >= max as i64) {
                             return Ok(Admission::AtCapacity);
                         }
-                        sqlx::query(&insert)
+                        sqlx::query(sqlx::AssertSqlSafe(insert.as_str()))
                             .bind(&new_job.id)
                             .bind(&new_job.kind)
                             .bind(&new_job.owner)
@@ -239,7 +245,10 @@ impl JobStore for PgJobStore {
                 let pool = self.pg.pool()?;
                 let sql = self.sweep_sql();
                 tokio::spawn(async move {
-                    if let Err(err) = sqlx::query(&sql).execute(&pool).await {
+                    if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                        .execute(&pool)
+                        .await
+                    {
                         tracing::warn!("jobs: cannot delete expired jobs: {err}");
                     }
                 });
@@ -256,7 +265,7 @@ impl JobStore for PgJobStore {
                  AND expires_at > now() AND ($2::text IS NULL OR owner = $2)",
                 self.table
             );
-            let count: i64 = sqlx::query_scalar(&sql)
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(kind)
                 .bind(owner)
                 .fetch_one(&pool)
@@ -274,7 +283,7 @@ impl JobStore for PgJobStore {
                 Self::columns(),
                 self.table
             );
-            let row = sqlx::query(&sql)
+            let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(id)
                 .fetch_optional(&pool)
                 .await
@@ -290,7 +299,7 @@ impl JobStore for PgJobStore {
                 "UPDATE {} SET status = 'done', result = $2 WHERE id = $1 AND status = 'running'",
                 self.table
             );
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(id)
                 .bind(result)
                 .execute(&pool)
@@ -308,7 +317,7 @@ impl JobStore for PgJobStore {
                  WHERE id = $1 AND status = 'running'",
                 self.table
             );
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(id)
                 .bind(error.code)
                 .bind(error.message)
@@ -329,7 +338,7 @@ impl JobStore for PgJobStore {
                 t = self.table,
                 columns = Self::columns()
             );
-            let rows = sqlx::query(&sql)
+            let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(node_id)
                 .bind(error.code)
                 .bind(error.message)

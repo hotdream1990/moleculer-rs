@@ -3,6 +3,12 @@
 //!
 //! Use it through the `moleculer-rs` crate (`sqlx` feature).
 //!
+//! It is on sqlx 0.9 and needs Rust 1.94 (the rest of the workspace needs 1.91). [`sqlx`] is that
+//! sqlx, so a library that shares the pool with it (SeaORM 2 is on sqlx 0.9) must be on the same
+//! major. sqlx 0.9 takes only a literal as SQL text; text built at run time (a table name from
+//! your configuration, the SQL of a [`Filter`]) goes in as `sqlx::AssertSqlSafe(text)`, which
+//! says that you have seen what went into it.
+//!
 //! - [`Pg`]: the pool, which opens when the broker starts a service and closes when it stops, and
 //!   tells the broker how the database is doing (`$pg.connected`, `$pg.disconnected`, the
 //!   `moleculer.pg.*` metrics).
@@ -71,7 +77,7 @@
 //!   `Tx` dereferences to one), and `Tx::commit` returns this crate's `Error`, not
 //!   `sqlx::Error`. A connection of `acquire` is pinged when it is dropped, in a task of its own.
 //! - A pool dropped without `close` closes its connections without telling the server.
-//! - It relies on how sqlx 0.8 reads an answer and counts a transaction: run the tests in
+//! - It relies on how sqlx 0.9 reads an answer and counts a transaction: run the tests in
 //!   `tests/fast_pool.rs` and `tests/fast_pool_safety.rs` when you upgrade sqlx.
 //!
 //! # Ping before a query

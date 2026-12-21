@@ -31,9 +31,9 @@ use std::{
 };
 
 use sqlx::{
-    Connection, Database, Error, Executor, PgConnection, Postgres, TransactionManager,
-    postgres::PgConnectOptions,
+    Connection, Database, Error, Executor, PgConnection, Postgres, postgres::PgConnectOptions,
 };
+use sqlx_core::transaction::TransactionManager;
 use tokio::{
     sync::{Notify, OwnedSemaphorePermit, Semaphore},
     time::{Instant as TokioInstant, sleep, timeout, timeout_at},

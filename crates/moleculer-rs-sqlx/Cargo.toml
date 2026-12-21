@@ -7,7 +7,9 @@ categories = ["network-programming", "asynchronous", "database"]
 # Own version, not the workspace one: a crate is raised only when it changes.
 version = "0.3.0"
 edition.workspace = true
-rust-version.workspace = true
+# sqlx 0.9 needs a newer Rust than the rest of the workspace (1.91): this crate and the `sqlx`
+# features of the facade need 1.94.
+rust-version = "1.94"
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
@@ -23,13 +25,19 @@ tls-rustls = ["sqlx/tls-rustls"]
 async-stream = "0.3"
 futures-util.workspace = true
 moleculer-rs-core.workspace = true
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres"] }
+# sqlx 0.9 no longer re-exports `TransactionManager`, which `Pool` and `Tx` call: take it from
+# sqlx-core. Its `Executor::describe` exists only when sqlx-core and sqlx-postgres have `offline`,
+# and a service that turns on sqlx's `macros` turns that on for every crate in the build, so
+# `Pool` always implements `describe` and asks for `offline` here (no new crate in the tree).
+sqlx-core = { version = "0.9", default-features = false }
+sqlx-postgres = { version = "0.9", default-features = false, features = ["offline"] }
 tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 # `migrate` only for tests/migrate.rs: sqlx's `Migrator` runs on a connection of the pool.
-sqlx = { version = "0.8", default-features = false, features = ["migrate"] }
+sqlx = { version = "0.9", default-features = false, features = ["migrate"] }
 tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread"] }
 
 [lints]

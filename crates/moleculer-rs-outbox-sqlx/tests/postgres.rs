@@ -29,7 +29,7 @@ async fn sleep(ms: u64) {
 async fn setup(table: &str) -> (Pg, Outbox) {
     let pg = Pg::new(PgOptions::new(url()));
     pg.connect().await.unwrap();
-    sqlx::query(&format!("DROP TABLE IF EXISTS {table}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
         .execute(&pg.pool().unwrap())
         .await
         .unwrap();
@@ -40,10 +40,12 @@ async fn setup(table: &str) -> (Pg, Outbox) {
 }
 
 async fn count(pg: &Pg, table: &str, filter: &str) -> i64 {
-    sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE {filter}"))
-        .fetch_one(&pg.pool().unwrap())
-        .await
-        .unwrap()
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM {table} WHERE {filter}"
+    )))
+    .fetch_one(&pg.pool().unwrap())
+    .await
+    .unwrap()
 }
 
 async fn eventually<F, Fut>(what: &str, mut check: F)
@@ -338,7 +340,7 @@ async fn a_stuck_message_is_recovered_finished_ones_are_swept_and_stop_waits_for
     let t = "t_outbox_stop";
     outbox.enqueue(&pool, "other", json!({})).await.unwrap();
     let stuck = outbox.enqueue(&pool, "mail", json!({})).await.unwrap();
-    sqlx::query(&format!("UPDATE {t} SET status = 'sending', next_attempt_at = now() - interval '10 minutes' WHERE id = $1::text::bigint")).bind(stuck).execute(&pool).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {t} SET status = 'sending', next_attempt_at = now() - interval '10 minutes' WHERE id = $1::text::bigint"))).bind(stuck).execute(&pool).await.unwrap();
     let calls = Calls::default();
     let slow = worker(&outbox, &calls)
         .topic("slow", |_, _| async {
@@ -423,10 +425,10 @@ async fn a_table_with_its_own_columns_is_delivered_skipped_retried_and_requeued_
     );
     // A node died while it was sending this one.
     let stuck = insert_mail(&pg, table, "welcome").await;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {table} SET status = 'sending', attempts = 1,
            next_attempt_at = now() - interval '10 minutes' WHERE id = $1::uuid"
-    ))
+    )))
     .bind(&stuck)
     .execute(&pool)
     .await
@@ -470,7 +472,11 @@ async fn a_table_with_its_own_columns_is_delivered_skipped_retried_and_requeued_
         );
         let (pool, id) = (pool.clone(), id.to_owned());
         async move {
-            let r = sqlx::query(&sql).bind(id).fetch_one(&pool).await.unwrap();
+            let r = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
             use sqlx::Row;
             (
                 r.get::<String, _>("status"),
@@ -562,12 +568,12 @@ async fn the_sweep_of_a_table_with_sent_at_deletes_sent_and_skipped_mails_and_ke
     let mut ids = Vec::new();
     for status in ["sent", "skipped", "failed", "pending"] {
         let id = insert_mail(&pg, table, "none").await;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE {table} SET status = $2, created_at = now() - interval '1 hour',
                sent_at = CASE WHEN $2 = 'sent' THEN now() - interval '1 hour' END,
                next_attempt_at = now() + interval '1 hour'
              WHERE id = $1::uuid"
-        ))
+        )))
         .bind(&id)
         .bind(status)
         .execute(&pool)

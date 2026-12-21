@@ -5,6 +5,12 @@ after-commit hooks and typed dynamic filters.
 
 Internal crate of [moleculer-rs](https://github.com/hotdream1990/moleculer-rs). Depend on `moleculer-rs` instead.
 
+It is on sqlx 0.9 and needs Rust 1.94 (the rest of the workspace needs 1.91). `moleculer_rs_sqlx::sqlx`
+is that sqlx, so a library that shares the pool with it (SeaORM 2 is on sqlx 0.9) must be on the
+same major. sqlx 0.9 takes only a literal as SQL text; text built at run time (a table name from
+your configuration, the SQL of a `Filter`) goes in as `sqlx::AssertSqlSafe(text)`, which says that
+you have seen what went into it.
+
 ## Pool
 
 ```rust,ignore
@@ -47,7 +53,7 @@ rolled back). It keeps the settings of `PgOptions` (`max_connections`, `min_conn
 `acquire_timeout`, `idle_timeout`, `test_before_acquire`, `test_after_idle`), the events and the
 metrics. A `begin()` inside a transaction is a savepoint, as in sqlx.
 
-**This pool is a stopgap.** sqlx 0.8.6 and 0.9.1 (and `main`, read on 2026-12-21) still ping in
+**This pool is a stopgap.** sqlx 0.9.1 (and 0.8.6, and `main`, read on 2026-12-21) still ping in
 `return_to_pool` (`sqlx-core/src/pool/connection.rs`, `self.raw.ping()`). The upstream issue
 [transact-rs/sqlx#4469](https://github.com/transact-rs/sqlx/issues/4469) and pull request
 [#4470](https://github.com/transact-rs/sqlx/pull/4470) would skip the ping when the connection is
@@ -88,7 +94,7 @@ Known limits:
   cannot know what was done with it.
 - A pool dropped without `close()` closes its connections without telling the server, which logs
   a lost client. Close it (`pg.close()`, or the mixin when the service stops).
-- The pool relies on how sqlx 0.8 reads an answer and counts a transaction. When you upgrade sqlx,
+- The pool relies on how sqlx 0.9 reads an answer and counts a transaction. When you upgrade sqlx,
   run `tests/fast_pool.rs` and `tests/fast_pool_safety.rs` (see `tests/README.md`).
 
 ### Ping before a query
