@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+
+- *(moleculer-rs)* [**breaking**] 0.9.1 carried the one-pool change of `moleculer-rs-sqlx` 0.3 under a patch version, although it breaks code that uses the `sqlx` feature: `Pg::pool()` gives a `Pool`, and `Pg::fast_pool()`, `Pg::lease()` and `sqlx::PgPool` are gone (the details are under 0.9.1). 0.10.0 is the same code under a version that says so. A crate that does not use the `sqlx` feature changes nothing but the version: ask for `moleculer-rs = "0.10"`. The plugins and every other crate are unchanged.
+
 ## [0.9.1](https://github.com/hotdream1990/moleculer-rs/compare/v0.9.0...v0.9.1) - 2026-12-21
 
 ### Other

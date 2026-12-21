@@ -2823,7 +2823,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "moleculer-rs-cacher-redis",
  "moleculer-rs-core",
