@@ -2799,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "moleculer-rs-cacher-redis",
  "moleculer-rs-core",
@@ -2856,7 +2856,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-cli"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "clap",
  "moleculer-rs",
@@ -2899,7 +2899,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-cron-sqlx"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-cron",
@@ -2931,7 +2931,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-jobs-sqlx"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-jobs",
@@ -2996,7 +2996,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-outbox-sqlx"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-cron",
@@ -3007,7 +3007,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-rate-limit-sqlx"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-sqlx",
@@ -3018,7 +3018,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-sqlx"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-stream",
  "futures-util",
