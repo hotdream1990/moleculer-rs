@@ -2799,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "moleculer-rs-cacher-redis",
  "moleculer-rs-core",
@@ -2845,7 +2845,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-cacher-redis"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "fastrand",
  "moleculer-rs-core",
@@ -2888,7 +2888,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-cron"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "croner",
@@ -2899,7 +2899,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-cron-sqlx"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-cron",
@@ -2910,7 +2910,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-discoverer-etcd"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "etcd-client",
  "moleculer-rs-core",
@@ -2921,7 +2921,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-jobs"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "fastrand",
  "moleculer-rs-core",
@@ -2931,7 +2931,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-jobs-sqlx"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-jobs",
@@ -2951,7 +2951,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-mail"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "lettre",
  "moleculer-rs-core",
@@ -2965,7 +2965,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-metrics-prometheus"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "moleculer-rs-core",
  "tokio",
@@ -2974,7 +2974,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-metrics-reporters"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "gethostname",
  "moleculer-rs-core",
@@ -2987,7 +2987,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-otel"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "moleculer-rs-core",
  "opentelemetry",
@@ -2996,7 +2996,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-outbox-sqlx"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-cron",
@@ -3007,7 +3007,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-rate-limit-sqlx"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-sqlx",
@@ -3018,7 +3018,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-sqlx"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "async-stream",
  "futures-util",
@@ -3032,7 +3032,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-storage"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "moleculer-rs-core",
  "serde",
@@ -3041,7 +3041,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-storage-s3"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "aws-sdk-s3",
  "moleculer-rs-core",
@@ -3051,7 +3051,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-tracing-exporters"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-metrics-reporters",
@@ -3073,7 +3073,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-transporter-amqp"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "futures-util",
  "lapin",
@@ -3084,7 +3084,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-transporter-amqp10"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "fe2o3-amqp",
  "moleculer-rs-core",
@@ -3097,7 +3097,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-transporter-kafka"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "futures-util",
@@ -3111,7 +3111,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-transporter-mqtt"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "fastrand",
  "moleculer-rs-core",
@@ -3159,7 +3159,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-web"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "base64 0.23.1",
  "brotli-decompressor",
