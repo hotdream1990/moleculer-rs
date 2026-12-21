@@ -19,6 +19,7 @@ use tokio::{sync::Mutex, task::JoinHandle};
 
 use crate::{
     error::{DbResultExt, db_error},
+    fast::{FastConn, FastPool},
     tx::{Tx, TxFuture},
     watch::{Target, Watch},
 };
@@ -71,10 +72,13 @@ pub struct PgOptions {
     /// With `test_before_acquire`: ping only a connection that was idle at least this long.
     /// Default 1 s; `None` pings every idle connection.
     ///
-    /// The pool already tests a connection when a query gives it back, so the ping of one used a
-    /// moment ago only adds a round trip: skipping it gave the speed of `test_before_acquire:
-    /// false` in a measured pool (twice the queries per second where a round trip takes about
-    /// 1 ms; on the same host no change in speed and a fourth less CPU per query).
+    /// The pool of sqlx tests a connection when a query gives it back (it always pings it), so the
+    /// ping of one used a moment ago only adds a round trip: skipping it gave the speed of
+    /// `test_before_acquire: false` in a measured pool (twice the queries per second where a
+    /// round trip takes about 1 ms; on the same host no change in speed and a fourth less CPU per
+    /// query). The pool of [`Pg::fast_pool`] does not ping on release after a query that ended
+    /// normally, and tests a connection that sat idle as this setting says; one that went back
+    /// after an error, a cancelled query or a transaction left open is always pinged first.
     ///
     /// The price: when the server goes away just after a query used a connection (restart,
     /// failover), the next query on it fails once with 503. For 5 s after a ping fails, after a
@@ -216,6 +220,8 @@ pub struct Pg {
 struct Shared {
     options: PgOptions,
     pool: RwLock<Option<PgPool>>,
+    /// The pool without a ping on release, once [`Pg::fast_pool`] has made it.
+    fast: RwLock<Option<FastPool>>,
     /// Services started that use the pool; the last one to stop closes it. The lock also keeps
     /// two services from opening a pool each, and a stop from closing under a start.
     users: Mutex<usize>,
@@ -235,6 +241,7 @@ impl Pg {
                 watch: Arc::new(Watch::new(target.unwrap_or_default())),
                 options,
                 pool: RwLock::new(None),
+                fast: RwLock::new(None),
                 users: Mutex::new(0),
                 tasks: std::sync::Mutex::default(),
             }),
@@ -435,12 +442,23 @@ impl Pg {
         for task in tasks {
             task.abort();
         }
+        // The pool of sqlx leaves its slot first: `fast_pool` opens its pool only while that slot is
+        // full (checked under the lock of its own), so none can open once this has begun.
         let pool = self
             .shared
             .pool
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+        let fast = self
+            .shared
+            .fast
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(fast) = fast {
+            fast.close().await;
+        }
         if let Some(pool) = pool {
             pool.close().await;
         }
@@ -452,6 +470,58 @@ impl Pg {
     pub fn pool(&self) -> Result<PgPool> {
         self.slot()
             .ok_or_else(|| Error::new("Database is not started", 503, "DB_NOT_STARTED"))
+    }
+
+    /// A pool that does not ping a connection when it comes back, to give to sqlx as an executor
+    /// where [`pool`](Self::pool) goes. A clone is cheap. Fails with 503 `DB_NOT_STARTED` before
+    /// the database is open.
+    ///
+    /// sqlx pings every connection that returns to its pool: a round trip while the connection is
+    /// still held, so a query costs two, and no option of sqlx turns it off. This pool trusts a
+    /// connection whose query ended normally and only checks one that may be in a state nobody
+    /// knows (see [`FastPool`]). In a measured service that doubled the queries per second of a
+    /// route that reads with one short query.
+    ///
+    /// It is opened on the first call, with the settings of [`PgOptions`] (`max_connections`,
+    /// `min_connections`, `acquire_timeout`, `idle_timeout`, `test_before_acquire`,
+    /// `test_after_idle`), and from then on [`begin`](Self::begin),
+    /// [`transaction`](Self::transaction) and [`ping`](Self::ping) go through it, so a service
+    /// that takes it once uses this pool and not the other. [`pool`](Self::pool) and
+    /// [`acquire`](Self::acquire) still give the pool of sqlx, which keeps the connection that
+    /// proved the database was there until `idle_timeout`; a service that takes both has two
+    /// pools, up to `max_connections` each. Take one.
+    ///
+    /// The events and metrics of the mixin work with it: `moleculer.pg.pool.*` count both pools.
+    pub fn fast_pool(&self) -> Result<FastPool> {
+        if let Some(pool) = self.fast_slot() {
+            return Ok(pool);
+        }
+        let options = &self.shared.options;
+        let connect = options.connect_options()?;
+        let mut slot = self
+            .shared
+            .fast
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Under the lock, so a `close` that is taking the pools sees this one or none.
+        if self.slot().is_none() {
+            return Err(Error::new("Database is not started", 503, "DB_NOT_STARTED"));
+        }
+        let pool =
+            slot.get_or_insert_with(|| FastPool::new(options, connect, self.shared.watch.clone()));
+        Ok(pool.clone())
+    }
+
+    /// A connection of [`fast_pool`](Self::fast_pool), for several statements on the same one,
+    /// with the wait for it in the metrics (`moleculer.pg.pool.acquire.time`, `.timeout.total`),
+    /// as [`acquire`](Self::acquire) does for the pool of sqlx. When it is dropped it is pinged,
+    /// in a task of its own; see [`FastPool::acquire`].
+    pub async fn lease(&self) -> Result<FastConn> {
+        let pool = self.fast_pool()?;
+        let start = Instant::now();
+        let conn = pool.acquire().await.map_err(|e| self.failed(e))?;
+        self.shared.watch.acquired(start.elapsed());
+        Ok(conn)
     }
 
     /// A connection of the pool, as `pool().acquire()` gives it, with the wait for it in the
@@ -467,11 +537,12 @@ impl Pg {
 
     /// `SELECT 1`: whether the database answers; for a health check.
     pub async fn ping(&self) -> Result<()> {
-        let pool = self.pool()?;
-        sqlx::query("SELECT 1")
-            .execute(&pool)
-            .await
-            .map_err(|e| self.failed(e))?;
+        let query = sqlx::query("SELECT 1");
+        match self.fast_slot() {
+            Some(fast) => query.execute(&fast).await,
+            None => query.execute(&self.pool()?).await,
+        }
+        .map_err(|e| self.failed(e))?;
         self.shared.watch.alive();
         Ok(())
     }
@@ -479,9 +550,13 @@ impl Pg {
     /// Starts a transaction. Take what you need from the pool before this, not while it is open:
     /// a second connection taken while holding one can exhaust the pool.
     pub async fn begin(&self) -> Result<Tx> {
-        let inner = self.pool()?.begin().await.map_err(|e| self.failed(e))?;
+        let tx = match self.fast_slot() {
+            Some(fast) => fast.begin().await,
+            None => self.pool()?.begin().await.map(Tx::new),
+        }
+        .map_err(|e| self.failed(e))?;
         self.shared.watch.alive();
-        Ok(Tx::new(inner))
+        Ok(tx)
     }
 
     /// A failed call through the pool, as the error it returns.
@@ -517,6 +592,14 @@ impl Pg {
         }
     }
 
+    fn fast_slot(&self) -> Option<FastPool> {
+        self.shared
+            .fast
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     fn slot(&self) -> Option<PgPool> {
         self.shared
             .pool
@@ -534,9 +617,17 @@ async fn sample(shared: Weak<Shared>) {
         let Some(pg) = shared.upgrade().map(|shared| Pg { shared }) else {
             return;
         };
-        if let Some(pool) = pg.slot() {
-            pg.shared.watch.sample(&pool);
+        // Nothing is sampled before the pool opens or after it closes; while it is open, a pool
+        // that has shrunk to no connection says so.
+        let Some(pool) = pg.slot() else {
+            continue;
+        };
+        let (mut size, mut idle) = (pool.size() as usize, pool.num_idle());
+        if let Some(pool) = pg.fast_slot() {
+            size += pool.size();
+            idle += pool.num_idle();
         }
+        pg.shared.watch.sample(size, idle);
     }
 }
 

@@ -102,6 +102,7 @@
 //! ```
 
 mod error;
+mod fast;
 mod filter;
 mod metrics;
 mod pg;
@@ -109,6 +110,7 @@ mod tx;
 mod watch;
 
 pub use error::{DbResultExt, db_error};
+pub use fast::{FastConn, FastPool};
 pub use filter::{Filter, Param};
 pub use pg::{Pg, PgOptions};
 pub use sqlx;

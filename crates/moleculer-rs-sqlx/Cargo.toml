@@ -20,13 +20,15 @@ json = ["sqlx/json"]
 tls-rustls = ["sqlx/tls-rustls"]
 
 [dependencies]
+async-stream = "0.3"
+futures-util.workspace = true
 moleculer-rs-core.workspace = true
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres"] }
 tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["io-util", "net"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread"] }
 
 [lints]
 workspace = true
