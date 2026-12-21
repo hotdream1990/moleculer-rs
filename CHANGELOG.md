@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+
+- [**breaking**] `moleculer-rs-core`, `moleculer-rs-macros`, `moleculer-rs-transmit`, `moleculer-rs-transporter-nats`, `moleculer-rs-transporter-redis` and `moleculer-rs-transporter-tcp` are 1.0.0 and follow semantic versioning from here: a change that breaks their API takes a new major version. The API, defaults, error names, metric names and wire format are those of the previous release, nothing changes in behavior. The other crates depend on `moleculer-rs-core = "1"` and are released again with it; they stay 0.x.
+
 ## [0.11.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.10.0...v0.11.0) - 2026-12-21
 
 ### Added

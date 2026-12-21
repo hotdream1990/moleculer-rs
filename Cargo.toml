@@ -10,14 +10,14 @@ authors = ["moleculer-rs contributors"]
 repository = "https://github.com/hotdream1990/moleculer-rs"
 
 [workspace.dependencies]
-moleculer-rs-core = { path = "crates/moleculer-rs-core", version = "0.7", default-features = false }
-moleculer-rs-macros = { path = "crates/moleculer-rs-macros", version = "0.6" }
+moleculer-rs-core = { path = "crates/moleculer-rs-core", version = "1", default-features = false }
+moleculer-rs-macros = { path = "crates/moleculer-rs-macros", version = "1" }
 moleculer-rs-cacher-redis = { path = "crates/moleculer-rs-cacher-redis", version = "0.6" }
 moleculer-rs-metrics-prometheus = { path = "crates/moleculer-rs-metrics-prometheus", version = "0.7" }
 moleculer-rs-metrics-reporters = { path = "crates/moleculer-rs-metrics-reporters", version = "0.6" }
 moleculer-rs-tracing-exporters = { path = "crates/moleculer-rs-tracing-exporters", version = "0.6" }
 moleculer-rs-otel = { path = "crates/moleculer-rs-otel", version = "0.7" }
-moleculer-rs-transmit = { path = "crates/moleculer-rs-transmit", version = "0.7", default-features = false }
+moleculer-rs-transmit = { path = "crates/moleculer-rs-transmit", version = "1", default-features = false }
 moleculer-rs-transporter-amqp = { path = "crates/moleculer-rs-transporter-amqp", version = "0.6" }
 moleculer-rs-transporter-amqp10 = { path = "crates/moleculer-rs-transporter-amqp10", version = "0.6" }
 moleculer-rs-web = { path = "crates/moleculer-rs-web", version = "0.8" }
@@ -33,9 +33,9 @@ moleculer-rs-jobs-sqlx = { path = "crates/moleculer-rs-jobs-sqlx", version = "0.
 moleculer-rs-storage-s3 = { path = "crates/moleculer-rs-storage-s3", version = "0.1" }
 moleculer-rs-transporter-kafka = { path = "crates/moleculer-rs-transporter-kafka", version = "0.6" }
 moleculer-rs-transporter-mqtt = { path = "crates/moleculer-rs-transporter-mqtt", version = "0.6" }
-moleculer-rs-transporter-nats = { path = "crates/moleculer-rs-transporter-nats", version = "0.6" }
-moleculer-rs-transporter-redis = { path = "crates/moleculer-rs-transporter-redis", version = "0.6" }
-moleculer-rs-transporter-tcp = { path = "crates/moleculer-rs-transporter-tcp", version = "0.7" }
+moleculer-rs-transporter-nats = { path = "crates/moleculer-rs-transporter-nats", version = "1" }
+moleculer-rs-transporter-redis = { path = "crates/moleculer-rs-transporter-redis", version = "1" }
+moleculer-rs-transporter-tcp = { path = "crates/moleculer-rs-transporter-tcp", version = "1" }
 
 aes = "0.9"
 arc-swap = "1.9"
