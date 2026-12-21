@@ -13,7 +13,7 @@ A fast, lightweight microservices framework for Rust that speaks the [Moleculer]
 
 ## Relationship to Moleculer
 
-moleculer-rs is an independent Rust implementation of the Moleculer microservices framework. It speaks Moleculer's protocol, v5 or v4, and follows Moleculer's behaviour for balancing, fault tolerance, caching and discovery. The API is written for Rust (traits, macros, typed params), not translated line by line. Parts of the code are derived from Moleculer (MIT). It is a community project and is not affiliated with MoleculerJS.
+moleculer-rs is an independent Rust implementation of the Moleculer microservices framework. It speaks the protocol of Moleculer 0.15 and 0.14 (v5 and v4) and follows Moleculer's behaviour for balancing, fault tolerance, caching and discovery. The API is written for Rust (traits, macros, typed params), not translated line by line. Parts of the code are derived from Moleculer (MIT). It is a community project and is not affiliated with MoleculerJS.
 
 ## Goals
 
@@ -24,7 +24,7 @@ moleculer-rs is an independent Rust implementation of the Moleculer microservice
 
 ## Compatibility
 
-A broker speaks one protocol version: v5 by default, v4 with `.protocol_version(ProtocolVersion::V4)` or `MOL_TRANSIT__PROTOCOL_VERSION=4`. Calls, events, streams, meta and errors are checked against 0.15.2 and 0.14.35. Version 4 has no request and event headers, and the 0.14-only Avro, ProtoBuf and Thrift serializers and the STAN transporter are not supported.
+A broker speaks the protocol of one Moleculer version: 0.15 (protocol v5) by default, 0.14 (protocol v4) with `.protocol_version(ProtocolVersion::V4)` or `MOL_TRANSIT__PROTOCOL_VERSION=4`. Calls, events, streams, meta and errors are checked against 0.15.2 and 0.14.35. Moleculer 0.14 has no request and event headers, and the 0.14-only Avro, ProtoBuf and Thrift serializers and the STAN transporter are not supported.
 
 A cluster that mixes 0.14 and 0.15 nodes needs the version check off on every node (`.disable_version_check(true)` or `MOL_TRANSIT__DISABLE_VERSION_CHECK=true` here, `transit.disableVersionCheck` in Moleculer). Calls, events and byte streams then work across the two versions, headers do not cross, and object-mode streams and stream errors are marked in different places.
 
