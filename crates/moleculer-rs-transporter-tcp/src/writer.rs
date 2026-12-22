@@ -58,6 +58,8 @@ impl Drop for Conn {
 struct Slot {
     conn: AsyncMutex<Option<Conn>>,
     last_used: AtomicU64,
+    /// Failed connection attempts.
+    failures: AtomicU64,
     /// A gossip request (0) or response (1) is waiting or being sent.
     gossip_pending: [AtomicBool; 2],
 }
@@ -126,6 +128,7 @@ impl Writer {
     /// Sends a packet, connecting first if needed. A failure marks the node as disconnected.
     pub async fn send(&self, node_id: &str, kind: Kind, payload: &[u8]) -> io::Result<()> {
         let slot = self.slot(node_id);
+        let failures = slot.failures.load(Ordering::Relaxed);
         let mut guard = slot.conn.lock().await;
         // Queued or late senders must not reconnect, nor hold up `close`.
         if self.closed.load(Ordering::SeqCst) {
@@ -137,10 +140,19 @@ impl Writer {
             *guard = None;
         }
         let fresh = guard.is_none();
+        // An attempt failed while this packet waited for it: another one would only make the
+        // senders behind it wait a connect timeout each.
+        if fresh && slot.failures.load(Ordering::Relaxed) != failures {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                format!("unable to connect to node '{node_id}'"),
+            ));
+        }
         if fresh {
             match self.connect(node_id, &slot).await {
                 Ok(conn) => *guard = Some(conn),
                 Err(err) => {
+                    slot.failures.fetch_add(1, Ordering::Relaxed);
                     drop(guard);
                     self.cluster.disconnected(node_id);
                     return Err(err);
