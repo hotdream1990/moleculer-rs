@@ -4,7 +4,7 @@
 // why it is given to sqlx as `AssertSqlSafe`.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     future::Future,
     sync::{
         Arc,
@@ -13,13 +13,14 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use moleculer_rs_core::{BoxFuture, Error, Result, Service, ServiceBroker, Value};
+use moleculer_rs_core::{BoxFuture, Error, Result, Service, ServiceBroker};
 use moleculer_rs_cron::{Cron, Job};
 use moleculer_rs_sqlx::{DbResultExt, sqlx};
 use sqlx::Row;
 
 use crate::{
-    columns::{Columns, identifier},
+    columns::Columns,
+    delivery::{Clear, Delivery, Message, Outcome},
     outbox::Outbox,
 };
 
@@ -28,97 +29,6 @@ const SWEEP_EVERY: u64 = 100;
 
 /// How often the worker looks for due messages that no handler takes, to say so in the log.
 const UNHANDLED_CHECK_EVERY_SECS: u64 = 600;
-
-/// A message the worker is delivering.
-#[derive(Debug, Clone)]
-pub struct Message {
-    /// Its id in the table, as text.
-    pub id: String,
-    /// The topic it was enqueued with.
-    pub topic: String,
-    /// The payload it was enqueued with; for a table with [`Columns::row_as_payload`], its row as
-    /// a JSON object.
-    pub payload: Value,
-    /// How many times it is being delivered, this one included: 1 the first time.
-    pub attempt: i32,
-}
-
-/// What a handler says of a message it did not fail on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Delivery {
-    /// Delivered; it is marked `sent`.
-    Sent,
-    /// Not to be delivered, and not an error (for example a password reset link that has
-    /// expired); it is marked `skipped` with this reason, and [`Outbox::requeue`] can bring it back.
-    Skip(String),
-    /// Failed for good, so trying again is no use (a recipient that does not exist); it is marked
-    /// `failed` with this reason and not tried again until [`Outbox::requeue`].
-    Fail(String),
-    /// Another delivery, and these columns of the message are emptied in the same `UPDATE` that
-    /// marks it. Made by [`blank`](Self::blank).
-    Blank {
-        /// What happens to the message.
-        then: Box<Delivery>,
-        /// The text columns set to `''`.
-        columns: Vec<String>,
-    },
-}
-
-impl Delivery {
-    /// [`Delivery::Sent`].
-    pub fn sent() -> Self {
-        Self::Sent
-    }
-
-    /// [`Delivery::Skip`].
-    pub fn skip(reason: impl Into<String>) -> Self {
-        Self::Skip(reason.into())
-    }
-
-    /// [`Delivery::Fail`].
-    pub fn fail(reason: impl Into<String>) -> Self {
-        Self::Fail(reason.into())
-    }
-
-    /// Also sets these text columns to `''` when the message is marked, in the same `UPDATE`: a
-    /// mail that was sent need not keep its body, one that was skipped must not. For a skipped
-    /// message the columns of [`Worker::blank_on_skip`] are emptied too.
-    ///
-    /// # Panics
-    ///
-    /// If a name has anything but letters, digits, `_` and `.`: it is put in SQL as it is.
-    #[must_use]
-    pub fn blank<S: AsRef<str>>(self, columns: impl IntoIterator<Item = S>) -> Self {
-        let more: Vec<String> = columns
-            .into_iter()
-            .map(|c| identifier(c.as_ref()))
-            .collect();
-        match self {
-            Self::Blank { then, mut columns } => {
-                columns.extend(more);
-                Self::Blank { then, columns }
-            }
-            other => Self::Blank {
-                then: Box::new(other),
-                columns: more,
-            },
-        }
-    }
-
-    /// The status the message gets, its note, and the columns to empty.
-    fn settle(self) -> (&'static str, Option<String>, Vec<String>) {
-        match self {
-            Self::Sent => ("sent", None, Vec::new()),
-            Self::Skip(reason) => ("skipped", Some(reason), Vec::new()),
-            Self::Fail(reason) => ("failed", Some(reason), Vec::new()),
-            Self::Blank { then, columns } => {
-                let (status, note, mut blank) = then.settle();
-                blank.extend(columns);
-                (status, note, blank)
-            }
-        }
-    }
-}
 
 type Handler = Arc<dyn Fn(Message, ServiceBroker) -> BoxFuture<Result<Delivery>> + Send + Sync>;
 
@@ -135,7 +45,8 @@ pub struct Worker {
     retry: Vec<Duration>,
     stuck_after: Duration,
     keep: Option<Duration>,
-    blank_on_skip: Vec<String>,
+    clear_on_skip: Vec<Clear>,
+    name: Option<String>,
     claim_where: Vec<&'static str>,
     skip_where: Vec<(&'static str, String)>,
     runs: Arc<AtomicU64>,
@@ -156,7 +67,8 @@ impl Worker {
                 .to_vec(),
             stuck_after: Duration::from_secs(300),
             keep: Some(Duration::from_secs(7 * 24 * 3600)),
-            blank_on_skip: Vec::new(),
+            clear_on_skip: Vec::new(),
+            name: None,
             claim_where: Vec::new(),
             skip_where: Vec::new(),
             runs: Arc::new(AtomicU64::new(0)),
@@ -262,7 +174,7 @@ impl Worker {
     /// Marks as `skipped`, with `reason` as its error, every `pending` message of this worker's
     /// topics for which this condition on the row (alias `o`) is true, at each look at the table
     /// and before it takes any: a reset link that has expired, a mail that has waited too long.
-    /// The columns of [`blank_on_skip`](Self::blank_on_skip) are emptied, and a message that was
+    /// The columns of [`clear_on_skip`](Self::clear_on_skip) are cleared, and a message that was
     /// tried and waits for its retry is also skipped. It is the other half of
     /// [`claim_where`](Self::claim_where): `claim_where("o.expires_at > now()")` with
     /// `skip_where("o.expires_at <= now()", "expired")`. Several calls are each applied.
@@ -275,27 +187,40 @@ impl Worker {
         self
     }
 
-    /// Columns (text) set to `''` when a message is skipped, so that what it carried does not stay
-    /// in the table: a link that has expired, a body that must not be kept.
-    ///
-    /// # Panics
-    ///
-    /// If a name has anything but letters, digits, `_` and `.`: it is put in SQL as it is.
+    /// Columns cleared when a message is skipped, so that what it carried does not stay in the
+    /// table: a link that has expired, a body that must not be kept. See [`Clear`] for the value
+    /// each column is left with. Replaces an earlier call.
     #[must_use]
-    pub fn blank_on_skip<S: AsRef<str>>(mut self, columns: impl IntoIterator<Item = S>) -> Self {
-        self.blank_on_skip = columns
-            .into_iter()
-            .map(|c| identifier(c.as_ref()))
-            .collect();
+    pub fn clear_on_skip(mut self, columns: impl IntoIterator<Item = Clear>) -> Self {
+        self.clear_on_skip = columns.into_iter().collect();
         self
+    }
+
+    /// The name of the job of this worker, which a [`CronLock`](moleculer_rs_cron::CronLock)
+    /// claims its runs by. Default `outbox` for the table `outbox`, else `outbox:<table>`. Give
+    /// workers that share a table and a lock, such as two with different
+    /// [`claim_where`](Self::claim_where) conditions, a name each.
+    #[must_use]
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    fn job_name(&self) -> String {
+        match (&self.name, self.outbox.table.as_str()) {
+            (Some(name), _) => name.clone(),
+            (None, "outbox") => "outbox".into(),
+            (None, table) => format!("outbox:{table}"),
+        }
     }
 
     /// The worker as a [`Job`], to put in a [`Cron`] with other jobs; the database must then be
     /// opened by a [`Pg`](moleculer_rs_sqlx::Pg) mixin of the service.
     pub fn job(self) -> Job {
         let poll = self.poll;
+        let name = self.job_name();
         let worker = Arc::new(self);
-        Job::every("outbox", poll, move |broker| {
+        Job::every(name, poll, move |broker| {
             let worker = worker.clone();
             async move { worker.run(broker).await }
         })
@@ -431,14 +356,10 @@ impl Worker {
         } else {
             format!(", {} = now()", c.finished_at)
         };
-        let blank: String = self
-            .blank_on_skip
-            .iter()
-            .map(|column| format!(", {column} = ''"))
-            .collect();
+        let clear = assignments(&self.clear_on_skip);
         for (condition, reason) in &self.skip_where {
             let sql = format!(
-                "UPDATE {t} o SET {status} = 'skipped', {last_error} = $3{stamp}{blank}
+                "UPDATE {t} o SET {status} = 'skipped', {last_error} = $3{stamp}{clear}
                  WHERE o.{status} = 'pending' AND ($1 OR o.{topic} = ANY($2)) AND ({condition})",
                 t = self.outbox.table,
                 status = c.status,
@@ -517,10 +438,7 @@ impl Worker {
         let (id, attempt) = (message.id.clone(), message.attempt);
         let outcome = self.handle(message, broker).await;
         match outcome {
-            Ok(delivery) => {
-                let (status, note, blank) = delivery.settle();
-                self.finish(&id, status, note.as_deref(), &blank).await
-            }
+            Ok(delivery) => self.finish(&id, delivery).await,
             Err(err) => {
                 tracing::warn!("outbox message {id} failed (attempt {attempt}): {err}");
                 self.retry_or_fail(&id, attempt, &err).await
@@ -540,20 +458,42 @@ impl Worker {
             Some(handler) => tokio::spawn(handler(message, broker)),
             None => tokio::spawn(async move {
                 broker.emit(&message.topic, message.payload).await?;
-                Ok(Delivery::Sent)
+                Ok(Delivery::sent())
             }),
         };
         task.await
             .map_err(|err| Error::server(format!("handler panicked: {err}")))?
     }
 
-    async fn finish(
-        &self,
-        id: &str,
-        status: &str,
-        note: Option<&str>,
-        blank: &[String],
-    ) -> Result<()> {
+    async fn finish(&self, id: &str, delivery: Delivery) -> Result<()> {
+        let (status, note) = match delivery.outcome {
+            Outcome::Sent => ("sent", None),
+            Outcome::Skip(reason) => ("skipped", Some(reason)),
+            Outcome::Fail(reason) => ("failed", Some(reason)),
+        };
+        // What the worker always clears of a skipped message, then what the handler asked for,
+        // which wins for a column in both.
+        let mut columns = Vec::new();
+        if status == "skipped" {
+            columns.extend(self.clear_on_skip.iter().cloned());
+        }
+        columns.extend(delivery.clear);
+        let clear = assignments(&columns);
+        let marked = self.mark(id, status, note.as_deref(), &clear).await;
+        match marked {
+            // Left `sending`, the message would be delivered again: mark it without the columns.
+            Err(err) if !clear.is_empty() => {
+                tracing::error!(
+                    "outbox {}: message {id} is marked {status} but its columns are not cleared: {err}",
+                    self.outbox.table
+                );
+                self.mark(id, status, note.as_deref(), "").await
+            }
+            other => other,
+        }
+    }
+
+    async fn mark(&self, id: &str, status: &str, note: Option<&str>, clear: &str) -> Result<()> {
         let pool = self.outbox.pg.pool()?;
         let c = self.cols();
         let stamp = if c.stamp_only_sent {
@@ -561,17 +501,8 @@ impl Worker {
         } else {
             format!("{} = now()", c.finished_at)
         };
-        // What the handler asked for, and for a skipped message what the worker always empties.
-        let mut columns: BTreeSet<&str> = blank.iter().map(String::as_str).collect();
-        if status == "skipped" {
-            columns.extend(self.blank_on_skip.iter().map(String::as_str));
-        }
-        let blank: String = columns
-            .iter()
-            .map(|column| format!(", {column} = ''"))
-            .collect();
         let sql = format!(
-            "UPDATE {t} SET {status} = $2, {last_error} = $3, {stamp}{blank} WHERE {id} = $1::text::{id_type}",
+            "UPDATE {t} SET {status} = $2, {last_error} = $3, {stamp}{clear} WHERE {id} = $1::text::{id_type}",
             t = self.outbox.table,
             status = c.status,
             last_error = c.last_error,
@@ -656,4 +587,16 @@ impl Worker {
             .map_db()?;
         Ok(())
     }
+}
+
+/// The `SET` items that clear the columns, each column once (the last choice for it).
+fn assignments(columns: &[Clear]) -> String {
+    let by_column: BTreeMap<&str, &str> = columns
+        .iter()
+        .map(|c| (c.column.as_str(), c.value))
+        .collect();
+    by_column
+        .into_iter()
+        .map(|(column, value)| format!(", {column} = {value}"))
+        .collect()
 }

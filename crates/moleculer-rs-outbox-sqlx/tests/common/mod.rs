@@ -50,7 +50,7 @@ pub async fn flat_table(table: &str) -> (Pg, Outbox) {
         "CREATE TABLE {table} (
            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
            tenant_id uuid,
-           template_key text NOT NULL,
+           kind text NOT NULL,
            to_email text NOT NULL, subject text NOT NULL,
            html_body text NOT NULL, text_body text NOT NULL,
            status text NOT NULL DEFAULT 'pending'
@@ -68,7 +68,7 @@ pub async fn flat_table(table: &str) -> (Pg, Outbox) {
     let outbox = Outbox::new(pg.clone()).table(table).columns(
         Columns::new()
             .id_type(IdType::Uuid)
-            .topic("template_key")
+            .topic("kind")
             .row_as_payload()
             .sent_at("sent_at"),
     );
@@ -77,7 +77,7 @@ pub async fn flat_table(table: &str) -> (Pg, Outbox) {
 
 pub async fn insert_mail(pg: &Pg, table: &str, template: &str) -> String {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO {table} (template_key, to_email, subject, html_body, text_body)
+        "INSERT INTO {table} (kind, to_email, subject, html_body, text_body)
          VALUES ($1, 'a@example.com', 'Hello', '<p>hi</p>', 'hi') RETURNING id::text"
     )))
     .bind(template)

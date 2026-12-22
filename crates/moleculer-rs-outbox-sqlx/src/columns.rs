@@ -2,6 +2,7 @@
 
 /// The type of the id column. Messages carry the id as text whatever the type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum IdType {
     /// `bigint`, from an identity. The default.
     #[default]
@@ -24,7 +25,7 @@ impl IdType {
 
 /// The columns of the outbox table. The defaults are the names
 /// [`Outbox::ensure_table`](crate::Outbox::ensure_table) creates; change the ones your own table
-/// names differently, e.g. `Columns::new().id_type(IdType::Uuid).topic("template_key").sent_at("sent_at")`.
+/// names differently, e.g. `Columns::new().id_type(IdType::Uuid).topic("kind").sent_at("sent_at")`.
 ///
 /// A table of your own may have any other columns: they are yours to write when you insert, and
 /// without a [`payload`](Self::payload) column the whole row is handed to the handler as the

@@ -11,11 +11,16 @@ use std::{
 };
 
 use moleculer_rs_core::{Context, Error, Event, Service, ServiceBroker, json};
-use moleculer_rs_outbox_sqlx::{Delivery, Outbox, Worker};
+use moleculer_rs_outbox_sqlx::{Clear, Delivery, Outbox, Worker};
 use moleculer_rs_sqlx::{Pg, PgOptions, sqlx};
 
 mod common;
 use common::{flat_table, insert_mail};
+
+/// Empties a `NOT NULL` text column of the flat table.
+fn empty(column: &str) -> Clear {
+    Clear::to(column, "''")
+}
 
 fn url() -> String {
     std::env::var("TEST_DATABASE_URL").expect("set TEST_DATABASE_URL, see tests/README.md")
@@ -89,7 +94,7 @@ fn worker(outbox: &Outbox, calls: &Calls) -> Worker {
                 sleep(10).await;
                 mail.fetch_add(1, SeqCst);
                 seen.lock().unwrap().push(msg.id);
-                Ok(Delivery::Sent)
+                Ok(Delivery::sent())
             }
         })
         .topic("boom", move |msg, _| {
@@ -99,7 +104,7 @@ fn worker(outbox: &Outbox, calls: &Calls) -> Worker {
                 if msg.attempt < 3 {
                     Err(Error::client("not yet", "NOPE"))
                 } else {
-                    Ok(Delivery::Sent)
+                    Ok(Delivery::sent())
                 }
             }
         })
@@ -110,24 +115,24 @@ fn worker(outbox: &Outbox, calls: &Calls) -> Worker {
             if true {
                 panic!("handler panics");
             }
-            Ok(Delivery::Sent)
+            Ok(Delivery::sent())
         })
         .topic("skip", move |_, _| {
             let skip = skip.clone();
             async move {
                 skip.fetch_add(1, SeqCst);
-                Ok(Delivery::Skip("expired".into()))
+                Ok(Delivery::skip("expired"))
             }
         })
         .topic("refuse", |_, _| async {
-            Ok(Delivery::Fail("no such recipient".into()))
+            Ok(Delivery::fail("no such recipient"))
         })
 }
 
 fn node(id: &str, worker: Worker, calls: &Calls) -> ServiceBroker {
     let events = calls.events.clone();
     let listener =
-        Service::new("listener").event(Event::new("course.created", move |ctx: Context| {
+        Service::new("listener").event(Event::new("order.placed", move |ctx: Context| {
             assert_eq!(ctx.params["id"], 1);
             events.fetch_add(1, SeqCst);
             async { Ok(()) }
@@ -178,7 +183,7 @@ async fn a_worker_sends_retries_fails_skips_emits_and_survives_a_panic() {
     for _ in 0..3 {
         outbox.enqueue(&pool, "mail", json!({})).await.unwrap();
     }
-    for topic in ["boom", "dead", "panic", "skip", "refuse", "course.created"] {
+    for topic in ["boom", "dead", "panic", "skip", "refuse", "order.placed"] {
         outbox
             .enqueue(&pool, topic, json!({"id": 1}))
             .await
@@ -232,7 +237,7 @@ async fn a_worker_sends_retries_fails_skips_emits_and_survives_a_panic() {
     );
     assert_eq!(count(&pg, t, "topic = 'refuse' AND status = 'failed' AND attempts = 1 AND last_error = 'no such recipient'").await, 1, "Delivery::Fail is not retried");
     assert_eq!(
-        count(&pg, t, "topic = 'course.created' AND status = 'sent'").await,
+        count(&pg, t, "topic = 'order.placed' AND status = 'sent'").await,
         1
     );
     assert_eq!(
@@ -345,7 +350,7 @@ async fn a_stuck_message_is_recovered_finished_ones_are_swept_and_stop_waits_for
     let slow = worker(&outbox, &calls)
         .topic("slow", |_, _| async {
             sleep(600).await;
-            Ok(Delivery::Sent)
+            Ok(Delivery::sent())
         })
         .poll(Duration::from_millis(20))
         .stuck_after(Duration::from_secs(60))
@@ -440,20 +445,20 @@ async fn a_table_with_its_own_columns_is_delivered_skipped_retried_and_requeued_
         .worker()
         .poll(Duration::from_millis(100))
         .retry([Duration::from_millis(100), Duration::from_millis(100)])
-        .blank_on_skip(["html_body", "text_body"])
+        .clear_on_skip(["html_body", "text_body"].map(empty))
         .topic("welcome", move |msg, _| {
             let log = log.clone();
             async move {
                 log.lock().unwrap().push(msg);
-                Ok(Delivery::Sent)
+                Ok(Delivery::sent())
             }
         })
         .topic("password_reset", |_, _| async {
-            Ok(Delivery::Skip("The link has expired".into()))
+            Ok(Delivery::skip("The link has expired"))
         })
         .topic("boom", |_, _| async { Err(Error::server("smtp down")) })
         .topic("dead", |_, _| async {
-            Ok(Delivery::Fail("No such mailbox".into()))
+            Ok(Delivery::fail("No such mailbox"))
         });
     let broker = ServiceBroker::builder()
         .node_id("outbox-flat")
