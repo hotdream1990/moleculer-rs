@@ -6,6 +6,26 @@ The full lists behind the short entries in the [README](../README.md).
 
 Actions, events (wildcards, groups), versions, action visibility, settings, metadata, mixins, dependencies, lifecycle and action hooks (`before`, `after`, `error`), request and response headers, `ctx.locals`, custom action properties, `$noVersionPrefix`, `$noServiceNamePrefix`, `$secureSettings`, `$dependencyTimeout` and `$cache`, params validation for actions and events with Moleculer's schemas (fastest-validator's rules, options and messages). Services can be added and removed at run time.
 
+With `#[service]`, the same is written on the attributes:
+
+```rust,ignore
+#[service(
+    name = "users",
+    settings = json!({ "pageSize": 20 }),
+    metadata = json!({ "team": "core" }),
+    mixins = [pg.service()]
+)]
+impl Users {
+    #[action(rest = "GET /:id", openapi = json!({ "summary": "Get a user" }))]
+    async fn get(&self, ctx: Context) -> Result<Value> { /* .. */ }
+}
+```
+
+- `settings` and `metadata` take a JSON object (`json!`, or a function that returns a `Value`). A string literal does not compile, and any other value that is not an object is ignored, as with `Service::settings`.
+- `mixins` take services, or values that turn into one. What the service declares wins over its mixins, and earlier mixins win over later ones.
+- `openapi` is published to other nodes as the `openapi` property of the action (`Action::prop`). The library does not build an OpenAPI document from it.
+- The expressions run when the value turns into a `Service`, once for each service made.
+
 ## Configuration at run time
 
 `BrokerBuilder::from_env()` reads the variables of `moleculer-runner` (`NODEID`, `NAMESPACE`, `TRANSPORTER` as a URL such as `nats://host:4222`, `SERIALIZER`, `CACHER` as `Memory`, `MemoryLRU` or a `redis://` URL, `REQUESTTIMEOUT`, `CIRCUITBREAKER_ENABLED`, `METRICS`, `TRACING` and more), and `MOL_<PATH>` for any option, so one binary runs with another transporter, cacher or limits without a rebuild.

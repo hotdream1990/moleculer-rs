@@ -10,6 +10,9 @@ pub struct ServiceArgs {
     pub name: Option<LitStr>,
     pub version: Option<Lit>,
     pub dependencies: Vec<LitStr>,
+    pub settings: Option<Expr>,
+    pub metadata: Option<Expr>,
+    pub mixins: Vec<Expr>,
 }
 
 pub fn service_args(attr: proc_macro2::TokenStream) -> syn::Result<ServiceArgs> {
@@ -17,6 +20,9 @@ pub fn service_args(attr: proc_macro2::TokenStream) -> syn::Result<ServiceArgs> 
         name: None,
         version: None,
         dependencies: Vec::new(),
+        settings: None,
+        metadata: None,
+        mixins: Vec::new(),
     };
     let parser = syn::meta::parser(|meta| {
         if meta.path.is_ident("name") {
@@ -25,13 +31,41 @@ pub fn service_args(attr: proc_macro2::TokenStream) -> syn::Result<ServiceArgs> 
             args.version = Some(meta.value()?.parse()?);
         } else if meta.path.is_ident("dependencies") {
             args.dependencies = str_list(&meta)?;
+        } else if meta.path.is_ident("settings") {
+            args.settings = Some(json_value(meta.value()?)?);
+        } else if meta.path.is_ident("metadata") {
+            args.metadata = Some(json_value(meta.value()?)?);
+        } else if meta.path.is_ident("mixins") {
+            let content;
+            let input = meta.value()?;
+            bracketed!(content in input);
+            let list = Punctuated::<Expr, Token![,]>::parse_terminated(&content)?;
+            args.mixins = list.into_iter().collect();
         } else {
-            return Err(meta.error("expected `name`, `version` or `dependencies`"));
+            return Err(meta.error(
+                "expected `name`, `version`, `dependencies`, `settings`, `metadata` or `mixins`",
+            ));
         }
         Ok(())
     });
     parser.parse2(attr)?;
     Ok(args)
+}
+
+/// An expression that gives a JSON value. A string would be taken as a JSON string, not parsed
+/// as `params` is, so it is refused.
+fn json_value(input: ParseStream) -> syn::Result<Expr> {
+    let value: Expr = input.parse()?;
+    if let Expr::Lit(syn::ExprLit {
+        lit: Lit::Str(s), ..
+    }) = &value
+    {
+        return Err(syn::Error::new(
+            s.span(),
+            "expected a value such as `json!({ .. })`",
+        ));
+    }
+    Ok(value)
 }
 
 /// `key = ["a", "b"]`.
@@ -61,8 +95,8 @@ pub enum Kind {
         visibility: Option<syn::Ident>,
         /// `before`, `after` and `error` hooks of the action: which one, and the method.
         hooks: Vec<(syn::Ident, LitStr)>,
-        /// Builder calls for `retry_policy`, `bulkhead`, `circuit_breaker`, `strategy` and
-        /// `tracing`.
+        /// Builder calls for `retry_policy`, `bulkhead`, `circuit_breaker`, `strategy`,
+        /// `tracing`, `rest` and `openapi`.
         options: Vec<Tokens>,
     },
     Event {
@@ -142,7 +176,7 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
                 return Err(meta.error(
                     "expected `name`, `timeout` (ms), `fallback`, `before`, `after`, `error`, `cache`, \
                      `params` (JSON), `visibility`, `retry_policy`, `bulkhead`, `circuit_breaker`, \
-                     `strategy`, `tracing` or `rest`",
+                     `strategy`, `tracing`, `rest` or `openapi`",
                 ));
             }
             Ok(())
@@ -168,6 +202,7 @@ const ACTION_OPTIONS: &[&str] = &[
     "strategy",
     "tracing",
     "rest",
+    "openapi",
 ];
 const EVENT_OPTIONS: &[&str] = &["bulkhead", "strategy", "tracing"];
 
@@ -176,10 +211,14 @@ fn is_option(path: &syn::Path, allowed: &[&str]) -> bool {
         .is_some_and(|k| allowed.iter().any(|a| k == a))
 }
 
-/// `.retry_policy(expr)` and the like for `key = expr`; `tracing = false` turns spans off,
-/// `tracing = true` keeps the broker's.
+/// `.retry_policy(expr)` and the like for `key = expr`; `openapi` is a custom property of the
+/// action. `tracing = false` turns spans off, `tracing = true` keeps the broker's.
 fn option_call(path: &syn::Path, input: ParseStream) -> syn::Result<Option<Tokens>> {
     let key = path.get_ident();
+    if key.is_some_and(|k| k == "openapi") {
+        let value = json_value(input)?;
+        return Ok(Some(quote!(.prop("openapi", #value))));
+    }
     let value: Expr = input.parse()?;
     if let Expr::Lit(syn::ExprLit {
         lit: Lit::Bool(on), ..
