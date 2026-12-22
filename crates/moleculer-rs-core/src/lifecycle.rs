@@ -39,6 +39,9 @@ impl ServiceBroker {
         tracing::info!(node_id = self.node_id(), "starting broker");
         *self.0.fatal.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.0.stopped.send_replace(false);
+        if let Some(transit) = self.transit() {
+            transit.reset_interrupt();
+        }
         self.run_starting().await?;
         if let Some(registry) = self.metrics() {
             try_join_all(
