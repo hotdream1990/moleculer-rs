@@ -2,7 +2,7 @@
 //! [moleculer-rs](https://github.com/hotdream1990/moleculer-rs)'s gateway, so that every node
 //! counts in the same place.
 //!
-//! Use it through the `moleculer-rs` crate (`rate-limit-sqlx` feature).
+//! It is a crate of its own: add `moleculer-rs-rate-limit-sqlx` next to `moleculer-rs`.
 //!
 //! ```no_run
 //! use moleculer_rs_rate_limit_sqlx::PgRateLimit;
@@ -37,7 +37,8 @@ const SWEEP_EVERY: u64 = 1000;
 /// Longest key kept as it is, as in the memory store; a longer one is kept as its hash.
 const MAX_KEY: i32 = 128;
 
-/// The counters in one table, `rate_limit_buckets (key, count, reset_at)`: a window is a slice of
+/// The counters in one table, `rate_limit_buckets (key, count, reset_at)` unless
+/// [`table`](Self::table) names another: a window is a slice of
 /// the clock (`window` long, from the epoch), so every node agrees on it and on when it ends.
 /// A hit is one atomic upsert.
 ///
@@ -54,6 +55,7 @@ const MAX_KEY: i32 = 128;
 pub struct PgRateLimit {
     pg: Pg,
     prefix: String,
+    table: String,
     fail_open: bool,
     timeout: Duration,
 }
@@ -64,6 +66,7 @@ impl PgRateLimit {
         Self {
             pg,
             prefix: String::new(),
+            table: "rate_limit_buckets".to_owned(),
             fail_open: true,
             timeout: Duration::from_secs(1),
         }
@@ -86,6 +89,26 @@ impl PgRateLimit {
         self
     }
 
+    /// The table of the counters. Default `rate_limit_buckets`; `schema.table` is allowed.
+    ///
+    /// # Panics
+    ///
+    /// If `name` has anything but letters, digits, `_` and `.`: it is put in SQL as it is.
+    #[must_use]
+    pub fn table(mut self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        let valid = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+        assert!(
+            valid,
+            "rate limit table name '{name}' is not a plain identifier"
+        );
+        self.table = name;
+        self
+    }
+
     /// When the database fails, fail the request with its error instead of letting it through
     /// (the default, which logs the error): choose it where a limit guards something costly.
     #[must_use]
@@ -98,21 +121,28 @@ impl PgRateLimit {
     pub async fn ensure_table(&self) -> Result<()> {
         // One node at a time: two `CREATE TABLE IF NOT EXISTS` at once can fail on a new database.
         let mut tx = self.pg.begin().await?;
-        sqlx::query(
-            "SELECT pg_advisory_xact_lock(hashtext('moleculer-rs:ensure:rate_limit_buckets'))",
-        )
-        .execute(&mut *tx)
-        .await
-        .map_db()?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+            .bind(format!("moleculer-rs:ensure:{}", self.table))
+            .execute(&mut *tx)
+            .await
+            .map_db()?;
+        // The table name was checked by `table` as a plain identifier, and every value is a bind:
+        // that is why the SQL is given to sqlx as `AssertSqlSafe`.
+        let (t, index) = (&self.table, self.table.replace('.', "_"));
         for sql in [
-            "CREATE TABLE IF NOT EXISTS rate_limit_buckets (
-               key text PRIMARY KEY,
-               count bigint NOT NULL,
-               reset_at timestamptz NOT NULL
-             )",
-            "CREATE INDEX IF NOT EXISTS rate_limit_buckets_reset_at ON rate_limit_buckets (reset_at)",
+            format!(
+                "CREATE TABLE IF NOT EXISTS {t} (
+                   key text PRIMARY KEY,
+                   count bigint NOT NULL,
+                   reset_at timestamptz NOT NULL
+                 )"
+            ),
+            format!("CREATE INDEX IF NOT EXISTS {index}_reset_at ON {t} (reset_at)"),
         ] {
-            sqlx::query(sql).execute(&mut *tx).await.map_db()?;
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&mut *tx)
+                .await
+                .map_db()?;
         }
         tx.commit().await
     }
@@ -122,7 +152,17 @@ impl PgRateLimit {
     pub fn factory(&self) -> StoreFactory {
         let base = self.clone();
         Arc::new(move |window| {
+            let t = &base.table;
             Arc::new(Store {
+                hit_sql: format!(
+                    "INSERT INTO {t} AS b (key, count, reset_at)
+                     VALUES ($1 || CASE WHEN octet_length($3) > $4
+                                        THEN 'h:' || encode(sha256(convert_to($3, 'UTF8')), 'hex')
+                                        ELSE $3 END,
+                             1, to_timestamp($2::float8 / 1000.0))
+                     ON CONFLICT (key) DO UPDATE SET count = b.count + 1
+                     RETURNING b.count::bigint"
+                ),
                 base: base.clone(),
                 window,
                 hits: AtomicU64::new(0),
@@ -133,6 +173,7 @@ impl PgRateLimit {
 
 struct Store {
     base: PgRateLimit,
+    hit_sql: String,
     window: Duration,
     hits: AtomicU64,
 }
@@ -158,20 +199,12 @@ impl Store {
         let end = self.window_end();
         // A key from a client can be long, and Postgres refuses a NUL in text.
         let key = key.replace('\0', "");
-        let hit = sqlx::query_scalar(
-            "INSERT INTO rate_limit_buckets AS b (key, count, reset_at)
-             VALUES ($1 || CASE WHEN octet_length($3) > $4
-                                THEN 'h:' || encode(sha256(convert_to($3, 'UTF8')), 'hex')
-                                ELSE $3 END,
-                     1, to_timestamp($2::float8 / 1000.0))
-             ON CONFLICT (key) DO UPDATE SET count = b.count + 1
-             RETURNING b.count::bigint",
-        )
-        .bind(self.row_prefix(end))
-        .bind(end as f64)
-        .bind(&key)
-        .bind(MAX_KEY)
-        .fetch_one(&pool);
+        let hit = sqlx::query_scalar(sqlx::AssertSqlSafe(self.hit_sql.as_str()))
+            .bind(self.row_prefix(end))
+            .bind(end as f64)
+            .bind(&key)
+            .bind(MAX_KEY)
+            .fetch_one(&pool);
         let count: i64 = match tokio::time::timeout(self.base.timeout, hit).await {
             Ok(done) => done.map_db()?,
             Err(_) => {
@@ -183,13 +216,15 @@ impl Store {
             }
         };
         if (self.hits.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(SWEEP_EVERY) {
+            let delete = format!(
+                "DELETE FROM {} WHERE reset_at < now() - interval '1 minute'",
+                self.base.table
+            );
             tokio::spawn(async move {
                 // A minute of margin: the window ends by the clock of a node, this is the database's.
-                let swept = sqlx::query(
-                    "DELETE FROM rate_limit_buckets WHERE reset_at < now() - interval '1 minute'",
-                )
-                .execute(&pool)
-                .await;
+                let swept = sqlx::query(sqlx::AssertSqlSafe(delete))
+                    .execute(&pool)
+                    .await;
                 if let Err(err) = swept {
                     tracing::warn!("rate limit: cannot delete expired counters: {err}");
                 }
@@ -216,7 +251,8 @@ impl RateLimitStore for Store {
         Box::pin(async move {
             let pool = self.base.pg.pool()?;
             let start = format!("{}:{}:", self.base.prefix, self.window_ms());
-            sqlx::query("DELETE FROM rate_limit_buckets WHERE starts_with(key, $1)")
+            let delete = format!("DELETE FROM {} WHERE starts_with(key, $1)", self.base.table);
+            sqlx::query(sqlx::AssertSqlSafe(delete))
                 .bind(start)
                 .execute(&pool)
                 .await
