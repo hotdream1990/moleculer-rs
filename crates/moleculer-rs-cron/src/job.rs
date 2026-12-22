@@ -1,5 +1,6 @@
 use std::{future::Future, str::FromStr, sync::Arc, time::Duration};
 
+use chrono_tz::Tz;
 use croner::Cron as Expression;
 use moleculer_rs_core::{BoxFuture, Error, Result, ServiceBroker};
 use tokio::sync::watch;
@@ -32,7 +33,7 @@ impl Shutdown {
 
 pub(crate) enum Schedule {
     Every(Duration),
-    At(Box<Expression>),
+    At(Box<Expression>, Tz),
 }
 
 /// A background job: a name for logs and locks, a schedule and a handler.
@@ -73,8 +74,8 @@ impl Job {
         )
     }
 
-    /// Runs on a cron schedule, in UTC: five fields (`minute hour day month weekday`), or six
-    /// with the seconds first. Fails when the expression is not valid.
+    /// Runs on a cron schedule, in UTC unless [`time_zone`](Self::time_zone) says otherwise: five
+    /// fields (`minute hour day month weekday`), or six with the seconds first. Fails when the expression is not valid.
     pub fn at<F, Fut>(name: impl Into<String>, expression: &str, handler: F) -> Result<Self>
     where
         F: Fn(ServiceBroker) -> Fut + Send + Sync + 'static,
@@ -101,7 +102,11 @@ impl Job {
                 "CRON_EXPRESSION",
             )
         })?;
-        Ok(Self::new(name, Schedule::At(Box::new(parsed)), handler))
+        Ok(Self::new(
+            name,
+            Schedule::At(Box::new(parsed), Tz::UTC),
+            handler,
+        ))
     }
 
     fn new<F, Fut>(name: impl Into<String>, schedule: Schedule, handler: F) -> Self
@@ -115,6 +120,25 @@ impl Job {
             handler: Arc::new(move |broker, shutdown| Box::pin(handler(broker, shutdown))),
             run_on_start: false,
         }
+    }
+
+    /// Reads the cron expression in this time zone, an IANA name such as `Asia/Ho_Chi_Minh`, as
+    /// `timeZone` of moleculer-cron. Where the zone has daylight saving time, a run at a fixed
+    /// time that the clock skips happens right after the gap, and one that the clock repeats
+    /// happens once. Fails when the name is not known, and on a job made with
+    /// [`every`](Self::every), which has no time of day.
+    pub fn time_zone(mut self, name: &str) -> Result<Self> {
+        let fail = |message: String| Error::new(message, 500, "CRON_TIME_ZONE");
+        let Schedule::At(_, zone) = &mut self.schedule else {
+            return Err(fail(format!(
+                "Job '{}' runs on an interval: it has no time zone",
+                self.name
+            )));
+        };
+        *zone = name
+            .parse()
+            .map_err(|_| fail(format!("'{name}' is not a known time zone")))?;
+        Ok(self)
     }
 
     /// Also runs once as soon as the broker has started.
