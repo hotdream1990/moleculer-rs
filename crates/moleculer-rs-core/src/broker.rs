@@ -134,7 +134,7 @@ impl Default for BrokerOptions {
             shutdown_timeout: Duration::from_secs(5),
             stop_delay: Duration::from_millis(100),
             max_queue_size: 50_000,
-            max_chunk_size: 256 * 1024,
+            max_chunk_size: 192 * 1024,
             service_changed_debounce_time: Duration::from_secs(1),
             metadata: Map::new(),
             disable_reconnect: false,
