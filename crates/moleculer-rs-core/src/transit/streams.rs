@@ -324,7 +324,18 @@ pub(super) async fn pump<T: Serialize>(
                 .publish(kind, Some(&target), &packet(seq, out))
                 .await
             {
-                return tracing::warn!(%err, "unable to send stream packet");
+                tracing::warn!(%err, "unable to send stream packet");
+                // Tell the other side, which waits for this number, or it times out.
+                let lost = Error::new(
+                    format!("Unable to send stream packet: {err}"),
+                    500,
+                    "STREAM_SEND_FAILED",
+                );
+                let failed = packet(seq, Out::Fail(lost));
+                if let Err(err) = transit.publish(kind, Some(&target), &failed).await {
+                    tracing::warn!(%err, "unable to send the stream error");
+                }
+                return;
             }
         }
         if last {
