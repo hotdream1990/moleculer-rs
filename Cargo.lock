@@ -2799,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "moleculer-rs-cacher-redis",
  "moleculer-rs-core",
@@ -3007,7 +3007,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-rate-limit-sqlx"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-sqlx",
@@ -3159,7 +3159,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-web"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "brotli-decompressor",
