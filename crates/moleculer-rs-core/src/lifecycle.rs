@@ -340,7 +340,12 @@ impl ServiceBroker {
 
     /// Why the broker stopped itself, once.
     fn fatal_error(&self) -> Option<Error> {
-        let fatal = self.0.fatal.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let fatal = self
+            .0
+            .fatal
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         fatal.map(|reason| Error::new(reason, 500, "NODEID_CONFLICT"))
     }
 }
