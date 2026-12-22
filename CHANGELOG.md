@@ -4,6 +4,16 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [1.1.0](https://github.com/hotdream1990/moleculer-rs/compare/v1.0.0...v1.1.0) - 2026-12-22
+
+### Added
+
+- *(openapi)* OpenAPI 3.1 document and Swagger UI of the gateways' HTTP API ([#47](https://github.com/hotdream1990/moleculer-rs/pull/47))
+
+### Other
+
+- restore the README that the openapi merge replaced with a link target
+
 ## [1.0.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.13.1...v1.0.0) - 2026-12-22
 
 ### Added
