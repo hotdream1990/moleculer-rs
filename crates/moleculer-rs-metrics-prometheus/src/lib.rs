@@ -1,6 +1,6 @@
 //! Prometheus metrics reporter for [moleculer-rs](https://github.com/hotdream1990/moleculer-rs).
 //!
-//! Enable it with the `prometheus` feature of the `moleculer-rs` crate.
+//! It is a crate of its own: add `moleculer-rs-metrics-prometheus` next to `moleculer-rs`.
 
 // Ported from moleculerjs/moleculer src/metrics/reporters/prometheus.js
 

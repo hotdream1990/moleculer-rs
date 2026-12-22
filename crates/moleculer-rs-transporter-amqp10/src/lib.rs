@@ -1,6 +1,6 @@
 //! AMQP 1.0 transporter for [moleculer-rs](https://github.com/hotdream1990/moleculer-rs).
 //!
-//! Enable it with the `amqp10` feature of the `moleculer-rs` crate.
+//! It is a crate of its own: add `moleculer-rs-transporter-amqp10` next to `moleculer-rs`.
 
 // Ported from moleculerjs/moleculer src/transporters/amqp10.js
 
