@@ -223,6 +223,9 @@ fn event_args(input: ParseStream) -> syn::Result<Kind> {
     let mut options = Vec::new();
     while !input.is_empty() {
         input.parse::<Token![,]>()?;
+        if input.is_empty() {
+            break;
+        }
         let key: syn::Ident = input.parse()?;
         input.parse::<Token![=]>()?;
         let path = syn::Path::from(key.clone());
