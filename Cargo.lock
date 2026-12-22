@@ -2799,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-discoverer-etcd",
@@ -2856,7 +2856,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-core"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",
@@ -3134,7 +3134,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-transporter-redis"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "futures-util",
  "moleculer-rs-core",
@@ -3147,7 +3147,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-transporter-tcp"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "fastrand",
  "moleculer-rs-core",
