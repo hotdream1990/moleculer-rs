@@ -130,10 +130,12 @@ fn with_transporter(builder: BrokerBuilder, url: &str) -> Result<BrokerBuilder, 
     Ok(match scheme {
         "nats" => builder.transporter(moleculer_rs::nats::Nats::new(url)),
         "redis" | "rediss" => builder.transporter(moleculer_rs::redis::Redis::new(url)),
-        "mqtt" | "mqtts" => builder.transporter(moleculer_rs::mqtt::Mqtt::new(url)),
-        "amqp" | "amqps" => builder.transporter(moleculer_rs::amqp::Amqp::new(url)),
-        "amqp10" | "amqp10s" => builder.transporter(moleculer_rs::amqp10::Amqp10::new(url)),
-        "kafka" | "kafkas" => builder.transporter(moleculer_rs::kafka::Kafka::new(url)),
+        "mqtt" | "mqtts" => builder.transporter(moleculer_rs_transporter_mqtt::Mqtt::new(url)),
+        "amqp" | "amqps" => builder.transporter(moleculer_rs_transporter_amqp::Amqp::new(url)),
+        "amqp10" | "amqp10s" => {
+            builder.transporter(moleculer_rs_transporter_amqp10::Amqp10::new(url))
+        }
+        "kafka" | "kafkas" => builder.transporter(moleculer_rs_transporter_kafka::Kafka::new(url)),
         "tcp" => builder.transporter(moleculer_rs::tcp::Tcp::new(tcp_options(url))),
         _ => return Err(format!("unsupported transporter: {}", redact(url))),
     })

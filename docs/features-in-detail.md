@@ -44,10 +44,10 @@ The options and settings structs of the core, web and tcp crates (`CallOptions`,
 
 ## Postgres
 
-The `sqlx` feature (crate `moleculer-rs-sqlx`, Postgres only) gives a service its database. Turn on `sqlx-uuid`, `sqlx-chrono`, `sqlx-json` or `sqlx-tls-rustls` for what your columns and connection need; `moleculer_rs::sqlx::sqlx` is the sqlx it was built with, so versions match.
+The crate `moleculer-rs-sqlx` (Postgres only) gives a service its database. Turn on its `uuid`, `chrono`, `json` or `tls-rustls` feature for what your columns and connection need; `moleculer_rs_sqlx::sqlx` is the sqlx it was built with, so versions match.
 
 ```rust,ignore
-use moleculer_rs::sqlx::{DbResultExt, Filter, Pg, PgOptions, sqlx};
+use moleculer_rs_sqlx::{DbResultExt, Filter, Pg, PgOptions, sqlx};
 
 let pg = Pg::new(PgOptions { max_connections: 20, ..PgOptions::new(url) });
 // The mixin connects when the broker starts the service (it waits for the database) and
@@ -55,7 +55,7 @@ let pg = Pg::new(PgOptions { max_connections: 20, ..PgOptions::new(url) });
 let users = Service::new("users").mixin(pg.service());
 ```
 
-- **sqlx 0.9**: `moleculer_rs::sqlx` is sqlx 0.9 (so SeaORM 2, which is on 0.9, can share the pool), and every feature with `sqlx` in its name needs Rust 1.94 where the rest needs 1.91. sqlx 0.9 takes only a literal as SQL text: text built at run time (a table name, the SQL that `Filter::build` returns) goes in as `sqlx::AssertSqlSafe(text)`, which says that you have seen what went into it; `TransactionManager` is no longer re-exported by sqlx.
+- **sqlx 0.9**: `moleculer_rs_sqlx::sqlx` is sqlx 0.9 (so SeaORM 2, which is on 0.9, can share the pool), and every crate with `sqlx` in its name needs Rust 1.94 where the rest needs 1.91. sqlx 0.9 takes only a literal as SQL text: text built at run time (a table name, the SQL that `Filter::build` returns) goes in as `sqlx::AssertSqlSafe(text)`, which says that you have seen what went into it; `TransactionManager` is no longer re-exported by sqlx.
 - **Pool**: `pg.pool()` gives the `Pool` to hand to sqlx where a `&PgPool` goes (`fetch_all`, `fetch_one`, `fetch_optional`, `fetch`, `execute`, `query_as`, `query_scalar`); `pg.acquire()` gives a `PoolConn` for several statements on one connection, with its wait in the metrics (it derefs to `PgConnection`, so `sqlx::migrate!().run(&mut *pg.acquire().await?)` works); `pg.ping()` is a health check. There is one pool: every part of a service that needs the database takes it from the same `Pg`. `PgOptions` sets the pool size, timeouts, `statement_timeout`, `application_name`, `test_before_acquire` and `test_after_idle`.
 - **No ping on release**: sqlx pings every connection that goes back to its pool, a round trip while the connection is still held, and no option turns that off, so a short query costs two round trips. The `Pool` does not ping a connection whose last query ended normally and checks only one that may be in a state nobody knows (a query dropped half way by a timeout, an error, a stream not read to its end, a transaction left open). On short queries (a `SELECT` of 4 rows, a pool of 10, 32 tasks on 2 threads, a Mac with Postgres 16 in Docker) it gave 16,600 requests per second where the pool of sqlx gave 8,400 with one query per request, 5,490 where it gave 2,760 with three, and with the program limited to 2 CPUs 175k to 190k where it gave 94k; as fast as sqlx connections held by hand and never pinged. The gain is the round trip saved, so it fades as the query gets slower than a round trip. **It is a stopgap:** it goes when a sqlx release can skip that ping (sqlx issue 4469, pull request 4470); `pg.pool()` then gives sqlx's own `PgPool` under the same name `Pool`. Limits: a query the caller gave up (a timeout, a cancelled request) runs on until the server is done and keeps its place in the pool meanwhile, so set `statement_timeout`; `execute(&db)` of `BEGIN` leaves the connection inside the transaction, use `begin()`; `Pool` has no `sqlx::Acquire`, so a function that took `&mut Transaction<'_, Postgres>` takes `&mut PgConnection` and `Tx::commit` returns this crate's `Error`; a connection of `acquire()` is pinged when it is dropped; a pool dropped without `close()` does not tell the server; after upgrading sqlx run `tests/fast_pool.rs` and `tests/fast_pool_safety.rs`.
 - **Ping before a query**: by default only a connection that was idle for a second is pinged (`test_after_idle`; `None` pings every one, `test_before_acquire: false` none): one used a moment ago is trusted, as a ping is one more round trip; a connection that came back after an error, a cancelled query or a transaction left open is always pinged first. Where a round trip took about 1 ms that doubled the queries per second; on the same host it saved a fourth of the CPU per query. A restart of the database under load fails about one query per connection that was busy at that moment (20 with a pool of 20 and 50 queries in flight, 10 with the pool of sqlx; `test_after_idle: None` 7, sqlx with a ping before every query 9); `idle_timeout` should be below the time after which the network drops idle connections. `test_after_idle` only works below `min(idle_timeout, max_lifetime)` (30 s with the defaults): the pool's upkeep closes a connection idle for that long, so a threshold at or above that hardly ever pings and each connection the server closed fails one query; use 1 to 5 s, raise `idle_timeout` above a higher threshold, or use `None`, and the pool logs a warning when it opens with a threshold it cannot reach.
@@ -63,14 +63,14 @@ let users = Service::new("users").mixin(pg.service());
 - **Transactions**: `pg.begin()` gives a `Tx` that works where sqlx wants an executor (`&mut *tx`); `tx.after_commit(async move { c.emit(..).await })` (with `let c = ctx.clone();` before) runs after the commit, so an event is sent only for data that is stored. A commit fails, and the hooks do not run, when an earlier statement of the transaction failed and its error was swallowed. Dropping a `Tx` rolls back and forgets the hooks. `pg.transaction(|tx| Box::pin(async move { .. }))` commits on `Ok` and rolls back on `Err`.
 - **Dynamic `WHERE`**: `Filter` joins conditions with `AND`. The text of a condition is `&'static str` with `{}` for each value (every `{}` is the same value), so request data cannot get into the conditions; `and_opt` skips a `None`, and `and_with(value, |p| format!(..))` takes text that you build from the `$n` of the value. `build(head, tail)` does not check its text: keep request data out of it, a sort column must come from a list of yours.
 - **Errors**: `.map_db()` turns a sqlx error into a Moleculer error: no row is 404 `NOT_FOUND`, a unique or foreign key violation 409, a not null or check violation 400, a value the database cannot read (a bad uuid, a number out of range) 400 `INVALID_VALUE`, a deadlock 409 `DB_CONFLICT` and a lost or full database 503 `DB_UNAVAILABLE` (both retryable), a statement timeout 504, anything else 500 `DB_ERROR`. The database's own text and the name of the constraint are logged, not sent.
-- **Rate limits by business key**: `RateLimit::ctx_key` gives the key from the `Context` after `authenticate` and `authorize`, so a limit can be per user or per tenant; `RouteConfig::rate_limits` adds more limits to a route (all are counted); `retry_after` sends `Retry-After`. In an action, `RateLimiter::new(limit).check(key)` counts a hit of any key and fails with a 429; build the `RateLimiter` once and keep it in the state of the service (a new one has empty counters, and with Postgres its own cleanup counter). The `rate-limit-sqlx` feature keeps the counters in Postgres (`RateLimit::default().store(PgRateLimit::new(pg).factory())`), so every node shares them; windows are slices of the clock, so all nodes agree on when one ends (a 15-minute window is not "15 minutes since the first hit": `retryAfter` is the time to the end of the slice, and a burst around the edge can count twice). Give each rule its own `.prefix("name")`: limits with the same prefix, window and key are one counter. If the database fails or takes more than `timeout` (1 s) the request goes on, unless `fail_closed()` is set.
+- **Rate limits by business key**: `RateLimit::ctx_key` gives the key from the `Context` after `authenticate` and `authorize`, so a limit can be per user or per tenant; `RouteConfig::rate_limits` adds more limits to a route (all are counted); `retry_after` sends `Retry-After`. In an action, `RateLimiter::new(limit).check(key)` counts a hit of any key and fails with a 429; build the `RateLimiter` once and keep it in the state of the service (a new one has empty counters, and with Postgres its own cleanup counter). `moleculer-rs-rate-limit-sqlx` keeps the counters in Postgres (`RateLimit::default().store(PgRateLimit::new(pg).factory())`), so every node shares them; windows are slices of the clock, so all nodes agree on when one ends (a 15-minute window is not "15 minutes since the first hit": `retryAfter` is the time to the end of the slice, and a burst around the edge can count twice). Give each rule its own `.prefix("name")`: limits with the same prefix, window and key are one counter. If the database fails or takes more than `timeout` (1 s) the request goes on, unless `fail_closed()` is set.
 
 ## Background jobs
 
-The `cron` feature (crate `moleculer-rs-cron`) runs jobs while a service is started and stops them with it:
+The crate `moleculer-rs-cron` runs jobs while a service is started and stops them with it:
 
 ```rust,ignore
-use moleculer_rs::cron::{Cron, Job};
+use moleculer_rs_cron::{Cron, Job};
 
 let cron = Cron::new()
     .job(Job::every("sweep", Duration::from_secs(30), |broker| async move { /* .. */ Ok(()) }))
@@ -80,14 +80,15 @@ let users = Service::new("users").mixin(cron.service());
 
 - A job gets the broker, so it can call actions and emit events. It never overlaps itself; a run that fails or panics is logged and the job goes on. `run_on_start()` also runs it once at start.
 - When the broker stops, no new run starts and the runs in progress are let finish, up to `stop_timeout` (30 s). A run that can be long takes a `Shutdown` (`Job::every_with_shutdown`, `Job::at_with_shutdown`) and ends early: `shutdown.is_stopping()` in a loop, or `shutdown.stopped()` in a `tokio::select!` next to the work.
-- On several nodes every node runs the job. `Cron::lock(..)` takes a `CronLock`; with the `cron-sqlx` feature, `PgCronLock::new(pg)` gives each scheduled run to one node. A cron expression gives every node the same slot, so the run is exactly once; for an interval the slot is the epoch time divided by the period, so a run may be doubled or missed at the edge of a period.
+- On several nodes every node runs the job. `Cron::lock(..)` takes a `CronLock`; with `moleculer-rs-cron-sqlx`, `PgCronLock::new(pg)` gives each scheduled run to one node. A cron expression gives every node the same slot, so the run is exactly once; for an interval the slot is the epoch time divided by the period, so a run may be doubled or missed at the edge of a period.
 
 ## Outbox and mail
 
-The `outbox-sqlx` feature (crate `moleculer-rs-outbox-sqlx`) is a transactional outbox in Postgres: a message is written in the same transaction as your data and delivered after the commit, with retries. `ctx.emit` does not survive a crash between the commit and the emit; the outbox does.
+The crate `moleculer-rs-outbox-sqlx` is a transactional outbox in Postgres: a message is written in the same transaction as your data and delivered after the commit, with retries. `ctx.emit` does not survive a crash between the commit and the emit; the outbox does.
 
 ```rust,ignore
-use moleculer_rs::{outbox_sqlx::{Delivery, Outbox}, sqlx::{Pg, PgOptions}};
+use moleculer_rs_outbox_sqlx::{Delivery, Outbox};
+use moleculer_rs_sqlx::{Pg, PgOptions};
 
 let pg = Pg::new(PgOptions::new(url));
 let outbox = Outbox::new(pg.clone());          // table `outbox`; ensure_table() creates it
@@ -110,7 +111,7 @@ tx.commit().await?;
 - `Outbox::requeue_where(Requeue::within(d).filter("o.tenant_id = $1::uuid", [tenant]).include_pending_tried())` puts messages back by other columns too (the values are text parameters, numbered from `$1` in each filter) and can take the `pending` ones that were tried, so they go at once and not after their wait. `Requeue::any_age()` replaces `within` for a message that may be older than any window (name its `id`).
 - A table that exists already, with its own column names or columns, is used with `Outbox::columns(Columns::new().id_type(IdType::Uuid).topic("template_key").sent_at("sent_at").row_as_payload())`. With `row_as_payload` the handler gets the whole row as a JSON object and you write the rows with your own `INSERT` (in your transaction); `Worker::blank_on_skip(["html_body", "text_body"])` empties the text columns of a skipped message. `sent_at(..)` names a column set only when a message is sent; `finished_at(..)` one set when it ends any way.
 
-The `mail` feature (crate `moleculer-rs-mail`) sends over SMTP with `lettre`: `Smtp::new(SmtpOptions::new(host, from).security(Security::StartTls).credentials(..))`, then `smtp.send(&Mail::new(to, subject, html, text))`. A `Mail` is `Serialize`/`Deserialize`, so it goes in an outbox as the payload:
+The crate `moleculer-rs-mail` sends over SMTP with `lettre`: `Smtp::new(SmtpOptions::new(host, from).security(Security::StartTls).credentials(..))`, then `smtp.send(&Mail::new(to, subject, html, text))`. A `Mail` is `Serialize`/`Deserialize`, so it goes in an outbox as the payload:
 
 ```rust,ignore
 .topic("mail", move |message, _| { let smtp = smtp.clone(); async move {
@@ -128,7 +129,7 @@ The `mail` feature (crate `moleculer-rs-mail`) sends over SMTP with `lettre`: `S
 
 ## Jobs
 
-The `jobs` feature (crate `moleculer-rs-jobs`) is for work that runs longer than a request may: an action starts a job, answers with its id, and the client asks for the status of the id until it is done. `jobs-sqlx` (crate `moleculer-rs-jobs-sqlx`) keeps the jobs in Postgres, so any node can answer for a job that another node runs; the memory store (`MemoryJobStore`) is for one node.
+The crate `moleculer-rs-jobs` is for work that runs longer than a request may: an action starts a job, answers with its id, and the client asks for the status of the id until it is done. `moleculer-rs-jobs-sqlx` keeps the jobs in Postgres, so any node can answer for a job that another node runs; the memory store (`MemoryJobStore`) is for one node.
 
 ```rust,ignore
 let jobs = Jobs::new(Arc::new(PgJobStore::new(pg.clone())));       // the service creates the table if it is missing
@@ -156,7 +157,7 @@ let running = jobs.running_count("transcribe", None).await?;   // or Some(&user_
 
 ## Storage
 
-The `storage` feature (crate `moleculer-rs-storage`) is one `Storage` trait for files, so a service picks where they live at start-up and the rest of the code does not care: `LocalStorage::new(dir, base_url)` here, a bucket with `storage-s3` (crate `moleculer-rs-storage-s3`, S3, Cloudflare R2 and other S3-compatible servers).
+The crate `moleculer-rs-storage` is one `Storage` trait for files, so a service picks where they live at start-up and the rest of the code does not care: `LocalStorage::new(dir, base_url)` here, a bucket with `storage-s3` (crate `moleculer-rs-storage-s3`, S3, Cloudflare R2 and other S3-compatible servers).
 
 ```rust,ignore
 let storage: Arc<dyn Storage> = Arc::new(LocalStorage::new("public/media", "/media"));

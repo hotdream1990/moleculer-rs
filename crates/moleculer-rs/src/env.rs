@@ -36,14 +36,14 @@ use crate::transporter_from_url;
 /// logged and ignored.
 ///
 /// The cacher is `CACHER=Memory`, `MemoryLRU`, `Redis` or a URL such as `redis://host:6379`
-/// (`Redis` needs the `redis-cacher` feature), with `CACHER_OPTIONS_TTL` (seconds),
+/// (Redis is in the crate `moleculer-rs-cacher-redis`), with `CACHER_OPTIONS_TTL` (seconds),
 /// `CACHER_OPTIONS_MAXPARAMSLENGTH`, `CACHER_OPTIONS_MAX` (entries of `MemoryLRU`),
 /// `CACHER_OPTIONS_PREFIX` and `CACHER_OPTIONS_PINGINTERVAL` (Redis).
 ///
 /// `MOLECULER_CONFIG` names a JSON file with the same options, as `moleculer.config.json` of
 /// the runner: `{ "nodeID": "api-1", "transporter": "nats://nats:4222", "circuitBreaker":
 /// { "enabled": true } }`. The names are the Moleculer ones; `transporter` and `cacher` may be
-/// the object form too (`{ "type": "Redis", "options": { "redis": "redis://host:6379" } }`).
+/// the object form too .
 /// Environment variables win over the file. Keys that moleculer-rs has no option for are
 /// logged and ignored.
 ///
@@ -404,30 +404,13 @@ fn general(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
     Ok(b)
 }
 
-/// Cacher options, `cacher.options.*`; the prefix and the ping are for Redis only.
-#[cfg_attr(not(feature = "redis-cacher"), allow(dead_code))]
-struct CacherOptions {
-    ttl: Option<Duration>,
-    max_params_length: Option<usize>,
-    max: Option<usize>,
-    prefix: Option<String>,
-    redis: Option<String>,
-    ping_interval: Option<Duration>,
-}
-
-const REDIS_URL: &str = "redis://127.0.0.1:6379";
-const CACHER_TYPES: &str = "Memory, MemoryLRU, Redis or a redis:// URL";
+const CACHER_TYPES: &str = "Memory or MemoryLRU";
 
 fn cacher(b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
     let (plain, kind) = (env.find("cacher"), env.find("cacher.type"));
-    let options = CacherOptions {
-        ttl: env.seconds("cacher.options.ttl")?.filter(|t| !t.is_zero()),
-        max_params_length: env.number("cacher.options.maxParamsLength")?,
-        max: env.number("cacher.options.max")?,
-        prefix: env.text("cacher.options.prefix"),
-        redis: env.text("cacher.options.redis"),
-        ping_interval: env.millis("cacher.options.pingInterval")?,
-    };
+    let ttl = env.seconds("cacher.options.ttl")?.filter(|t| !t.is_zero());
+    let max_params_length = env.number("cacher.options.maxParamsLength")?;
+    let max = env.number("cacher.options.max")?;
     let Some((var, name)) = plain.or(kind) else {
         return Ok(b);
     };
@@ -435,10 +418,10 @@ fn cacher(b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
     macro_rules! memory {
         ($cacher:expr) => {{
             let mut cacher = $cacher;
-            if let Some(ttl) = options.ttl {
+            if let Some(ttl) = ttl {
                 cacher = cacher.ttl(ttl);
             }
-            if let Some(len) = options.max_params_length {
+            if let Some(len) = max_params_length {
                 cacher = cacher.max_params_length(len);
             }
             b.cacher(cacher)
@@ -446,48 +429,19 @@ fn cacher(b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
     }
     Ok(match name.to_ascii_lowercase().as_str() {
         "memory" => memory!(MemoryCacher::new()),
-        "memorylru" => memory!(MemoryLruCacher::new(options.max.unwrap_or(1000))),
-        "redis" => redis_cacher(
-            b,
-            &var,
-            options.redis.as_deref().unwrap_or(REDIS_URL),
-            &options,
-        )?,
-        url if url.starts_with("redis://") || url.starts_with("rediss://") => {
-            redis_cacher(b, &var, &name, &options)?
+        "memorylru" => memory!(MemoryLruCacher::new(max.unwrap_or(1000))),
+        redis
+            if redis == "redis"
+                || redis.starts_with("redis://")
+                || redis.starts_with("rediss://") =>
+        {
+            let message = format!(
+                "The Redis cacher of {var} is in the crate moleculer-rs-cacher-redis: set it with `BrokerBuilder::cacher`."
+            );
+            return Err(Error::new(message, 500, "INVALID_CONFIG"));
         }
         _ => return Err(invalid(&var, &name, CACHER_TYPES)),
     })
-}
-
-#[cfg(feature = "redis-cacher")]
-fn redis_cacher(
-    b: BrokerBuilder,
-    _: &str,
-    url: &str,
-    options: &CacherOptions,
-) -> Result<BrokerBuilder> {
-    let mut cacher = crate::redis_cacher::RedisCacher::lazy(url)?;
-    if let Some(ttl) = options.ttl {
-        cacher = cacher.ttl(ttl);
-    }
-    if let Some(len) = options.max_params_length {
-        cacher = cacher.max_params_length(len);
-    }
-    if let Some(prefix) = &options.prefix {
-        cacher = cacher.prefix(prefix);
-    }
-    if let Some(interval) = options.ping_interval {
-        cacher = cacher.ping_interval(interval);
-    }
-    Ok(b.cacher(cacher))
-}
-
-#[cfg(not(feature = "redis-cacher"))]
-fn redis_cacher(_: BrokerBuilder, var: &str, _: &str, _: &CacherOptions) -> Result<BrokerBuilder> {
-    let message =
-        format!("The Redis cacher of {var} needs the `redis-cacher` feature of moleculer-rs.");
-    Err(Error::new(message, 500, "INVALID_CONFIG"))
 }
 
 fn serializer(var: &str, name: &str) -> Result<Serializer> {

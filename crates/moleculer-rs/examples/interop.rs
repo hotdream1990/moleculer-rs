@@ -15,18 +15,18 @@ use moleculer_rs::{
     ActionLogger, BoxFuture, Bulkhead, CallHandler, CallRequest, Chunk, EventExporter,
     EventExporterOptions, Middleware, ProtocolVersion, RetryPolicy, Serializer, Stream, Tracing,
     TransitLogger,
-    amqp::Amqp,
-    amqp10::Amqp10,
-    etcd::EtcdDiscoverer,
-    kafka::Kafka,
     metrics::EventReporter,
-    mqtt::Mqtt,
     nats::Nats,
     prelude::*,
     redis::{Redis, RedisDiscoverer},
     tcp::{Tcp, TcpOptions},
     transmit::{Compression, CompressionMethod, Encryption},
 };
+use moleculer_rs_discoverer_etcd::EtcdDiscoverer;
+use moleculer_rs_transporter_amqp::Amqp;
+use moleculer_rs_transporter_amqp10::Amqp10;
+use moleculer_rs_transporter_kafka::Kafka;
+use moleculer_rs_transporter_mqtt::Mqtt;
 use serde::Deserialize;
 use tokio::sync::Notify;
 

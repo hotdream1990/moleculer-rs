@@ -4,7 +4,7 @@ description = "Fast, lightweight microservices framework for Rust, wire-compatib
 readme = "README.md"
 keywords = ["microservices", "moleculer", "rpc", "nats", "framework"]
 categories = ["network-programming", "asynchronous", "web-programming"]
-version = "0.13.1"
+version = "1.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -15,55 +15,11 @@ repository.workspace = true
 default = ["macros", "nats", "simd-json"]
 macros = ["dep:moleculer-rs-macros"]
 nats = ["dep:moleculer-rs-transporter-nats"]
-mqtt = ["dep:moleculer-rs-transporter-mqtt"]
-amqp = ["dep:moleculer-rs-transporter-amqp"]
 # HTTP API gateway, like moleculer-web.
 web = ["dep:moleculer-rs-web"]
-# AMQP 1.0 (ActiveMQ, Artemis), Moleculer's `amqp10` transporter.
-amqp10 = ["dep:moleculer-rs-transporter-amqp10"]
-amqp10-tls = ["amqp10", "moleculer-rs-transporter-amqp10/tls"]
-kafka = ["dep:moleculer-rs-transporter-kafka"]
 redis = ["dep:moleculer-rs-transporter-redis"]
 redis-tls = ["redis", "moleculer-rs-transporter-redis/tls"]
-mqtt-tls = ["mqtt", "moleculer-rs-transporter-mqtt/tls"]
-amqp-tls = ["amqp", "moleculer-rs-transporter-amqp/tls"]
-kafka-tls = ["kafka", "moleculer-rs-transporter-kafka/tls"]
 tcp = ["dep:moleculer-rs-transporter-tcp"]
-redis-cacher = ["dep:moleculer-rs-cacher-redis"]
-# Postgres through sqlx: a pool tied to the service life cycle, transactions, typed filters. Every feature that
-# has `sqlx` in its name needs Rust 1.94 (sqlx 0.9 does).
-sqlx = ["dep:moleculer-rs-sqlx"]
-sqlx-uuid = ["sqlx", "moleculer-rs-sqlx/uuid"]
-sqlx-chrono = ["sqlx", "moleculer-rs-sqlx/chrono"]
-sqlx-json = ["sqlx", "moleculer-rs-sqlx/json"]
-sqlx-tls-rustls = ["sqlx", "moleculer-rs-sqlx/tls-rustls"]
-# The gateway's rate limits counted in Postgres, shared by every node.
-rate-limit-sqlx = ["web", "sqlx", "dep:moleculer-rs-rate-limit-sqlx"]
-# Background jobs on an interval or a cron schedule, tied to a service.
-cron = ["dep:moleculer-rs-cron"]
-# One node runs each scheduled run, claimed in Postgres.
-cron-sqlx = ["cron", "sqlx", "dep:moleculer-rs-cron-sqlx"]
-# A transactional outbox in Postgres: messages written with your data, delivered after the commit.
-outbox-sqlx = ["cron", "sqlx", "dep:moleculer-rs-outbox-sqlx"]
-# Send e-mail over SMTP.
-mail = ["dep:moleculer-rs-mail"]
-# Background jobs with an id and a status, started on one node and readable from any.
-jobs = ["dep:moleculer-rs-jobs"]
-# Postgres store of the jobs, shared by all nodes.
-jobs-sqlx = ["jobs", "sqlx", "dep:moleculer-rs-jobs-sqlx"]
-# File storage: one trait, a local directory implementation.
-storage = ["dep:moleculer-rs-storage"]
-# S3 and R2 buckets as a storage, with signed and multipart uploads. Needs Rust 1.94.1.
-storage-s3 = ["storage", "dep:moleculer-rs-storage-s3"]
-# Discovery through etcd keys, as Moleculer's etcd3 discoverer.
-etcd = ["dep:moleculer-rs-discoverer-etcd"]
-prometheus = ["dep:moleculer-rs-metrics-prometheus"]
-metrics-reporters = ["dep:moleculer-rs-metrics-reporters"]
-metrics-datadog = ["metrics-reporters", "moleculer-rs-metrics-reporters/datadog"]
-metrics-datadog-tls = ["metrics-datadog", "moleculer-rs-metrics-reporters/datadog-tls"]
-tracing-exporters = ["dep:moleculer-rs-tracing-exporters"]
-tracing-exporters-tls = ["tracing-exporters", "moleculer-rs-tracing-exporters/tls"]
-otel = ["dep:moleculer-rs-otel"]
 compression = ["dep:moleculer-rs-transmit", "moleculer-rs-transmit/compression"]
 encryption = ["dep:moleculer-rs-transmit", "moleculer-rs-transmit/encryption"]
 msgpack = ["moleculer-rs-core/msgpack"]
@@ -73,39 +29,27 @@ simd-json = ["moleculer-rs-core/simd-json"]
 # `init_logging`: console logs with the level of `LOGLEVEL` or `RUST_LOG`, as text or JSON.
 logging = ["dep:tracing-subscriber"]
 
+# Every crate here is at 1.0. The other plugins are crates of their own, added next to this one.
 [dependencies]
 moleculer-rs-core.workspace = true
 moleculer-rs-macros = { workspace = true, optional = true }
-moleculer-rs-cacher-redis = { workspace = true, optional = true }
-moleculer-rs-sqlx = { workspace = true, optional = true }
-moleculer-rs-rate-limit-sqlx = { workspace = true, optional = true }
-moleculer-rs-cron = { workspace = true, optional = true }
-moleculer-rs-cron-sqlx = { workspace = true, optional = true }
-moleculer-rs-outbox-sqlx = { workspace = true, optional = true }
-moleculer-rs-mail = { workspace = true, optional = true }
-moleculer-rs-jobs = { workspace = true, optional = true }
-moleculer-rs-jobs-sqlx = { workspace = true, optional = true }
-moleculer-rs-storage = { workspace = true, optional = true }
-moleculer-rs-storage-s3 = { workspace = true, optional = true }
-moleculer-rs-metrics-prometheus = { workspace = true, optional = true }
-moleculer-rs-metrics-reporters = { path = "../moleculer-rs-metrics-reporters", version = "0.7", optional = true }
-moleculer-rs-discoverer-etcd = { path = "../moleculer-rs-discoverer-etcd", version = "0.7", optional = true }
-moleculer-rs-tracing-exporters = { workspace = true, optional = true }
-moleculer-rs-otel = { workspace = true, optional = true }
 moleculer-rs-transmit = { workspace = true, optional = true, default-features = false }
 moleculer-rs-transporter-nats = { workspace = true, optional = true }
-moleculer-rs-transporter-mqtt = { workspace = true, optional = true }
-moleculer-rs-transporter-amqp = { workspace = true, optional = true }
-moleculer-rs-transporter-amqp10 = { workspace = true, optional = true }
-moleculer-rs-web = { workspace = true, optional = true }
-moleculer-rs-transporter-kafka = { workspace = true, optional = true }
 moleculer-rs-transporter-redis = { workspace = true, optional = true }
 moleculer-rs-transporter-tcp = { workspace = true, optional = true }
+moleculer-rs-web = { workspace = true, optional = true }
 tracing = { workspace = true }
 # `json` is for `LOGFORMAT=json` of `init_logging`; it adds `tracing-serde` (the rest is in the tree).
 tracing-subscriber = { workspace = true, optional = true, features = ["json"] }
 
 [dev-dependencies]
+# Plugins of the `interop` and `metrics` examples: paths without a version, left out when published.
+moleculer-rs-discoverer-etcd = { path = "../moleculer-rs-discoverer-etcd" }
+moleculer-rs-metrics-prometheus = { path = "../moleculer-rs-metrics-prometheus" }
+moleculer-rs-transporter-amqp = { path = "../moleculer-rs-transporter-amqp", features = ["tls"] }
+moleculer-rs-transporter-amqp10 = { path = "../moleculer-rs-transporter-amqp10", features = ["tls"] }
+moleculer-rs-transporter-kafka = { path = "../moleculer-rs-transporter-kafka", features = ["tls"] }
+moleculer-rs-transporter-mqtt = { path = "../moleculer-rs-transporter-mqtt", features = ["tls"] }
 serde.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing-subscriber.workspace = true
@@ -128,7 +72,7 @@ required-features = ["macros"]
 
 [[example]]
 name = "metrics"
-required-features = ["macros", "prometheus"]
+required-features = ["macros"]
 
 [[example]]
 name = "tracing"
@@ -140,7 +84,7 @@ required-features = ["nats", "web"]
 
 [[example]]
 name = "interop"
-required-features = ["nats", "redis-tls", "tcp", "mqtt-tls", "amqp-tls", "amqp10-tls", "kafka-tls", "macros", "msgpack", "cbor", "compression", "encryption", "etcd"]
+required-features = ["nats", "redis-tls", "tcp", "macros", "msgpack", "cbor", "compression", "encryption"]
 
 [package.metadata.docs.rs]
 all-features = true
