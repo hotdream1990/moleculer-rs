@@ -86,6 +86,11 @@ impl Transit {
         }
     }
 
+    /// Whether the node is known to be gone; `false` for the balancer's empty node ID.
+    pub(super) fn has_left(&self, node_id: &str) -> bool {
+        !node_id.is_empty() && lock(&self.nodes).get(node_id).is_some_and(|n| !n.available)
+    }
+
     /// Fails the calls waiting on a node that left.
     pub(super) fn reject_pending(&self, node_id: &str) {
         lock(&self.pending).retain(|_, p| &*p.node_id != node_id);
@@ -183,6 +188,12 @@ impl ServiceBroker {
                 return Err(Error::queue_is_full(data));
             }
             waiting.insert(ctx.id.clone(), pending);
+        }
+        // The node may have left since its endpoint was picked, with `reject_pending` already
+        // run. Checked after the insert, so one of the two always sees the request.
+        if transit.has_left(&node_id) {
+            lock(&transit.pending).remove(&ctx.id);
+            return Err(Error::request_rejected(&action, &node_id));
         }
         let guard = PendingGuard {
             broker: self,
