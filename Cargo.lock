@@ -2799,26 +2799,12 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs"
-version = "0.13.1"
+version = "1.0.0"
 dependencies = [
- "moleculer-rs-cacher-redis",
  "moleculer-rs-core",
- "moleculer-rs-cron",
- "moleculer-rs-cron-sqlx",
  "moleculer-rs-discoverer-etcd",
- "moleculer-rs-jobs",
- "moleculer-rs-jobs-sqlx",
  "moleculer-rs-macros",
- "moleculer-rs-mail",
  "moleculer-rs-metrics-prometheus",
- "moleculer-rs-metrics-reporters",
- "moleculer-rs-otel",
- "moleculer-rs-outbox-sqlx",
- "moleculer-rs-rate-limit-sqlx",
- "moleculer-rs-sqlx",
- "moleculer-rs-storage",
- "moleculer-rs-storage-s3",
- "moleculer-rs-tracing-exporters",
  "moleculer-rs-transmit",
  "moleculer-rs-transporter-amqp",
  "moleculer-rs-transporter-amqp10",
@@ -2860,6 +2846,10 @@ version = "0.10.0"
 dependencies = [
  "clap",
  "moleculer-rs",
+ "moleculer-rs-transporter-amqp",
+ "moleculer-rs-transporter-amqp10",
+ "moleculer-rs-transporter-kafka",
+ "moleculer-rs-transporter-mqtt",
  "serde_json",
  "tokio",
 ]

@@ -32,23 +32,49 @@ A cluster that mixes 0.14 and 0.15 nodes needs the version check off on every no
 
 - **Services**: actions, events (wildcards, groups), versions, mixins, dependencies, lifecycle and action hooks, request and response headers, params validation with Moleculer's schemas, and services added or removed at run time. [All the options](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#services).
 - **Middlewares**: wrap local and remote actions, local events, outgoing calls, emits and broadcasts (local ones too), and run on broker start and stop, as Moleculer's middleware hooks.
-- **Transporters**: NATS, TCP (gossip, UDP discovery), Redis (cluster too), MQTT, AMQP, AMQP 1.0 (ActiveMQ, Artemis; TLS too), Kafka and an in-process `Fake`; TLS; reconnects; compression and encryption compatible with Moleculer's transmit middlewares.
+- **Transporters**: NATS, TCP (gossip, UDP discovery), Redis (cluster too) and an in-process `Fake`, with MQTT, AMQP, AMQP 1.0 (ActiveMQ, Artemis; TLS too) and Kafka as [plugin crates](#plugin-crates); TLS; reconnects; compression and encryption compatible with Moleculer's transmit middlewares.
 - **Serializers**: JSON, Moleculer's JSONExt (JS dates, buffers, maps, sets and big integers arrive as plain JSON), MessagePack (also Moleculer's Notepack) and CBOR.
 - **Balancing**: round-robin, random, CPU usage, latency and shard strategies, or the transporter's own queues (`disable_balancer`, NATS and AMQP).
 - **Namespaces**: several projects can share one transporter without seeing each other.
-- **Discovery**: through the transporter, or through Redis or etcd3 keys like Moleculer's discoverers (`RedisDiscoverer`, `EtcdDiscoverer` with the `etcd` feature, which needs `protoc` to build).
+- **Discovery**: through the transporter, or through Redis or etcd3 keys like Moleculer's discoverers (`RedisDiscoverer`, or `EtcdDiscoverer` of `moleculer-rs-discoverer-etcd`, which needs `protoc` to build).
 - **Fault tolerance**: timeouts, retries, circuit breaker, bulkhead, fallbacks, a limit on waiting requests, graceful stop; per broker or per action (bulkhead also per event handler), and published so Moleculer callers follow an action's retry policy and circuit breaker.
-- **Caching**: memory, LRU and Redis (cluster too) cachers with Moleculer's cache keys and locks.
+- **Caching**: memory, LRU and Redis (cluster too, crate `moleculer-rs-cacher-redis`) cachers with Moleculer's cache keys and locks.
 - **Configuration at run time**: `BrokerBuilder::from_env()` reads the variables of `moleculer-runner` (`NODEID`, `TRANSPORTER` as a URL such as `nats://host:4222`, `SERIALIZER`, `CACHER` and more) and `MOL_<PATH>` for any option; `MOLECULER_CONFIG` loads a JSON file with Moleculer's names. One binary runs with another transporter, cacher or limits without a rebuild. [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#configuration-at-run-time).
 - **API gateway** (`web` feature): answers as moleculer-web does, with routes, aliases (`REST` too), whitelists, body parsers, file uploads, streamed responses, static files, CORS, rate limits, HTTPS and HTTP/2. [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#api-gateway).
-- **Postgres** (`sqlx` feature, on sqlx 0.9: the `sqlx` features and the crates `*-sqlx` need Rust 1.94): a pool opened and closed with the service, transactions with after-commit hooks, typed dynamic `WHERE`, and database errors with a stable `type`. [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#postgres).
-- **Background jobs** (`cron` feature): jobs on an interval or a cron schedule, started and stopped with a service; `cron-sqlx` gives each run to one node. [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#background-jobs).
-- **Outbox and mail** (`outbox-sqlx`, `mail` features): a transactional outbox in Postgres that delivers after the commit with retries, and an SMTP sender whose errors say if a retry can help. [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#outbox-and-mail).
-- **Jobs** (`jobs`, `jobs-sqlx` features): background jobs with an id and a status, started on one node and readable from any, with limits per user and per kind. [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#jobs).
-- **Storage** (`storage`, `storage-s3` features): one trait for files over a local directory or an S3/R2 bucket, with signed and multipart uploads (`storage-s3` needs Rust 1.94.1). [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#storage).
+- **Postgres** (`moleculer-rs-sqlx`, on sqlx 0.9: it and the crates `*-sqlx` need Rust 1.94): a pool opened and closed with the service, transactions with after-commit hooks, typed dynamic `WHERE`, and database errors with a stable `type`. [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#postgres).
+- **Background jobs** (`moleculer-rs-cron`): jobs on an interval or a cron schedule, started and stopped with a service; `moleculer-rs-cron-sqlx` gives each run to one node. [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#background-jobs).
+- **Outbox and mail** (`moleculer-rs-outbox-sqlx`, `moleculer-rs-mail`): a transactional outbox in Postgres that delivers after the commit with retries, and an SMTP sender whose errors say if a retry can help. [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#outbox-and-mail).
+- **Jobs** (`moleculer-rs-jobs`, `moleculer-rs-jobs-sqlx`): background jobs with an id and a status, started on one node and readable from any, with limits per user and per kind. [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#jobs).
+- **Storage** (`moleculer-rs-storage`, `moleculer-rs-storage-s3`): one trait for files over a local directory or an S3/R2 bucket, with signed and multipart uploads (the S3 one needs Rust 1.94.1). [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#storage).
 - **CLI** (`mol`, crate `moleculer-rs-cli`): joins any cluster to `call`, `emit`, `broadcast`, `ping`, `bench` and list nodes, services, actions and events, one command at a time or at a prompt, like moleculer-repl; `mol init` starts a project.
 - **Streams**, `mcall`, `ping`, internal events and the `$node` service (`list`, `services`, `actions`, `events`, `health`, `options`, `metrics`).
 - **Observability**: metrics (Prometheus, Console, CSV, StatsD, Datadog), tracing (Zipkin, NewRelic, Datadog and an OpenTelemetry bridge whose IDs match the Moleculer Jaeger exporter, so mixed traces join), and logs through `tracing` with `RUST_LOG` levels per module. [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#observability).
+
+### Plugin crates
+
+`moleculer-rs` holds what is at 1.0: the broker, the macros, the NATS, Redis and TCP transporters, transmit and the API gateway. Everything else is a crate of its own, added next to it:
+
+| Crates (`moleculer-rs-…`) | For |
+| --- | --- |
+| `transporter-mqtt`, `-amqp`, `-amqp10`, `-kafka` | More transporters |
+| `cacher-redis` | Redis cacher |
+| `discoverer-etcd` | Discovery through etcd |
+| `metrics-prometheus`, `metrics-reporters` | Metrics |
+| `tracing-exporters`, `otel` | Tracing |
+| `sqlx`, `rate-limit-sqlx`, `cron`, `cron-sqlx`, `outbox-sqlx`, `mail`, `jobs`, `jobs-sqlx`, `storage`, `storage-s3` | Postgres, jobs, mail and files |
+
+```toml
+moleculer-rs = "1"
+moleculer-rs-transporter-kafka = "0.7"
+```
+
+```rust,ignore
+use moleculer_rs_transporter_kafka::Kafka;
+
+let broker = ServiceBroker::builder().transporter(Kafka::new("kafka://127.0.0.1:9092"));
+```
+
+Coming from 0.13: drop the feature, add the crate, and change `moleculer_rs::kafka` to `moleculer_rs_transporter_kafka` (the same for the others; `redis_cacher` is `moleculer_rs_cacher_redis`, `reporters` is `moleculer_rs_metrics_reporters`, `prometheus` is `moleculer_rs_metrics_prometheus`, `etcd` is `moleculer_rs_discoverer_etcd`). `BrokerBuilder::from_env()` and `transporter_from_url` no longer make the MQTT, AMQP or Kafka transporter, or the Redis cacher: set them with `.transporter(..)` and `.cacher(..)`, and leave `TRANSPORTER` or `CACHER` unset for those.
 
 ```rust,no_run
 use moleculer_rs::prelude::*;

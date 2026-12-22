@@ -74,7 +74,9 @@ const DEFAULT_URLS: [(&str, &str); 8] = [
 /// Moleculer's `transporter: "NATS"`. `tcp://` finds nodes with UDP discovery;
 /// `tcp://host:port/nodeID,...` lists them instead.
 ///
-/// A scheme whose cargo feature is off, and an unknown one, are errors.
+/// MQTT, AMQP, AMQP 1.0 and Kafka are crates of their own: build theirs and give it to
+/// `BrokerBuilder::transporter`. Their schemes, a scheme whose cargo feature is off and an
+/// unknown one are errors here.
 pub fn transporter_from_url(url: &str) -> Result<AnyTransporter> {
     let url = url.trim();
     let url = DEFAULT_URLS
@@ -87,10 +89,10 @@ pub fn transporter_from_url(url: &str) -> Result<AnyTransporter> {
         "fake" => AnyTransporter::new(Fake::new()),
         "nats" => nats(url)?,
         "redis" | "rediss" => redis(url)?,
-        "mqtt" | "mqtts" => mqtt(url)?,
-        "amqp" | "amqps" => amqp(url)?,
-        "amqp10" | "amqp10s" => amqp10(url)?,
-        "kafka" | "kafkas" => kafka(url)?,
+        "mqtt" | "mqtts" => return Err(separate("mqtt")),
+        "amqp" | "amqps" => return Err(separate("amqp")),
+        "amqp10" | "amqp10s" => return Err(separate("amqp10")),
+        "kafka" | "kafkas" => return Err(separate("kafka")),
         "tcp" => tcp(url)?,
         _ => return Err(unsupported(url)),
     })
@@ -99,20 +101,19 @@ pub fn transporter_from_url(url: &str) -> Result<AnyTransporter> {
 fn unsupported(url: &str) -> Error {
     let url = crate::env::redact(url);
     let message = format!(
-        "Unsupported transporter '{url}': use a nats://, redis://, mqtt://, amqp://, amqp10://, kafka://, tcp:// or fake:// URL, or a type name such as NATS."
+        "Unsupported transporter '{url}': use a nats://, redis://, tcp:// or fake:// URL, or a type name such as NATS."
     );
     Error::new(message, 500, "INVALID_TRANSPORTER")
 }
 
-#[cfg(any(
-    not(feature = "nats"),
-    not(feature = "redis"),
-    not(feature = "mqtt"),
-    not(feature = "amqp"),
-    not(feature = "amqp10"),
-    not(feature = "kafka"),
-    not(feature = "tcp"),
-))]
+fn separate(name: &str) -> Error {
+    let message = format!(
+        "The '{name}' transporter is in the crate moleculer-rs-transporter-{name}: build it and give it to `BrokerBuilder::transporter`."
+    );
+    Error::new(message, 500, "INVALID_TRANSPORTER")
+}
+
+#[cfg(any(not(feature = "nats"), not(feature = "redis"), not(feature = "tcp"),))]
 fn feature_off(feature: &str) -> Error {
     let message =
         format!("The '{feature}' transporter needs the `{feature}` feature of moleculer-rs.");
@@ -136,10 +137,6 @@ macro_rules! transporter {
 
 transporter!(nats, "nats", url => crate::nats::Nats::new(url));
 transporter!(redis, "redis", url => crate::redis::Redis::new(url));
-transporter!(mqtt, "mqtt", url => crate::mqtt::Mqtt::new(url));
-transporter!(amqp, "amqp", url => crate::amqp::Amqp::new(url));
-transporter!(amqp10, "amqp10", url => crate::amqp10::Amqp10::new(url));
-transporter!(kafka, "kafka", url => crate::kafka::Kafka::new(url));
 transporter!(tcp, "tcp", url => crate::tcp::Tcp::new(tcp_options(url)));
 
 /// `tcp://` uses UDP discovery; `tcp://host:port/nodeID,...` lists the nodes instead.
