@@ -1,4 +1,4 @@
-//! The publishing connection. `redis-rs` does not reconnect when a command times out, so a
+//! The connections that send commands (publisher, discoverer). `redis-rs` does not reconnect when a command times out, so a
 //! half-open connection is replaced here once it stops answering.
 
 use std::{
@@ -89,7 +89,7 @@ impl Source {
     }
 }
 
-/// The current publishing connection, shared with the task that replaces it.
+/// The current connection for publishing or discovery, shared with the task that replaces it.
 #[derive(Clone)]
 pub(crate) struct Publisher(Arc<Mutex<Conn>>);
 
@@ -106,6 +106,14 @@ impl Publisher {
         self.slot().clone()
     }
 
+    /// The connection to one server; `None` for a cluster.
+    pub fn single(&self) -> Option<ConnectionManager> {
+        match self.conn() {
+            Conn::Single(c) => Some(c),
+            Conn::Cluster(_) => None,
+        }
+    }
+
     pub async fn publish(&self, topic: String, data: Vec<u8>) -> RedisResult<()> {
         let mut cmd = redis::cmd("PUBLISH");
         cmd.arg(topic).arg(data);
@@ -119,10 +127,10 @@ impl Publisher {
     pub async fn keep_alive(self, source: Source) {
         loop {
             unanswering(self.conn()).await;
-            tracing::warn!("Redis publisher does not answer, replacing it");
+            tracing::warn!("Redis does not answer, replacing the connection");
             match source.open().await {
                 Ok(conn) => *self.slot() = conn,
-                Err(err) => tracing::warn!(%err, "unable to replace the Redis publisher"),
+                Err(err) => tracing::warn!(%err, "unable to replace the Redis connection"),
             }
         }
     }

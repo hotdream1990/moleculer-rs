@@ -13,7 +13,11 @@ use redis::aio::ConnectionManager;
 use serde_json::{Value, json};
 use tokio::{sync::Notify, task::JoinHandle};
 
-use crate::{open_client, redis_error};
+use crate::{
+    open_client,
+    publisher::{Conn, Publisher, Source},
+    redis_error,
+};
 
 /// INFO keys live this long and get the time back every round (JS: 30 min, refreshed every 20 min).
 const INFO_TTL: Duration = Duration::from_secs(30 * 60);
@@ -41,7 +45,7 @@ pub struct RedisDiscoverer<T> {
 }
 
 /// The discovery task, with what `disconnect` needs to clean up.
-type Running = (JoinHandle<()>, Keys, ConnectionManager);
+type Running = (JoinHandle<()>, Keys, Publisher);
 
 impl<T> RedisDiscoverer<T> {
     /// Discovers through the Redis at `url`, e.g. `redis://localhost:6379`.
@@ -133,11 +137,16 @@ impl<T: Transporter> Transporter for RedisDiscoverer<T> {
             }
             // Before the transporter: a failed attempt is tried again, and the wrapped
             // transporter must not be connected twice.
-            let conn = ConnectionManager::new(client?).await.map_err(redis_error)?;
+            let client = client?;
+            let conn = ConnectionManager::new(client.clone())
+                .await
+                .map_err(redis_error)?;
             inner.await?;
+            let link = Publisher::new(Conn::Single(conn.clone()));
             let keys = Keys::new(&cluster);
             let round = Round {
-                conn: conn.clone(),
+                conn,
+                link: link.clone(),
                 cluster,
                 keys: keys.clone(),
                 full_check,
@@ -146,8 +155,14 @@ impl<T: Transporter> Transporter for RedisDiscoverer<T> {
                 timeout,
                 state: State::default(),
             };
-            let task = tokio::spawn(round.run(wake, every));
-            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((task, keys, conn));
+            let keeping = link.clone().keep_alive(Source::Single(Box::new(client)));
+            let task = tokio::spawn(async move {
+                tokio::select! {
+                    () = round.run(wake, every) => {}
+                    () = keeping => {}
+                }
+            });
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((task, keys, link));
             Ok(())
         })
     }
@@ -165,8 +180,11 @@ impl<T: Transporter> Transporter for RedisDiscoverer<T> {
         let running = self.task.lock().unwrap_or_else(|e| e.into_inner()).take();
         let inner = self.inner.disconnect();
         Box::pin(async move {
-            if let Some((task, keys, mut conn)) = running {
+            if let Some((task, keys, link)) = running {
                 task.abort();
+                let Some(mut conn) = link.single() else {
+                    return inner.await;
+                };
                 // As JS `localNodeDisconnected`: remove the INFO key and this instance's beats.
                 let clean = async {
                     // The node ID is free text, so its glob characters must match as they are.
@@ -230,6 +248,8 @@ struct State {
 /// One heartbeat round, as JS `sendHeartbeat` and `collectOnlineNodes`.
 struct Round {
     conn: ConnectionManager,
+    /// Where `conn` is taken from each round: a dead one is replaced there.
+    link: Publisher,
     cluster: Cluster,
     keys: Keys,
     full_check: u32,
@@ -268,6 +288,9 @@ impl Round {
     }
 
     async fn once(&mut self) -> Result<()> {
+        if let Some(conn) = self.link.single() {
+            self.conn = conn;
+        }
         let mut info = self.cluster.local_info();
         let seq = info["seq"].as_u64().unwrap_or(0);
         // The INFO key is also written again when Redis lost it (a restart without persistence),
