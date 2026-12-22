@@ -41,7 +41,7 @@ mod types;
 
 pub use local::LocalStorage;
 pub use storage::{
-    ObjectReader, Storage, StorageFuture, check_key, inline_disposition, not_found, storage_error,
-    unavailable, unsupported,
+    ObjectReader, Storage, StorageFuture, check_key, encode_key, inline_disposition, not_found,
+    storage_error, unavailable, unsupported,
 };
 pub use types::{ListOptions, ObjectHead, ObjectInfo, ObjectList, ObjectOptions, SignedRequest};

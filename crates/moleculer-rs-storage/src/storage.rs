@@ -100,7 +100,8 @@ pub trait Storage: Send + Sync {
     /// Deletes the object; it is not an error when there is none.
     fn delete<'a>(&'a self, key: &'a str) -> StorageFuture<'a, ()>;
 
-    /// The public address of the object.
+    /// The public address of the object, with the key percent-encoded
+    /// ([`encode_key`]), so pass the key as it is, not encoded.
     fn url(&self, key: &str) -> String;
 
     /// An address that lets anyone who has it download the object for `ttl`, for a storage that
@@ -140,6 +141,20 @@ pub fn check_key(key: &str) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// A key as part of a URL: every byte is percent-encoded but the unreserved ones of RFC 3986 and
+/// the `/` between segments. For the [`url`](Storage::url) of a [`Storage`] of your own.
+pub fn encode_key(key: &str) -> String {
+    let mut out = String::with_capacity(key.len());
+    for byte in key.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 /// The error for an object that is not there.
