@@ -124,7 +124,10 @@ struct GateState {
 impl Gate {
     fn new(opts: &Bulkhead, event: bool, name: &Arc<str>, service: &Arc<str>) -> Self {
         Self(Arc::new(GateState {
-            slots: Arc::new(Semaphore::new(opts.concurrency.max(1))),
+            // The semaphore panics above its maximum, e.g. on `usize::MAX` for no limit.
+            slots: Arc::new(Semaphore::new(
+                opts.concurrency.clamp(1, Semaphore::MAX_PERMITS),
+            )),
             queued: AtomicUsize::new(0),
             inflight: AtomicUsize::new(0),
             max_queue: opts.max_queue_size,
