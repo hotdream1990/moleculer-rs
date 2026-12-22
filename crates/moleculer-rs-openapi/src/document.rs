@@ -170,7 +170,10 @@ fn shape_of(path: &str) -> String {
 }
 
 fn rename(operation: &mut Value, from: &[String], to: &[String]) {
-    let Some(parameters) = operation["parameters"].as_array_mut() else {
+    let Some(parameters) = operation
+        .get_mut("parameters")
+        .and_then(Value::as_array_mut)
+    else {
         return;
     };
     // A path parameter the path does not have would make the document invalid.
