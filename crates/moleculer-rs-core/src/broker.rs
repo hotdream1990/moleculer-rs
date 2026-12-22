@@ -3,7 +3,7 @@
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -177,6 +177,8 @@ pub(crate) struct Inner {
     /// Set once services are unpublished on `stop`: requests from other nodes are refused and
     /// their events dropped, as Moleculer's `broker.stopping`.
     pub stopping: AtomicBool,
+    /// Counts `stop` calls, so a `start` that one of them overtakes gives up.
+    pub stops: AtomicU64,
     /// `true` once `stop` has finished; what [`ServiceBroker::run`] waits for.
     pub stopped: watch::Sender<bool>,
     /// Why the broker stopped itself, when it did (a nodeID conflict).

@@ -288,6 +288,10 @@ impl Transit {
             self.publish(Discover, None, &self.header(broker)).await?;
             tokio::time::sleep(DISCOVER_WAIT).await;
             broker.first_ping().await;
+            // A `stop` meanwhile may be done already: no timers must outlive it.
+            if *self.interrupt.borrow() {
+                return Err(connect_interrupted());
+            }
             lock(&self.tasks).push(nodes::spawn_timers(broker));
         }
         self.set_gauges(1.0, 1.0);
@@ -307,7 +311,10 @@ impl Transit {
         let mut interrupt = self.interrupt.subscribe();
         loop {
             let attempt = self.tx.connect(subscriptions.clone(), incoming.clone());
+            // `biased`: a `stop` already asked for wins over a transporter that is ready.
             let err = tokio::select! {
+                biased;
+                () = interrupted(&mut interrupt) => return Err(connect_interrupted()),
                 result = attempt => match result {
                     Ok(()) => {
                         self.opened.store(true, Ordering::Release);
@@ -315,7 +322,6 @@ impl Transit {
                     }
                     Err(err) => err,
                 },
-                () = interrupted(&mut interrupt) => return Err(connect_interrupted()),
             };
             tracing::warn!(%err, "connection to the transporter is failed");
             if !retry {
