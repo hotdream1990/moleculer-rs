@@ -136,7 +136,7 @@ impl Codec for CompressionCodec {
 /// Reads at most `max + 1` bytes, so an oversized packet stops there and fails.
 fn inflate(decoder: impl Read, out: &mut Vec<u8>, max: usize) -> Result<(), CodecError> {
     decoder
-        .take(max as u64 + 1)
+        .take((max as u64).saturating_add(1))
         .read_to_end(out)
         .map_err(|e| CodecError::Failed(e.to_string()))?;
     match out.len() > max {
