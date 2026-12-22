@@ -13,7 +13,9 @@ pub(crate) fn operation(
     let mut properties = Map::new();
     let mut required = Vec::new();
     let empty = Map::new();
-    let fields = params.as_object().unwrap_or(&empty);
+    // `$$root`: the params are one rule, the body itself.
+    let root = params["$$root"] == true;
+    let fields = params.as_object().filter(|_| !root).unwrap_or(&empty);
     for name in path_names {
         let rule = fields.get(name);
         let mut schema = rule.map_or_else(|| json!({ "type": "string" }), schema);
@@ -50,7 +52,14 @@ pub(crate) fn operation(
     if !parameters.is_empty() {
         out.insert("parameters".into(), parameters.into());
     }
-    let required_any = !required.is_empty();
+    let whole = (root && body && upload.is_none()).then(|| {
+        let mut rule = params.clone();
+        if let Some(rule) = rule.as_object_mut() {
+            rule.remove("$$root");
+        }
+        (schema(&rule), !optional(&rule))
+    });
+    let required_any = !required.is_empty() || whole.as_ref().is_some_and(|w| w.1);
     let content = match upload {
         Some("stream") => Some(json!({
             "application/octet-stream": { "schema": { "type": "string", "format": "binary" } }
@@ -67,7 +76,7 @@ pub(crate) fn operation(
             let strict = fields.get("$$strict").is_some_and(|s| s == true);
             Some(json!({ "application/json": { "schema": object(properties, required, strict) } }))
         }
-        None => None,
+        None => whole.map(|(schema, _)| json!({ "application/json": { "schema": schema } })),
     };
     if let Some(content) = content {
         let mut request = json!({ "content": content });

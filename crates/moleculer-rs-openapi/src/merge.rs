@@ -26,6 +26,8 @@ pub(crate) struct Operation {
     fields: Map<String, Value>,
     responses: Map<String, Value>,
     components: Map<String, Value>,
+    /// Keys set to `false`, so nothing generated brings them back.
+    removed: Vec<String>,
     /// Tags given as objects, for the root of the document.
     pub tags: Vec<Value>,
 }
@@ -45,9 +47,11 @@ impl Operation {
                 "tags" => self.add_tags(value),
                 _ if *value == false && !matches!(key.as_str(), "deprecated") => {
                     self.fields.remove(key);
+                    self.removed.push(key.clone());
                 }
                 _ if value.is_null() => {}
                 _ => {
+                    self.removed.retain(|k| k != key);
                     self.fields.insert(key.clone(), value.clone());
                 }
             }
@@ -111,32 +115,31 @@ impl Operation {
         mut generated: Map<String, Value>,
         action: &str,
         service: &str,
-    ) -> (Value, Value) {
+    ) -> (Value, Value, Vec<Value>) {
         let mut parameters = match generated.remove("parameters") {
             Some(Value::Array(list)) => list,
             _ => Vec::new(),
         };
-        for (key, location) in [("pathParameters", "path"), ("queryParameters", "query")] {
-            let Some(Value::Array(own)) = self.fields.remove(key) else {
-                continue;
-            };
-            parameters.retain(|p| p["in"] != location);
-            for mut p in own {
-                if p["$ref"].is_null() {
-                    p["in"] = location.into();
-                }
-                parameters.push(p);
-            }
+        let removed = |key: &str| self.removed.iter().any(|k| k == key);
+        if removed("parameters") {
+            parameters.clear();
+        }
+        parameters.retain(|p| !(p["in"] == "query" && removed("queryParameters")));
+        // `queryParameters` stands for all of them; a path parameter cannot go missing, so
+        // only the ones named are replaced.
+        if let Some(Value::Array(own)) = self.fields.remove("queryParameters") {
+            parameters.retain(|p| p["in"] != "query");
+            replace(&mut parameters, own, Some("query"));
+        }
+        if let Some(Value::Array(own)) = self.fields.remove("pathParameters") {
+            replace(&mut parameters, own, Some("path"));
         }
         if let Some(Value::Array(own)) = self.fields.remove("parameters") {
-            for p in own {
-                parameters.retain(|g| {
-                    p["name"].is_null() || g["name"] != p["name"] || g["in"] != p["in"]
-                });
-                parameters.push(p);
-            }
+            replace(&mut parameters, own, None);
         }
-        if let Some(body) = generated.remove("requestBody") {
+        if let Some(body) = generated.remove("requestBody")
+            && !removed("requestBody")
+        {
             self.fields.entry("requestBody").or_insert(body);
         }
         let mut op = self.fields;
@@ -161,7 +164,29 @@ impl Operation {
         }
         op.insert("responses".into(), Value::Object(self.responses));
         op.insert("x-moleculer-action".into(), action.into());
-        (Value::Object(op), Value::Object(self.components))
+        (Value::Object(op), Value::Object(self.components), self.tags)
+    }
+}
+
+/// Adds the parameters written in an `openapi` object over those of the same name and place.
+fn replace(parameters: &mut Vec<Value>, own: Vec<Value>, location: Option<&str>) {
+    for mut p in own {
+        if !p.is_object() {
+            continue;
+        }
+        if p["$ref"].is_null() {
+            if let Some(location) = location {
+                p["in"] = location.into();
+            }
+            if p["in"] == "path" {
+                p["required"] = true.into();
+            }
+            parameters.retain(|g| g["name"] != p["name"] || g["in"] != p["in"]);
+            if p["schema"].is_null() && p["content"].is_null() {
+                p["schema"] = json!({ "type": "string" });
+            }
+        }
+        parameters.push(p);
     }
 }
 

@@ -63,6 +63,7 @@ pub(crate) async fn generate(options: &OpenApi, broker: &ServiceBroker) -> Resul
 
     let mut paths: Map<String, Value> = Map::new();
     let mut tags = Vec::new();
+    let mut objects = base.tags.clone();
     let mut servers = doc["servers"].as_array().cloned().unwrap_or_default();
     for (gateway, settings) in gateways {
         // The public address of a gateway, `settings.openapi.server` as in the Node.js package.
@@ -100,6 +101,12 @@ pub(crate) async fn generate(options: &OpenApi, broker: &ServiceBroker) -> Resul
                 continue;
             };
             let (path, path_names) = routes::template(alias["fullPath"].as_str().unwrap_or("/"));
+            // OpenAPI has one template per shape: later aliases take the names of the first.
+            let shape = shape_of(&path);
+            let (path, renamed) = match paths.keys().find(|p| shape_of(p) == shape) {
+                Some(first) => (first.clone(), routes::names(first)),
+                None => (path, path_names.clone()),
+            };
             let method = alias["methods"]
                 .as_str()
                 .unwrap_or("*")
@@ -125,7 +132,10 @@ pub(crate) async fn generate(options: &OpenApi, broker: &ServiceBroker) -> Resul
                     BODY_METHODS.contains(&method),
                     route.upload,
                 );
-                let (operation, used) = op.finish(generated, action, target.service_name);
+                let (mut operation, used, declared) =
+                    op.finish(generated, action, target.service_name);
+                rename(&mut operation, &path_names, &renamed);
+                objects.extend(declared);
                 merge::merge_components(&mut components, used);
                 for name in operation["tags"].as_array().into_iter().flatten() {
                     if !tags.contains(name) {
@@ -140,9 +150,36 @@ pub(crate) async fn generate(options: &OpenApi, broker: &ServiceBroker) -> Resul
     if !servers.is_empty() {
         doc["servers"] = servers.into();
     }
-    merge::root_tags(&mut doc, &base.tags, &tags);
+    merge::root_tags(&mut doc, &objects, &tags);
     doc["openapi"] = "3.1.0".into();
     doc["paths"] = Value::Object(paths);
     doc["components"] = Value::Object(components);
     Ok(doc)
+}
+
+/// The path with its parameter names left out.
+fn shape_of(path: &str) -> String {
+    let mut inside = false;
+    path.chars()
+        .filter(|&c| {
+            let keep = !inside || c == '}';
+            inside = (inside || c == '{') && c != '}';
+            keep
+        })
+        .collect()
+}
+
+fn rename(operation: &mut Value, from: &[String], to: &[String]) {
+    let Some(parameters) = operation["parameters"].as_array_mut() else {
+        return;
+    };
+    // A path parameter the path does not have would make the document invalid.
+    let known = |p: &Value| from.iter().any(|name| p["name"] == name.as_str());
+    parameters.retain(|p| p["in"] != "path" || known(p));
+    for p in parameters.iter_mut().filter(|p| p["in"] == "path") {
+        let at = from.iter().position(|name| p["name"] == name.as_str());
+        if let Some(new) = at.and_then(|i| to.get(i)) {
+            p["name"] = new.as_str().into();
+        }
+    }
 }

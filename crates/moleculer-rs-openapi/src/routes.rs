@@ -35,8 +35,20 @@ pub(crate) fn config(settings: &Value, alias: &Value) -> Option<Config> {
     let method = alias["methods"].as_str().unwrap_or("*");
     let path = segments(alias["path"].as_str().unwrap_or_default());
     for (key, value) in route["aliases"].as_object().into_iter().flatten() {
-        let (verb, key_path) = key.split_once(' ').unwrap_or(("*", key));
-        if !verb.eq_ignore_ascii_case(method) || segments(key_path) != path {
+        let mut words = key.split_whitespace();
+        let (verb, key_path) = match (words.next(), words.next()) {
+            (Some(verb), Some(path)) => (verb, path),
+            (path, _) => ("*", path.unwrap_or_default()),
+        };
+        let key_path = segments(key_path);
+        // `REST posts` lists as `posts` and `posts/:id` with their methods.
+        let matches = if verb.eq_ignore_ascii_case("REST") {
+            path.strip_prefix(&key_path[..])
+                .is_some_and(|rest| matches!(rest, [] | [":id"]))
+        } else {
+            verb.eq_ignore_ascii_case(method) && key_path == path
+        };
+        if !matches {
             continue;
         }
         // `"multipart:users.avatar"`, `{ type, action, openapi }`, or a chain ending in one.
@@ -84,7 +96,31 @@ pub(crate) fn template(full: &str) -> (String, Vec<String>) {
         path.push_str(&name);
         path.push('}');
         names.push(name);
+        // A pattern of the parameter and its modifier are not part of the path.
+        if chars.peek() == Some(&'(') {
+            let mut depth = 0;
+            for c in chars.by_ref() {
+                depth += match c {
+                    '(' => 1,
+                    ')' => -1,
+                    _ => 0,
+                };
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+        while chars.next_if(|c| matches!(c, '?' | '+' | '*')).is_some() {}
     }
     let path = format!("/{}", segments(&path).join("/"));
     (path, names)
+}
+
+/// The parameter names of a path written by [`template`].
+pub(crate) fn names(path: &str) -> Vec<String> {
+    path.split('{')
+        .skip(1)
+        .filter_map(|part| part.split_once('}'))
+        .map(|(name, _)| name.to_owned())
+        .collect()
 }
