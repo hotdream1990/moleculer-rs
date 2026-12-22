@@ -207,12 +207,12 @@ async fn an_unreachable_database_fails_after_its_retries_as_unavailable() {
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = closed.local_addr().unwrap().port();
     drop(closed);
-    let pg = Pg::new(PgOptions {
-        connect_retries: 2,
-        retry_delay: Duration::from_millis(300),
-        acquire_timeout: Duration::from_millis(500),
-        ..PgOptions::new(format!("postgres://postgres:pw@127.0.0.1:{port}/app"))
-    });
+    let pg = Pg::new(
+        PgOptions::new(format!("postgres://postgres:pw@127.0.0.1:{port}/app"))
+            .connect_retries(2)
+            .retry_delay(Duration::from_millis(300))
+            .acquire_timeout(Duration::from_millis(500)),
+    );
     let started = Instant::now();
     let e = pg.connect().await.unwrap_err();
     assert_eq!((e.code, e.retryable), (503, true), "{e:?}");

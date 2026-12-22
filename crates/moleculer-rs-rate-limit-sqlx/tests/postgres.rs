@@ -91,10 +91,7 @@ async fn a_long_key_and_a_key_with_a_nul_byte_count_and_the_stored_key_stays_sho
 #[tokio::test]
 #[ignore = "needs Postgres, see tests/README.md"]
 async fn a_hit_that_cannot_get_a_connection_lets_the_request_through_or_fails_it() {
-    let small = Pg::new(PgOptions {
-        max_connections: 1,
-        ..PgOptions::new(url())
-    });
+    let small = Pg::new(PgOptions::new(url()).max_connections(1));
     small.connect().await.unwrap();
     let held = small.pool().unwrap().acquire().await.unwrap();
     let make = |closed: bool| {

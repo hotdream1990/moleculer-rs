@@ -279,10 +279,7 @@ async fn a_filter_built_for_a_real_table_selects_the_matching_rows() {
 #[ignore = "needs Postgres, see tests/README.md"]
 async fn services_share_one_pool_and_the_last_stop_closes_it() {
     let name = format!("mrs-test-{}", std::process::id());
-    let pg = Pg::new(PgOptions {
-        application_name: Some(name.clone()),
-        ..PgOptions::new(url())
-    });
+    let pg = Pg::new(PgOptions::new(url()).application_name(name.clone()));
     let mut builder = ServiceBroker::builder().node_id("sqlx-pool");
     for i in 0..8 {
         builder = builder.service(Service::new(format!("s{i}")).mixin(pg.service()));
@@ -356,13 +353,13 @@ async fn an_unknown_database_fails_at_once() {
 
 /// What a connection the server closed does to the next query, with and without the ping.
 async fn after_the_server_closed_the_idle_connection(test_before_acquire: bool) -> (bool, bool) {
-    let pg = Pg::new(PgOptions {
-        max_connections: 1,
-        test_before_acquire,
-        // Every idle connection is pinged, however short it was idle.
-        test_after_idle: None,
-        ..PgOptions::new(url())
-    });
+    let pg = Pg::new(
+        PgOptions::new(url())
+            .max_connections(1)
+            .test_before_acquire(test_before_acquire)
+            // Every idle connection is pinged, however short it was idle.
+            .test_after_idle(None),
+    );
     pg.connect().await.unwrap();
     let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&pg.pool().unwrap())

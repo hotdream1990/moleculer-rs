@@ -30,11 +30,7 @@ async fn open(options: PgOptions) -> (Pg, Pool) {
 }
 
 async fn one() -> (Pg, Pool) {
-    open(PgOptions {
-        max_connections: 1,
-        ..PgOptions::new(url())
-    })
-    .await
+    open(PgOptions::new(url()).max_connections(1)).await
 }
 
 async fn scalar(fast: &Pool, sql: &str) -> i64 {
@@ -305,12 +301,12 @@ async fn a_connection_the_server_closed_is_replaced_after_the_threshold_and_cost
         ),
     ] {
         let name = format!("fast-kill-{}", threshold.map_or(0, |t| t.as_millis()));
-        let (pg, fast) = open(PgOptions {
-            max_connections: 1,
-            test_after_idle: threshold,
-            application_name: Some(name.clone()),
-            ..PgOptions::new(url())
-        })
+        let (pg, fast) = open(
+            PgOptions::new(url())
+                .max_connections(1)
+                .test_after_idle(threshold)
+                .application_name(name.clone()),
+        )
         .await;
         assert_eq!(scalar(&fast, "SELECT 1").await, 1);
         sqlx::query(
@@ -347,11 +343,11 @@ async fn a_connection_the_server_closed_is_replaced_after_the_threshold_and_cost
 #[tokio::test]
 #[ignore = "needs Postgres, see tests/README.md"]
 async fn the_pool_has_at_most_max_connections_and_a_waiter_times_out() {
-    let (pg, fast) = open(PgOptions {
-        max_connections: 2,
-        acquire_timeout: Duration::from_millis(250),
-        ..PgOptions::new(url())
-    })
+    let (pg, fast) = open(
+        PgOptions::new(url())
+            .max_connections(2)
+            .acquire_timeout(Duration::from_millis(250)),
+    )
     .await;
     let slow = |f: Pool| async move { sqlx::query("SELECT pg_sleep(0.6)").execute(&f).await };
     let (a, b) = (
@@ -372,12 +368,12 @@ async fn the_pool_has_at_most_max_connections_and_a_waiter_times_out() {
 #[tokio::test]
 #[ignore = "needs Postgres, see tests/README.md"]
 async fn idle_connections_are_closed_after_idle_timeout_down_to_min_connections() {
-    let (pg, fast) = open(PgOptions {
-        max_connections: 4,
-        min_connections: 1,
-        idle_timeout: Duration::from_millis(300),
-        ..PgOptions::new(url())
-    })
+    let (pg, fast) = open(
+        PgOptions::new(url())
+            .max_connections(4)
+            .min_connections(1)
+            .idle_timeout(Duration::from_millis(300)),
+    )
     .await;
     let queries = (0..4).map(|_| {
         let f = fast.clone();
@@ -488,12 +484,12 @@ async fn the_pool_recovers_when_the_database_goes_away_and_comes_back() {
         proxy.addr.port(),
         options.get_database().unwrap_or("postgres")
     );
-    let (pg, fast) = open(PgOptions {
-        max_connections: 4,
-        acquire_timeout: Duration::from_secs(2),
-        connect_retries: 0,
-        ..PgOptions::new(through)
-    })
+    let (pg, fast) = open(
+        PgOptions::new(through)
+            .max_connections(4)
+            .acquire_timeout(Duration::from_secs(2))
+            .connect_retries(0),
+    )
     .await;
     for _ in 0..4 {
         assert_eq!(scalar(&fast, "SELECT 1").await, 1);
@@ -522,11 +518,7 @@ async fn the_pool_recovers_when_the_database_goes_away_and_comes_back() {
 #[tokio::test]
 #[ignore = "needs Postgres, see tests/README.md"]
 async fn many_tasks_with_dropped_queries_and_partial_reads_always_get_their_own_answer() {
-    let (pg, fast) = open(PgOptions {
-        max_connections: 4,
-        ..PgOptions::new(url())
-    })
-    .await;
+    let (pg, fast) = open(PgOptions::new(url()).max_connections(4)).await;
     let mut tasks = Vec::new();
     for t in 0..16_i64 {
         let (fast, pg) = (fast.clone(), pg.clone());
