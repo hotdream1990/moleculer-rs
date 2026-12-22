@@ -8,7 +8,9 @@ use moleculer_rs_core::Result;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
 
 use crate::{
-    storage::{ObjectReader, Storage, StorageFuture, check_key, not_found, storage_error},
+    storage::{
+        ObjectReader, Storage, StorageFuture, check_key, encode_key, not_found, storage_error,
+    },
     types::{ListOptions, ObjectHead, ObjectList, ObjectOptions, SignedRequest},
 };
 
@@ -270,7 +272,7 @@ impl Storage for LocalStorage {
     }
 
     fn url(&self, key: &str) -> String {
-        format!("{}/{key}", self.base_url)
+        format!("{}/{}", self.base_url, encode_key(key))
     }
 
     fn sign_put<'a>(
