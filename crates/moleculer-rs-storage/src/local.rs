@@ -5,21 +5,22 @@ use std::{
 };
 
 use moleculer_rs_core::Result;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
 
-use crate::storage::{
-    ObjectHead, ObjectOptions, SignedRequest, Storage, StorageFuture, check_key, not_found,
-    storage_error,
+use crate::{
+    storage::{ObjectReader, Storage, StorageFuture, check_key, not_found, storage_error},
+    types::{ListOptions, ObjectHead, ObjectList, ObjectOptions, SignedRequest},
 };
 
-/// Where the files of unfinished uploads go, below the root.
-const STAGING: &str = ".staging";
+/// Where the files with a staging suffix go, below the root.
+pub(crate) const STAGING: &str = ".staging";
 
 /// Files in a directory. The file server (for example the `Assets` of `moleculer-rs-web`) serves
 /// the directory at `base_url`; it does not serve names that start with a dot.
 ///
 /// The directory does not keep [`ObjectOptions`]: the file server decides the type and the
-/// headers from the name.
+/// headers from the name. It cannot sign addresses, so [`sign_put`](Storage::sign_put) gives
+/// `None` and [`sign_get`](Storage::sign_get) fails with `STORAGE_UNSUPPORTED`.
 pub struct LocalStorage {
     root: PathBuf,
     base_url: String,
@@ -34,13 +35,13 @@ impl LocalStorage {
         Self {
             root: root.into(),
             base_url: base_url.into().trim_end_matches('/').to_owned(),
-            staging: vec![".upload".into(), ".part".into()],
+            staging: Vec::new(),
             counter: AtomicU64::new(0),
         }
     }
 
-    /// The key suffixes of unfinished uploads, default `.upload` and `.part`. A key that ends with
-    /// one is stored below `.staging/`, out of reach of the file server, until
+    /// Keeps unfinished uploads away from the file server; off by default. A key that ends with
+    /// one of these suffixes (for example `.upload`) is stored below `.staging/` until
     /// [`rename`](Storage::rename) moves it to its final key.
     #[must_use]
     pub fn staging_suffixes<I, S>(mut self, suffixes: I) -> Self
@@ -55,15 +56,35 @@ impl LocalStorage {
     /// Where the object of `key` is on the disk.
     pub fn path(&self, key: &str) -> Result<PathBuf> {
         check_key(key)?;
-        if self
-            .staging
-            .iter()
-            .any(|suffix| key.ends_with(suffix.as_str()))
-        {
+        if self.is_staged(key) {
             Ok(self.root.join(STAGING).join(key))
         } else {
             Ok(self.root.join(key))
         }
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn has_staging(&self) -> bool {
+        !self.staging.is_empty()
+    }
+
+    pub(crate) fn is_staged(&self, key: &str) -> bool {
+        self.staging
+            .iter()
+            .any(|suffix| key.ends_with(suffix.as_str()))
+    }
+
+    async fn open(&self, key: &str) -> Result<tokio::fs::File> {
+        tokio::fs::File::open(self.path(key)?).await.map_err(|err| {
+            if missing(&err) {
+                not_found(key)
+            } else {
+                io(err)
+            }
+        })
     }
 
     /// Puts a copy of the file `source` at `target` the way `put` does: written beside it and
@@ -93,11 +114,11 @@ impl LocalStorage {
     }
 }
 
-fn io(err: std::io::Error) -> moleculer_rs_core::Error {
+pub(crate) fn io(err: std::io::Error) -> moleculer_rs_core::Error {
     storage_error(format!("Cannot use the storage directory: {err}"))
 }
 
-fn missing(err: &std::io::Error) -> bool {
+pub(crate) fn missing(err: &std::io::Error) -> bool {
     err.kind() == std::io::ErrorKind::NotFound
 }
 
@@ -156,6 +177,38 @@ impl Storage for LocalStorage {
         })
     }
 
+    fn get_range<'a>(
+        &'a self,
+        key: &'a str,
+        offset: u64,
+        length: u64,
+    ) -> StorageFuture<'a, Vec<u8>> {
+        Box::pin(async move {
+            let mut file = self.open(key).await?;
+            let mut bytes = Vec::new();
+            if offset < file.metadata().await.map_err(io)?.len() {
+                file.seek(SeekFrom::Start(offset)).await.map_err(io)?;
+                file.take(length)
+                    .read_to_end(&mut bytes)
+                    .await
+                    .map_err(io)?;
+            }
+            Ok(bytes)
+        })
+    }
+
+    fn get_reader<'a>(&'a self, key: &'a str) -> StorageFuture<'a, ObjectReader> {
+        Box::pin(async move { Ok(Box::pin(self.open(key).await?) as ObjectReader) })
+    }
+
+    fn list<'a>(
+        &'a self,
+        prefix: &'a str,
+        options: &'a ListOptions,
+    ) -> StorageFuture<'a, ObjectList> {
+        Box::pin(self.list_page(prefix, options))
+    }
+
     fn download_to<'a>(&'a self, key: &'a str, dest: &'a Path) -> StorageFuture<'a, ()> {
         Box::pin(async move {
             let path = self.path(key)?;
@@ -184,7 +237,7 @@ impl Storage for LocalStorage {
                 .read_to_end(&mut start)
                 .await
                 .map_err(io)?;
-            Ok(Some(ObjectHead { size, start }))
+            Ok(Some(ObjectHead::new(size, start)))
         })
     }
 

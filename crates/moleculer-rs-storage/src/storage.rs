@@ -1,44 +1,22 @@
-use std::{collections::BTreeMap, future::Future, path::Path, pin::Pin, time::Duration};
+use std::{future::Future, path::Path, pin::Pin, time::Duration};
 
 use moleculer_rs_core::{Error, Result};
-use serde::{Deserialize, Serialize};
+use tokio::io::AsyncRead;
+
+use crate::types::{ListOptions, ObjectHead, ObjectList, ObjectOptions, SignedRequest};
 
 /// The future of a [`Storage`] call.
 pub type StorageFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
-/// How an object is stored and served. A bucket keeps these with the object and sends them back;
-/// a directory keeps none of them (the file server decides from the name).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ObjectOptions {
-    /// `Content-Type`.
-    pub content_type: Option<String>,
-    /// `Content-Disposition`, for example from [`inline_disposition`].
-    pub content_disposition: Option<String>,
-    /// `Cache-Control`.
-    pub cache_control: Option<String>,
-}
-
-/// What [`Storage::head`] found.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ObjectHead {
-    /// Size of the object in bytes.
-    pub size: u64,
-    /// Its first bytes, as many as asked for (fewer when the object is shorter): enough to check
-    /// the signature of the content.
-    pub start: Vec<u8>,
-}
-
-/// A request that a browser can send to upload an object without the service in between.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SignedRequest {
-    /// Where to send it (`PUT`).
-    pub url: String,
-    /// Headers it must carry.
-    pub headers: BTreeMap<String, String>,
-}
+/// The content of an object, read as it arrives.
+pub type ObjectReader = Pin<Box<dyn AsyncRead + Send>>;
 
 /// Where files are kept. Every method takes the key of the object; see the crate docs for what
 /// a key is.
+///
+/// [`list`](Self::list), [`get_range`](Self::get_range), [`get_reader`](Self::get_reader) and
+/// [`sign_get`](Self::sign_get) have a default that fails with `STORAGE_UNSUPPORTED` (501), for
+/// a storage that cannot do them.
 pub trait Storage: Send + Sync {
     /// Stores `body` under `key`, replacing what is there.
     fn put<'a>(
@@ -50,6 +28,35 @@ pub trait Storage: Send + Sync {
 
     /// The whole object, in memory: for small ones.
     fn get<'a>(&'a self, key: &'a str) -> StorageFuture<'a, Vec<u8>>;
+
+    /// Up to `length` bytes of the object from byte `offset`: fewer when the object ends first,
+    /// none when `offset` is at or past its end.
+    fn get_range<'a>(
+        &'a self,
+        key: &'a str,
+        offset: u64,
+        length: u64,
+    ) -> StorageFuture<'a, Vec<u8>> {
+        let _ = (key, offset, length);
+        Box::pin(async { Err(unsupported("a ranged read")) })
+    }
+
+    /// The whole object as a stream, so a large one is not in memory.
+    fn get_reader<'a>(&'a self, key: &'a str) -> StorageFuture<'a, ObjectReader> {
+        let _ = key;
+        Box::pin(async { Err(unsupported("a streamed read")) })
+    }
+
+    /// One page of the objects whose key starts with `prefix` (empty for all), in the byte order
+    /// of the keys. The prefix is plain text, not a directory: `a/b` also matches `a/bc`.
+    fn list<'a>(
+        &'a self,
+        prefix: &'a str,
+        options: &'a ListOptions,
+    ) -> StorageFuture<'a, ObjectList> {
+        let _ = (prefix, options);
+        Box::pin(async { Err(unsupported("listing")) })
+    }
 
     /// Copies the object to the file `dest`, as a stream, so a large object is not in memory.
     fn download_to<'a>(&'a self, key: &'a str, dest: &'a Path) -> StorageFuture<'a, ()>;
@@ -96,6 +103,13 @@ pub trait Storage: Send + Sync {
     /// The public address of the object.
     fn url(&self, key: &str) -> String;
 
+    /// An address that lets anyone who has it download the object for `ttl`, for a storage that
+    /// is not public.
+    fn sign_get<'a>(&'a self, key: &'a str, ttl: Duration) -> StorageFuture<'a, String> {
+        let _ = (key, ttl);
+        Box::pin(async { Err(unsupported("a signed download address")) })
+    }
+
     /// A request for a browser to upload the object under `key` within `ttl`, or `None` when this
     /// storage cannot take a direct upload and the bytes must go through the service.
     fn sign_put<'a>(
@@ -141,6 +155,15 @@ pub fn storage_error(message: impl Into<String>) -> Error {
 /// The error for a storage that cannot be reached or is busy: a retry can help.
 pub fn unavailable(message: impl Into<String>) -> Error {
     Error::retryable_error(message, 503, "STORAGE_UNAVAILABLE")
+}
+
+/// The error for an operation that this storage does not have.
+pub fn unsupported(operation: &str) -> Error {
+    Error::new(
+        format!("This storage does not support {operation}"),
+        501,
+        "STORAGE_UNSUPPORTED",
+    )
 }
 
 /// A `Content-Disposition` value that shows the object inline under the name `name`: an ASCII

@@ -7,8 +7,7 @@ categories = ["network-programming", "asynchronous"]
 # Own version, not the workspace one: a crate is raised only when it changes.
 version = "0.2.0"
 edition.workspace = true
-# aws-sdk-s3 needs a newer Rust than the rest of the workspace (1.91): this crate and the
-# `storage-s3` feature of the facade need 1.94.1.
+# aws-sdk-s3 needs a newer Rust than the rest of the workspace (1.91): this crate needs 1.94.1.
 rust-version = "1.94.1"
 license.workspace = true
 authors.workspace = true
