@@ -4,7 +4,8 @@
 //! transaction that rolls back, and nothing is lost when the process stops between the commit
 //! and the delivery.
 //!
-//! Use it through the `moleculer-rs` crate (`outbox-sqlx` feature).
+//! It is a crate of its own: add `moleculer-rs-outbox-sqlx` next to `moleculer-rs` and
+//! `use moleculer_rs_outbox_sqlx`.
 //!
 //! ```no_run
 //! use moleculer_rs_core::{Service, json};
@@ -20,7 +21,7 @@
 //!     .worker()
 //!     .topic("mail", |message, _broker| async move {
 //!         // send message.payload by SMTP...
-//!         Ok(Delivery::Sent)
+//!         Ok(Delivery::sent())
 //!     })
 //!     .emit_events();
 //! // The worker opens the database too; the service needs no other mixin for it.
@@ -29,7 +30,7 @@
 //! // In a handler: the message is stored with the data, or not at all.
 //! let mut tx = pg.begin().await?;
 //! // ... your INSERTs on `&mut *tx` ...
-//! outbox.enqueue(&mut *tx, "course.created", json!({ "id": 1 })).await?;
+//! outbox.enqueue(&mut *tx, "order.placed", json!({ "id": 1 })).await?;
 //! tx.commit().await?;
 //! # let _ = service;
 //! # Ok(())
@@ -37,11 +38,13 @@
 //! ```
 
 mod columns;
+mod delivery;
 mod outbox;
 mod requeue;
 mod worker;
 
 pub use columns::{Columns, IdType};
+pub use delivery::{Clear, Delivery, Message};
 pub use outbox::Outbox;
 pub use requeue::Requeue;
-pub use worker::{Delivery, Message, Worker};
+pub use worker::Worker;

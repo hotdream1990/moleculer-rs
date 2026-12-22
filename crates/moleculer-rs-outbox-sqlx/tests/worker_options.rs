@@ -6,12 +6,17 @@ use std::{
 };
 
 use moleculer_rs_core::{Service, ServiceBroker};
-use moleculer_rs_outbox_sqlx::{Delivery, Requeue, Worker};
+use moleculer_rs_outbox_sqlx::{Clear, Delivery, Requeue, Worker};
 use moleculer_rs_sqlx::{Pg, sqlx};
 use sqlx::Row;
 
 mod common;
 use common::{count, eventually, flat_table, insert_mail, sleep};
+
+/// Empties a `NOT NULL` text column of the flat table.
+fn empty(column: &str) -> Clear {
+    Clear::to(column, "''")
+}
 
 fn broker(id: &str, worker: Worker) -> ServiceBroker {
     ServiceBroker::builder()
@@ -50,7 +55,7 @@ async fn topics_nobody_handles_are_reported_and_a_default_topic_takes_them() {
             let log = log.clone();
             async move {
                 log.lock().unwrap().push((msg.topic, tag));
-                Ok(Delivery::Sent)
+                Ok(Delivery::sent())
             }
         }
     };
@@ -157,19 +162,19 @@ async fn a_handler_empties_chosen_columns_in_the_same_update_that_marks_the_mess
     let worker = outbox
         .worker()
         .poll(Duration::from_millis(50))
-        .blank_on_skip(["html_body"])
+        .clear_on_skip([empty("html_body")])
         .topic("sent_blank", |_, _| async {
-            Ok(Delivery::sent().blank(["html_body"]))
+            Ok(Delivery::sent().clear([empty("html_body")]))
         })
         .topic("skip_blank", |_, _| async {
-            Ok(Delivery::skip("expired").blank(["text_body"]))
+            Ok(Delivery::skip("expired").clear([empty("text_body")]))
         })
         .topic("fail_blank", |_, _| async {
             Ok(Delivery::fail("no mailbox")
-                .blank(["html_body"])
-                .blank(["text_body"]))
+                .clear([empty("html_body")])
+                .clear([empty("text_body")]))
         })
-        .topic("sent_plain", |_, _| async { Ok(Delivery::Sent) })
+        .topic("sent_plain", |_, _| async { Ok(Delivery::sent()) })
         .topic("skip_plain", |_, _| async { Ok(Delivery::skip("expired")) });
     let node = broker("blank-1", worker);
     node.start().await.unwrap();
@@ -190,7 +195,7 @@ async fn a_handler_empties_chosen_columns_in_the_same_update_that_marks_the_mess
         bodies("sent_blank").await,
         ("sent".into(), none.clone(), full_text.clone())
     );
-    // A skipped mail loses what the handler says and what `blank_on_skip` says.
+    // A skipped mail loses what the handler says and what `clear_on_skip` says.
     assert_eq!(
         bodies("skip_blank").await,
         ("skipped".into(), none.clone(), none.clone())
@@ -257,7 +262,7 @@ async fn claim_where_takes_only_matching_rows_and_leaves_the_others_untouched() 
         .poll(Duration::from_millis(50))
         .claim_where("o.to_email NOT LIKE '%@blocked.test'")
         .claim_where("o.subject <> 'hold'")
-        .topic("welcome", |_, _| async { Ok(Delivery::Sent) });
+        .topic("welcome", |_, _| async { Ok(Delivery::sent()) });
     let node = broker("claim-where-1", worker);
     node.start().await.unwrap();
     eventually("the matching mail is sent", || async {
@@ -280,7 +285,7 @@ async fn claim_where_takes_only_matching_rows_and_leaves_the_others_untouched() 
         .worker()
         .poll(Duration::from_millis(50))
         .claim_where("o.subject = 'hold'")
-        .topic("welcome", |_, _| async { Ok(Delivery::Sent) });
+        .topic("welcome", |_, _| async { Ok(Delivery::sent()) });
     let node = broker("claim-where-2", worker);
     node.start().await.unwrap();
     eventually("the held mail is sent", || async {
@@ -490,7 +495,7 @@ async fn skip_where_finishes_the_pending_messages_that_claim_where_would_leave_f
         (&other_topic, "pending", 0, "other"), // a topic this worker does not take
     ] {
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE {table} SET subject = 'expired', status = $2, attempts = $3, template_key = $4,
+            "UPDATE {table} SET subject = 'expired', status = $2, attempts = $3, kind = $4,
                next_attempt_at = now() + interval '1 hour' WHERE id = $1::uuid"
         )))
         .bind(id)
@@ -506,8 +511,8 @@ async fn skip_where_finishes_the_pending_messages_that_claim_where_would_leave_f
         .poll(Duration::from_millis(50))
         .claim_where("o.subject <> 'expired'")
         .skip_where("o.subject = 'expired'", "the link has expired")
-        .blank_on_skip(["html_body", "text_body"])
-        .topic("welcome", |_, _| async { Ok(Delivery::Sent) });
+        .clear_on_skip(["html_body", "text_body"].map(empty))
+        .topic("welcome", |_, _| async { Ok(Delivery::sent()) });
     let node = broker("skip-where-1", worker);
     node.start().await.unwrap();
     eventually("the expired mails are skipped", || async {

@@ -49,7 +49,7 @@ impl Outbox {
         self
     }
 
-    /// Uses another table, e.g. `mail_outbox` or `app.outbox`.
+    /// Uses another table, e.g. `notifications` or `app.outbox`.
     ///
     /// # Panics
     ///
