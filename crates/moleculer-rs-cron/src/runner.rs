@@ -146,10 +146,10 @@ async fn run(
                 } else {
                     let now = Utc::now().with_timezone(zone);
                     match expression.find_next_occurrence(&now, false) {
-                        Ok(next) => (
-                            (next - now).to_std().unwrap_or_default(),
-                            next.timestamp_millis().max(0) as u64,
-                        ),
+                        Ok(next) => {
+                            let slot = next.timestamp_millis().max(0) as u64;
+                            ((next - now).to_std().unwrap_or_default(), slot)
+                        }
                         Err(err) => {
                             tracing::error!("job '{}' has no next run, it ends: {err}", job.name);
                             return;

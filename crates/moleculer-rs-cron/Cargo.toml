@@ -15,8 +15,9 @@ repository.workspace = true
 [dependencies]
 moleculer-rs-core.workspace = true
 chrono.workspace = true
-chrono-tz = "0.10"
 croner = "5.1"
+# Time zones, with its own copy of the database for hosts without one.
+jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
 tokio.workspace = true
 tracing.workspace = true
 
