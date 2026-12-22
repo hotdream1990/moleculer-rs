@@ -4,6 +4,22 @@ use moleculer_rs_core::{Map, Value, json};
 
 const JSON: &str = "application/json";
 
+/// The fields of an operation object; `x-` extensions are allowed too. Root keys such as
+/// `info` in a gateway's `settings.openapi` are not for an operation.
+const FIELDS: [&str; 11] = [
+    "tags",
+    "summary",
+    "description",
+    "externalDocs",
+    "operationId",
+    "parameters",
+    "requestBody",
+    "callbacks",
+    "deprecated",
+    "security",
+    "servers",
+];
+
 /// An operation being collected.
 #[derive(Default, Clone)]
 pub(crate) struct Operation {
@@ -124,6 +140,7 @@ impl Operation {
             self.fields.entry("requestBody").or_insert(body);
         }
         let mut op = self.fields;
+        op.retain(|key, _| FIELDS.contains(&key.as_str()) || key.starts_with("x-"));
         op.entry("summary").or_insert_with(|| action.into());
         op.entry("tags").or_insert_with(|| json!([service]));
         if !parameters.is_empty() {

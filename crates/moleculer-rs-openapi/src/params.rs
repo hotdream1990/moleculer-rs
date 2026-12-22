@@ -50,6 +50,7 @@ pub(crate) fn operation(
     if !parameters.is_empty() {
         out.insert("parameters".into(), parameters.into());
     }
+    let required_any = !required.is_empty();
     let content = match upload {
         Some("stream") => Some(json!({
             "application/octet-stream": { "schema": { "type": "string", "format": "binary" } }
@@ -69,7 +70,11 @@ pub(crate) fn operation(
         None => None,
     };
     if let Some(content) = content {
-        out.insert("requestBody".into(), json!({ "content": content }));
+        let mut request = json!({ "content": content });
+        if required_any || upload == Some("stream") {
+            request["required"] = true.into();
+        }
+        out.insert("requestBody".into(), request);
     }
     out
 }
@@ -233,8 +238,16 @@ pub(crate) fn schema(rule: &Value) -> Value {
         _ => &[],
     };
     for (from, to) in limits {
-        if !spec[*from].is_null() {
-            out[*to] = spec[*from].clone();
+        // Only the type JSON Schema expects: a RegExp of a Node.js node arrives as `{}`.
+        let value = &spec[*from];
+        let fits = match *to {
+            "pattern" => value.is_string(),
+            "enum" => value.is_array(),
+            "const" => !value.is_null(),
+            _ => value.is_number(),
+        };
+        if fits {
+            out[*to] = value.clone();
         }
     }
     if spec["positive"] == true {

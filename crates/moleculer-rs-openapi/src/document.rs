@@ -63,7 +63,13 @@ pub(crate) async fn generate(options: &OpenApi, broker: &ServiceBroker) -> Resul
 
     let mut paths: Map<String, Value> = Map::new();
     let mut tags = Vec::new();
+    let mut servers = doc["servers"].as_array().cloned().unwrap_or_default();
     for (gateway, settings) in gateways {
+        // The public address of a gateway, `settings.openapi.server` as in the Node.js package.
+        let server = &settings["openapi"]["server"];
+        if server["url"].is_string() && !servers.contains(server) {
+            servers.push(server.clone());
+        }
         let list = match broker
             .call(&format!("{gateway}.listAliases"), Value::Object(Map::new()))
             .await
@@ -131,6 +137,9 @@ pub(crate) async fn generate(options: &OpenApi, broker: &ServiceBroker) -> Resul
         }
     }
 
+    if !servers.is_empty() {
+        doc["servers"] = servers.into();
+    }
     merge::root_tags(&mut doc, &base.tags, &tags);
     doc["openapi"] = "3.1.0".into();
     doc["paths"] = Value::Object(paths);
