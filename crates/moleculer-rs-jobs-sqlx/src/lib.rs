@@ -1,8 +1,9 @@
-//! A Postgres [`JobStore`] for [moleculer-rs](https://github.com/hotdream1990/moleculer-rs): with
-//! the same database, a job started on one node can be read, and counted against the limits, from
-//! every node.
+//! A Postgres [`JobStore`] for `moleculer-rs-jobs`, the tracked background tasks of
+//! [moleculer-rs](https://github.com/hotdream1990/moleculer-rs): with the same database, a job
+//! started on one node can be read, cancelled and counted against the limits from every node. It
+//! is a task store, not a queue.
 //!
-//! Use it through the `moleculer-rs` crate (`jobs-sqlx` feature).
+//! This is a crate of its own: add it next to `moleculer-rs-jobs` and `use moleculer_rs_jobs_sqlx`.
 //!
 //! ```no_run
 //! use std::sync::Arc;
@@ -14,19 +15,22 @@
 //! let pg = Pg::new(PgOptions::new("postgres://localhost/app"));
 //! let jobs = Jobs::new(Arc::new(PgJobStore::new(pg.clone())));
 //! // The database last: it starts first and stops last, around the jobs.
-//! let service = Service::new("transcripts").mixin(jobs.service()).mixin(pg.service());
+//! let service = Service::new("reports").mixin(jobs.service()).mixin(pg.service());
 //! # let _ = service;
 //! ```
 
 use std::{
     sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use moleculer_rs_core::{Error, Result, Value};
 use moleculer_rs_jobs::{Admission, Job, JobError, JobFuture, JobStore, Limits, NewJob, Status};
 use moleculer_rs_sqlx::{DbResultExt, Pg, sqlx};
 use sqlx::{Row, postgres::PgRow};
+
+/// How long a running job whose lease ran out is kept, for `fail_node` to report it.
+const ORPHAN_KEEP: &str = "interval '1 day'";
 
 /// Expired jobs are deleted when a job is created and none was deleted for this long (and when
 /// the service starts), so a result does not stay in the table for days on a quiet service.
@@ -67,10 +71,11 @@ impl PgJobStore {
         self
     }
 
-    /// Creates the table and its indexes if they are not there, and adds the column `meta` to a
-    /// table made by version 0.1. The service of [`Jobs`](moleculer_rs_jobs::Jobs) does it when it
-    /// starts when the table or the column is missing; call it yourself to do it at another time.
-    /// A table made by a migration needs `meta jsonb`.
+    /// Creates the table and its indexes if they are not there, and brings a table of an earlier
+    /// version up to date (the columns `meta` and `progress` are added, `owner` may be null). The
+    /// service of [`Jobs`](moleculer_rs_jobs::Jobs) does it when it starts when the table or a
+    /// column is missing; call it yourself to do it at another time. A table made by a migration
+    /// needs `meta jsonb`, `progress jsonb` and a nullable `owner`.
     pub async fn ensure_table(&self) -> Result<()> {
         // The SQL of this store is built with `format!` from the table name, which `table`
         // checked as a plain identifier, and every value is a bind: that is why it is given to
@@ -81,10 +86,11 @@ impl PgJobStore {
                 "CREATE TABLE IF NOT EXISTS {t} (
                    id text PRIMARY KEY,
                    kind text NOT NULL,
-                   owner text NOT NULL,
+                   owner text,
                    node_id text NOT NULL,
                    meta jsonb,
                    status text NOT NULL DEFAULT 'running',
+                   progress jsonb,
                    result jsonb,
                    error_code text,
                    error_message text,
@@ -99,8 +105,11 @@ impl PgJobStore {
                 "CREATE INDEX IF NOT EXISTS {index}_node ON {t} (node_id) WHERE status = 'running'"
             ),
             format!("CREATE INDEX IF NOT EXISTS {index}_expires ON {t} (expires_at)"),
-            // A table of version 0.1 has no `meta`.
+            // Tables of earlier versions: 0.1 has no `meta`, up to 0.5 no `progress` and an
+            // `owner` that may not be null.
             format!("ALTER TABLE {t} ADD COLUMN IF NOT EXISTS meta jsonb"),
+            format!("ALTER TABLE {t} ADD COLUMN IF NOT EXISTS progress jsonb"),
+            format!("ALTER TABLE {t} ALTER COLUMN owner DROP NOT NULL"),
         ];
         // One node at a time: two `CREATE TABLE IF NOT EXISTS` at once can fail on a new database.
         let mut tx = self.pg.begin().await?;
@@ -119,7 +128,11 @@ impl PgJobStore {
     }
 
     fn sweep_sql(&self) -> String {
-        format!("DELETE FROM {} WHERE expires_at < now()", self.table)
+        format!(
+            "DELETE FROM {} WHERE expires_at < now()
+             AND (status <> 'running' OR expires_at < now() - {ORPHAN_KEEP})",
+            self.table
+        )
     }
 
     /// Whether expired jobs should be deleted now; true once for each interval.
@@ -136,7 +149,7 @@ impl PgJobStore {
     }
 
     fn columns() -> &'static str {
-        "id, kind, owner, node_id, meta, status, result, error_code, error_message"
+        "id, kind, owner, node_id, meta, status, progress, result, error_code, error_message"
     }
 }
 
@@ -146,22 +159,23 @@ fn job(row: &PgRow) -> Result<Job> {
         .ok_or_else(|| Error::server(format!("A job has the unknown status '{status}'")))?;
     let code: Option<String> = row.try_get("error_code").map_db()?;
     let message: Option<String> = row.try_get("error_message").map_db()?;
-    Ok(Job {
-        id: row.try_get("id").map_db()?,
-        kind: row.try_get("kind").map_db()?,
-        owner: row.try_get("owner").map_db()?,
-        node_id: row.try_get("node_id").map_db()?,
-        meta: row
-            .try_get::<Option<Value>, _>("meta")
-            .map_db()?
-            .unwrap_or(Value::Null),
-        status,
-        result: row.try_get::<Option<Value>, _>("result").map_db()?,
-        error: code.map(|code| JobError {
-            code,
-            message: message.unwrap_or_default(),
-        }),
-    })
+    let id: String = row.try_get("id").map_db()?;
+    let kind: String = row.try_get("kind").map_db()?;
+    let node_id: String = row.try_get("node_id").map_db()?;
+    let mut job = Job::new(id, kind, node_id);
+    job.owner = row.try_get("owner").map_db()?;
+    job.meta = row
+        .try_get::<Option<Value>, _>("meta")
+        .map_db()?
+        .unwrap_or(Value::Null);
+    job.status = status;
+    job.progress = row.try_get("progress").map_db()?;
+    job.result = row.try_get("result").map_db()?;
+    job.error = code.map(|code| JobError {
+        code,
+        message: message.unwrap_or_default(),
+    });
+    Ok(job)
 }
 
 impl JobStore for PgJobStore {
@@ -171,7 +185,7 @@ impl JobStore for PgJobStore {
             let pool = self.pg.pool()?;
             let ready: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM pg_attribute
-                   WHERE attrelid = to_regclass($1) AND attname = 'meta' AND NOT attisdropped)",
+                   WHERE attrelid = to_regclass($1) AND attname = 'progress' AND NOT attisdropped)",
             )
             .bind(&self.table)
             .fetch_one(&pool)
@@ -233,7 +247,7 @@ impl JobStore for PgJobStore {
                             .bind(&new_job.owner)
                             .bind(&new_job.node_id)
                             .bind((!new_job.meta.is_null()).then_some(&new_job.meta))
-                            .bind(new_job.ttl.as_secs_f64())
+                            .bind(new_job.lease.as_secs_f64())
                             .execute(&mut **tx)
                             .await
                             .map_db()?;
@@ -292,16 +306,34 @@ impl JobStore for PgJobStore {
         })
     }
 
-    fn finish<'a>(&'a self, id: &'a str, result: Value) -> JobFuture<'a, ()> {
+    fn heartbeat<'a>(&'a self, id: &'a str, lease: Duration) -> JobFuture<'a, bool> {
         Box::pin(async move {
             let pool = self.pg.pool()?;
             let sql = format!(
-                "UPDATE {} SET status = 'done', result = $2 WHERE id = $1 AND status = 'running'",
+                "UPDATE {} SET expires_at = now() + make_interval(secs => $2)
+                 WHERE id = $1 AND status = 'running'",
+                self.table
+            );
+            let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(id)
+                .bind(lease.as_secs_f64())
+                .execute(&pool)
+                .await
+                .map_db()?;
+            Ok(done.rows_affected() > 0)
+        })
+    }
+
+    fn progress<'a>(&'a self, id: &'a str, progress: Value) -> JobFuture<'a, ()> {
+        Box::pin(async move {
+            let pool = self.pg.pool()?;
+            let sql = format!(
+                "UPDATE {} SET progress = $2 WHERE id = $1 AND status = 'running'",
                 self.table
             );
             sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(id)
-                .bind(result)
+                .bind(progress)
                 .execute(&pool)
                 .await
                 .map_db()?;
@@ -309,11 +341,32 @@ impl JobStore for PgJobStore {
         })
     }
 
-    fn fail<'a>(&'a self, id: &'a str, error: JobError) -> JobFuture<'a, ()> {
+    fn finish<'a>(&'a self, id: &'a str, result: Value, ttl: Duration) -> JobFuture<'a, ()> {
         Box::pin(async move {
             let pool = self.pg.pool()?;
             let sql = format!(
-                "UPDATE {} SET status = 'failed', error_code = $2, error_message = $3
+                "UPDATE {} SET status = 'done', result = $2,
+                   expires_at = now() + make_interval(secs => $3)
+                 WHERE id = $1 AND status = 'running'",
+                self.table
+            );
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(id)
+                .bind(result)
+                .bind(ttl.as_secs_f64())
+                .execute(&pool)
+                .await
+                .map_db()?;
+            Ok(())
+        })
+    }
+
+    fn fail<'a>(&'a self, id: &'a str, error: JobError, ttl: Duration) -> JobFuture<'a, ()> {
+        Box::pin(async move {
+            let pool = self.pg.pool()?;
+            let sql = format!(
+                "UPDATE {} SET status = 'failed', error_code = $2, error_message = $3,
+                   expires_at = now() + make_interval(secs => $4)
                  WHERE id = $1 AND status = 'running'",
                 self.table
             );
@@ -321,6 +374,7 @@ impl JobStore for PgJobStore {
                 .bind(id)
                 .bind(error.code)
                 .bind(error.message)
+                .bind(ttl.as_secs_f64())
                 .execute(&pool)
                 .await
                 .map_db()?;
@@ -328,12 +382,36 @@ impl JobStore for PgJobStore {
         })
     }
 
-    fn fail_node<'a>(&'a self, node_id: &'a str, error: JobError) -> JobFuture<'a, Vec<Job>> {
+    fn cancel<'a>(&'a self, id: &'a str, ttl: Duration) -> JobFuture<'a, bool> {
         Box::pin(async move {
             let pool = self.pg.pool()?;
             let sql = format!(
-                "UPDATE {t} SET status = 'failed', error_code = $2, error_message = $3
-                 WHERE node_id = $1 AND status = 'running' AND expires_at > now()
+                "UPDATE {} SET status = 'cancelled', expires_at = now() + make_interval(secs => $2)
+                 WHERE id = $1 AND status = 'running' AND expires_at > now()",
+                self.table
+            );
+            let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(id)
+                .bind(ttl.as_secs_f64())
+                .execute(&pool)
+                .await
+                .map_db()?;
+            Ok(done.rows_affected() > 0)
+        })
+    }
+
+    fn fail_node<'a>(
+        &'a self,
+        node_id: &'a str,
+        error: JobError,
+        ttl: Duration,
+    ) -> JobFuture<'a, Vec<Job>> {
+        Box::pin(async move {
+            let pool = self.pg.pool()?;
+            let sql = format!(
+                "UPDATE {t} SET status = 'failed', error_code = $2, error_message = $3,
+                   expires_at = now() + make_interval(secs => $4)
+                 WHERE node_id = $1 AND status = 'running' AND expires_at > now() - {ORPHAN_KEEP}
                  RETURNING {columns}",
                 t = self.table,
                 columns = Self::columns()
@@ -342,6 +420,7 @@ impl JobStore for PgJobStore {
                 .bind(node_id)
                 .bind(error.code)
                 .bind(error.message)
+                .bind(ttl.as_secs_f64())
                 .fetch_all(&pool)
                 .await
                 .map_db()?;

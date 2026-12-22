@@ -1,8 +1,8 @@
 [package]
 name = "moleculer-rs-jobs"
-description = "Background jobs with an id and a status that any node can read: start on one node, ask from another."
+description = "Tracked background tasks: an id, status, progress and cancellation that any node can read. Not a queue."
 readme = "README.md"
-keywords = ["microservices", "moleculer", "jobs", "background", "queue"]
+keywords = ["microservices", "moleculer", "jobs", "background", "tasks"]
 categories = ["network-programming", "asynchronous"]
 # Own version, not the workspace one: a crate is raised only when it changes.
 version = "0.3.0"

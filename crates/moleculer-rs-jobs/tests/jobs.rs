@@ -2,13 +2,10 @@
 use std::{sync::Arc, time::Duration};
 
 use moleculer_rs_core::{Error, Fake, ServiceBroker, json};
-use moleculer_rs_jobs::{Admission, Jobs, Limits, MemoryJobStore, Start, Status};
+use moleculer_rs_jobs::{Admission, Jobs, Limits, MemoryJobStore, NewJob, Start, Status};
 use tokio::sync::Semaphore;
 
-const LIMITS: Limits = Limits {
-    per_owner: Some(1),
-    per_kind: Some(2),
-};
+const LIMITS: Limits = Limits::new().per_owner(1).per_kind(2);
 
 fn broker() -> ServiceBroker {
     ServiceBroker::builder().node_id("jobs-test").build()
@@ -48,8 +45,7 @@ async fn a_job_is_private_to_its_owner_and_ends_done_with_its_result() {
     let id = started(
         jobs.start(
             &broker(),
-            "t",
-            "ann",
+            NewJob::new("t").owner("ann"),
             Limits::default(),
             move |_| async move {
                 let _ = g.acquire().await;
@@ -97,31 +93,51 @@ async fn limits_per_owner_and_per_kind_hold() {
         }
     };
     started(
-        jobs.start(&b, "t", "ann", LIMITS, hold(gate.clone()))
-            .await
-            .unwrap(),
+        jobs.start(
+            &b,
+            NewJob::new("t").owner("ann"),
+            LIMITS,
+            hold(gate.clone()),
+        )
+        .await
+        .unwrap(),
     );
     assert_eq!(
-        jobs.start(&b, "t", "ann", LIMITS, hold(gate.clone()))
-            .await
-            .unwrap(),
+        jobs.start(
+            &b,
+            NewJob::new("t").owner("ann"),
+            LIMITS,
+            hold(gate.clone())
+        )
+        .await
+        .unwrap(),
         Start::OwnerBusy
     );
     started(
-        jobs.start(&b, "t", "bob", LIMITS, hold(gate.clone()))
-            .await
-            .unwrap(),
+        jobs.start(
+            &b,
+            NewJob::new("t").owner("bob"),
+            LIMITS,
+            hold(gate.clone()),
+        )
+        .await
+        .unwrap(),
     );
     assert_eq!(
-        jobs.start(&b, "t", "cy", LIMITS, hold(gate.clone()))
+        jobs.start(&b, NewJob::new("t").owner("cy"), LIMITS, hold(gate.clone()))
             .await
             .unwrap(),
         Start::AtCapacity
     );
     started(
-        jobs.start(&b, "other", "cy", LIMITS, hold(gate.clone()))
-            .await
-            .unwrap(),
+        jobs.start(
+            &b,
+            NewJob::new("other").owner("cy"),
+            LIMITS,
+            hold(gate.clone()),
+        )
+        .await
+        .unwrap(),
     );
     gate.add_permits(3);
 }
@@ -131,9 +147,12 @@ async fn an_error_becomes_failed_with_its_kind_and_a_panic_becomes_job_panic() {
     let jobs = jobs(Duration::from_secs(60));
     let b = broker();
     let failed = started(
-        jobs.start(&b, "t", "ann", Limits::default(), |_| async {
-            Err(Error::client("video too long", "VIDEO_TOO_LONG"))
-        })
+        jobs.start(
+            &b,
+            NewJob::new("t").owner("ann"),
+            Limits::default(),
+            |_| async { Err(Error::client("video too long", "VIDEO_TOO_LONG")) },
+        )
         .await
         .unwrap(),
     );
@@ -147,12 +166,17 @@ async fn an_error_becomes_failed_with_its_kind_and_a_panic_becomes_job_panic() {
         json!({"status": "failed", "error": {"code": "VIDEO_TOO_LONG", "message": "video too long"}})
     );
     let panicked = started(
-        jobs.start(&b, "t", "ann", Limits::default(), |_| async {
-            if true {
-                panic!("boom");
-            }
-            Ok(json!(1))
-        })
+        jobs.start(
+            &b,
+            NewJob::new("t").owner("ann"),
+            Limits::default(),
+            |_| async {
+                if true {
+                    panic!("boom");
+                }
+                Ok(json!(1))
+            },
+        )
         .await
         .unwrap(),
     );
@@ -173,9 +197,12 @@ async fn an_error_becomes_failed_with_its_kind_and_a_panic_becomes_job_panic() {
 async fn a_finished_job_is_forgotten_after_its_ttl() {
     let jobs = jobs(Duration::from_millis(300));
     let id = started(
-        jobs.start(&broker(), "t", "ann", Limits::default(), |_| async {
-            Ok(json!(1))
-        })
+        jobs.start(
+            &broker(),
+            NewJob::new("t").owner("ann"),
+            Limits::default(),
+            |_| async { Ok(json!(1)) },
+        )
         .await
         .unwrap(),
     );
@@ -194,8 +221,7 @@ async fn running_count_and_peek_read_without_starting_anything() {
             started(
                 jobs.start(
                     &broker(),
-                    "t",
-                    owner,
+                    NewJob::new("t").owner(owner),
                     Limits::default(),
                     move |_| async move {
                         let _ = gate.acquire().await;
@@ -209,7 +235,7 @@ async fn running_count_and_peek_read_without_starting_anything() {
     };
     assert_eq!(jobs.running_count("t", None).await.unwrap(), 0);
     assert_eq!(
-        jobs.peek("t", "ann", LIMITS).await.unwrap(),
+        jobs.peek("t", Some("ann"), LIMITS).await.unwrap(),
         Admission::Created
     );
     start("ann").await;
@@ -218,19 +244,16 @@ async fn running_count_and_peek_read_without_starting_anything() {
     assert_eq!(jobs.running_count("t", Some("ann")).await.unwrap(), 1);
     assert_eq!(jobs.running_count("other", None).await.unwrap(), 0);
     assert_eq!(
-        jobs.peek("t", "ann", LIMITS).await.unwrap(),
+        jobs.peek("t", Some("ann"), LIMITS).await.unwrap(),
         Admission::OwnerBusy
     );
     assert_eq!(
-        jobs.peek("t", "cat", LIMITS).await.unwrap(),
+        jobs.peek("t", Some("cat"), LIMITS).await.unwrap(),
         Admission::AtCapacity
     );
-    let roomy = Limits {
-        per_owner: Some(2),
-        per_kind: Some(3),
-    };
+    let roomy = Limits::new().per_owner(2).per_kind(3);
     assert_eq!(
-        jobs.peek("t", "ann", roomy).await.unwrap(),
+        jobs.peek("t", Some("ann"), roomy).await.unwrap(),
         Admission::Created
     );
     assert_eq!(
@@ -289,11 +312,9 @@ async fn the_jobs_of_a_node_that_left_are_failed_by_the_nodes_that_stay_with_the
     let g = gate.clone();
     let id = started(
         leaving
-            .start_with_meta(
+            .start(
                 &a,
-                "t",
-                "ann",
-                json!({ "quota": 3 }),
+                NewJob::new("t").owner("ann").meta(json!({ "quota": 3 })),
                 Limits::default(),
                 move |_| async move {
                     let _ = g.acquire().await;
@@ -338,10 +359,15 @@ async fn failing_the_jobs_of_lost_nodes_can_be_turned_off() {
     let g = gate.clone();
     let id = started(
         leaving
-            .start(&a, "t", "ann", Limits::default(), move |_| async move {
-                let _ = g.acquire().await;
-                Ok(json!(null))
-            })
+            .start(
+                &a,
+                NewJob::new("t").owner("ann"),
+                Limits::default(),
+                move |_| async move {
+                    let _ = g.acquire().await;
+                    Ok(json!(null))
+                },
+            )
             .await
             .unwrap(),
     );
