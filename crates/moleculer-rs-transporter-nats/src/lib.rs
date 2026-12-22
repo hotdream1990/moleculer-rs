@@ -20,7 +20,7 @@ use moleculer_rs_core::{
 };
 use tokio::task::JoinHandle;
 
-/// How long `disconnect` waits for the server to take the pending messages.
+/// How long `disconnect` and `subscribe_balanced` wait for the server to take the pending messages.
 const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 const DEFAULT_MAX_PACKET_SIZE: usize = 16 * 1024 * 1024;
@@ -51,6 +51,8 @@ struct State {
     readers: Vec<JoinHandle<()>>,
     /// Readers of the queue-group subscriptions of `disable_balancer`.
     balanced: Vec<JoinHandle<()>>,
+    /// Counts the `subscribe_balanced` calls: only the latest one keeps its readers.
+    generation: u64,
 }
 
 impl Nats {
@@ -222,6 +224,7 @@ impl Transporter for Nats {
                     max_packet_size: max,
                     readers,
                     balanced: Vec::new(),
+                    generation: 0,
                 };
                 *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
                 Ok(())
@@ -252,10 +255,12 @@ impl Transporter for Nats {
             for reader in s.balanced.drain(..) {
                 reader.abort();
             }
-            (s.client.clone(), s.incoming.clone(), s.max_packet_size)
+            s.generation += 1;
+            let client = s.client.clone();
+            (client, s.incoming.clone(), s.max_packet_size, s.generation)
         });
         Box::pin(async move {
-            let Some((client, incoming, max)) = current else {
+            let Some((client, incoming, max, generation)) = current else {
                 return Ok(());
             };
             let mut readers = Vec::with_capacity(subscriptions.len());
@@ -272,11 +277,20 @@ impl Transporter for Nats {
                 let limit = Limit::new(max, &cluster);
                 readers.push(read(subscriber, kind, incoming.clone(), limit));
             }
-            client.flush().await.map_err(nats_error)?;
-            if let Some(state) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                state.balanced = readers;
+            // Before the flush, which waits as long as the server is down. A newer call or a
+            // disconnect may have come meanwhile: then these subscriptions must not stay.
+            match slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                Some(s) if Arc::ptr_eq(&s.client, &client) && s.generation == generation => {
+                    s.balanced = readers;
+                }
+                _ => readers.iter().for_each(JoinHandle::abort),
             }
-            Ok(())
+            // `stop` waits for this call. On a timeout the client still has the subscriptions
+            // and sends them when it is connected again, ahead of anything published later.
+            match tokio::time::timeout(FLUSH_TIMEOUT, client.flush()).await {
+                Ok(result) => result.map_err(nats_error),
+                Err(_) => Ok(()),
+            }
         })
     }
 
