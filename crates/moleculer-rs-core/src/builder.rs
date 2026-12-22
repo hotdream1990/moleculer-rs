@@ -319,7 +319,9 @@ impl BrokerBuilder {
         self
     }
 
-    /// Largest binary chunk of a stream packet; `0` never splits. Default 256 KiB.
+    /// Largest binary chunk of a stream packet; `0` never splits. Default 192 KiB: the JSON
+    /// serializer writes a byte as up to four characters, so a chunk of 256 KiB (the default of
+    /// Moleculer JS) can pass the 1 MiB message limit of NATS.
     pub fn max_chunk_size(mut self, size: usize) -> Self {
         self.options.max_chunk_size = size;
         self
