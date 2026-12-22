@@ -38,6 +38,7 @@
 mod job;
 mod lock;
 mod runner;
+mod zone;
 
 pub use job::{Handler, Job, Shutdown};
 pub use lock::{CronLock, LockFuture};

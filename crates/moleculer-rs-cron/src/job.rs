@@ -1,9 +1,10 @@
 use std::{future::Future, str::FromStr, sync::Arc, time::Duration};
 
-use chrono_tz::Tz;
 use croner::Cron as Expression;
 use moleculer_rs_core::{BoxFuture, Error, Result, ServiceBroker};
 use tokio::sync::watch;
+
+use crate::zone::Zone;
 
 /// What a job runs: it gets the broker, to call actions and emit events.
 pub type Handler = Arc<dyn Fn(ServiceBroker) -> BoxFuture<Result<()>> + Send + Sync>;
@@ -33,7 +34,7 @@ impl Shutdown {
 
 pub(crate) enum Schedule {
     Every(Duration),
-    At(Box<Expression>, Tz),
+    At(Box<Expression>, Zone),
 }
 
 /// A background job: a name for logs and locks, a schedule and a handler.
@@ -104,7 +105,7 @@ impl Job {
         })?;
         Ok(Self::new(
             name,
-            Schedule::At(Box::new(parsed), Tz::UTC),
+            Schedule::At(Box::new(parsed), Zone::utc()),
             handler,
         ))
     }
@@ -135,9 +136,8 @@ impl Job {
                 self.name
             )));
         };
-        *zone = name
-            .parse()
-            .map_err(|_| fail(format!("'{name}' is not a known time zone")))?;
+        *zone =
+            Zone::get(name).ok_or_else(|| fail(format!("'{name}' is not a known time zone")))?;
         Ok(self)
     }
 
