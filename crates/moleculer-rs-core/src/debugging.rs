@@ -133,6 +133,19 @@ impl<T> TransitLogger<T> {
     }
 }
 
+/// The packet type of a topic: the first part after the prefix that names one, since the
+/// namespace in the prefix may hold dots itself.
+fn topic_kind(topic: &str) -> Option<PacketType> {
+    use PacketType::*;
+    const ALL: [PacketType; 9] = [
+        Event, Request, Response, Discover, Info, Disconnect, Heartbeat, Ping, Pong,
+    ];
+    topic.split('.').skip(1).find_map(|part| {
+        let part = part.strip_suffix('B').unwrap_or(part);
+        ALL.into_iter().find(|k| k.as_str() == part)
+    })
+}
+
 impl<T: Transporter> Transporter for TransitLogger<T> {
     fn balances(&self) -> bool {
         self.inner.balances()
@@ -170,11 +183,7 @@ impl<T: Transporter> Transporter for TransitLogger<T> {
     }
 
     fn publish(&self, topic: String, data: Vec<u8>) -> BoxFuture<Result<()>> {
-        let kind = topic.split('.').nth(1).unwrap_or_default();
-        let skipped = self
-            .skip
-            .iter()
-            .any(|k| kind.strip_suffix('B').unwrap_or(kind) == k.as_str());
+        let skipped = topic_kind(&topic).is_some_and(|k| self.skip.contains(&k));
         if !skipped {
             let text = self
                 .data
