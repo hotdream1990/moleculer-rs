@@ -2,7 +2,7 @@
 
 AMQP 1.0 transporter for moleculer-rs, wire-compatible with the Moleculer `amqp10` transporter.
 
-Internal crate of [moleculer-rs](https://github.com/hotdream1990/moleculer-rs). Depend on `moleculer-rs` instead.
+Plugin crate of [moleculer-rs](https://github.com/hotdream1990/moleculer-rs): add it next to `moleculer-rs`.
 
 URLs: `amqp10://user:pass@host:5672` or `amqp://...`. 
 
