@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use lettre::{
-    AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
-    message::{Mailbox, MultiPart, SinglePart, header::ContentType},
+    AsyncSmtpTransport, AsyncTransport, Tokio1Executor,
+    message::Mailbox,
     transport::smtp::{
         authentication::Credentials,
         client::{Certificate, Tls, TlsParameters},
@@ -10,7 +10,10 @@ use lettre::{
 };
 use moleculer_rs_core::{Error, Result};
 
-use crate::mail::Mail;
+use crate::{
+    mail::Mail,
+    message::{self, mailbox},
+};
 
 /// How the connection to the server is protected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -211,7 +214,7 @@ impl Smtp {
     /// certificate is not accepted), `MAIL_UNAVAILABLE` (503, retryable) when the server cannot
     /// be reached, times out or asks to try later.
     pub async fn send(&self, mail: &Mail) -> Result<()> {
-        let message = self.message(mail)?;
+        let message = message::build(&self.from, self.reply_to.as_ref(), mail)?;
         // lettre's own timeout does not cover a server that accepts and never greets.
         let sent = tokio::time::timeout(self.timeout, self.transport.send(message))
             .await
@@ -239,37 +242,6 @@ impl Smtp {
             }
         })
     }
-
-    fn message(&self, mail: &Mail) -> Result<Message> {
-        let mut builder = Message::builder()
-            .from(self.from.clone())
-            .to(mailbox(mail.to_name.as_deref(), &mail.to)?)
-            .subject(mail.subject.replace(['\r', '\n'], " "));
-        let reply_to = match mail.reply_to.as_deref() {
-            Some(address) => Some(mailbox(None, address)?),
-            None => self.reply_to.clone(),
-        };
-        if let Some(reply_to) = reply_to {
-            builder = builder.reply_to(reply_to);
-        }
-        let built = match (mail.html.is_empty(), mail.text.is_empty()) {
-            (false, false) => builder.multipart(MultiPart::alternative_plain_html(
-                mail.text.clone(),
-                mail.html.clone(),
-            )),
-            (false, true) => builder.singlepart(
-                SinglePart::builder()
-                    .header(ContentType::TEXT_HTML)
-                    .body(mail.html.clone()),
-            ),
-            (true, _) => builder.singlepart(
-                SinglePart::builder()
-                    .header(ContentType::TEXT_PLAIN)
-                    .body(mail.text.clone()),
-            ),
-        };
-        built.map_err(|err| invalid(format!("Cannot build the message: {err}")))
-    }
 }
 
 /// Whether the connection failed on TLS: lettre says so for a failed upgrade, but a handshake
@@ -294,22 +266,10 @@ fn is_tls(err: &lettre::transport::smtp::Error) -> bool {
     false
 }
 
-fn mailbox(name: Option<&str>, address: &str) -> Result<Mailbox> {
-    let parsed = address
-        .trim()
-        .parse()
-        .map_err(|err| invalid(format!("'{address}' is not a valid address: {err}")))?;
-    let name = name
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(|name| name.replace(['\r', '\n'], " "));
-    Ok(Mailbox::new(name, parsed))
-}
-
 fn unavailable(message: String) -> Error {
     Error::retryable_error(message, 503, "MAIL_UNAVAILABLE")
 }
 
-fn invalid(message: String) -> Error {
+pub(crate) fn invalid(message: String) -> Error {
     Error::new(message, 400, "MAIL_INVALID")
 }

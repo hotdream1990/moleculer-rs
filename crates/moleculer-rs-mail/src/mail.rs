@@ -1,8 +1,13 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+
+use crate::attachment::Attachment;
 
 /// A message: who gets it, its subject and its body as HTML and as plain text. The sender comes
 /// from the [`Smtp`](crate::Smtp) that sends it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Mail {
     /// Address of the recipient.
     pub to: String,
@@ -18,6 +23,19 @@ pub struct Mail {
     /// Address replies go to; overrides the one of the [`Smtp`](crate::Smtp).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
+    /// Addresses that get a copy, each `ann@example.org` or `Ann <ann@example.org>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cc: Vec<String>,
+    /// Addresses that get a copy the other recipients do not see; written as [`cc`](Self::cc).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bcc: Vec<String>,
+    /// Extra headers, such as `List-Unsubscribe`. A header that the other fields or the
+    /// [`Smtp`](crate::Smtp) set (`From`, `To`, `Subject`, `Content-Type`, …) is refused.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// Files sent with the message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 }
 
 impl Mail {
@@ -48,6 +66,34 @@ impl Mail {
     #[must_use]
     pub fn reply_to(mut self, address: impl Into<String>) -> Self {
         self.reply_to = Some(address.into());
+        self
+    }
+
+    /// Adds an address that gets a copy.
+    #[must_use]
+    pub fn cc(mut self, address: impl Into<String>) -> Self {
+        self.cc.push(address.into());
+        self
+    }
+
+    /// Adds an address that gets a hidden copy.
+    #[must_use]
+    pub fn bcc(mut self, address: impl Into<String>) -> Self {
+        self.bcc.push(address.into());
+        self
+    }
+
+    /// Sets an extra header; see [`headers`](Self::headers).
+    #[must_use]
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.insert(name.into(), value.into());
+        self
+    }
+
+    /// Adds a file.
+    #[must_use]
+    pub fn attach(mut self, attachment: Attachment) -> Self {
+        self.attachments.push(attachment);
         self
     }
 }
