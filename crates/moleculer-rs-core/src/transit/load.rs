@@ -11,11 +11,13 @@ use tokio::task::JoinHandle;
 
 use super::lock;
 use crate::{
-    ServiceBroker, Strategy,
+    ServiceBroker,
     packets::{PacketType, PingPacket},
 };
 
 const CPU_SAMPLE: Duration = Duration::from_millis(100);
+/// How often to look for a latency strategy while nothing uses one.
+const LATENCY_CHECK: Duration = Duration::from_secs(1);
 
 /// CPU usage of this node and ping latency of other hosts.
 #[derive(Default)]
@@ -87,14 +89,14 @@ impl ServiceBroker {
     /// The first round of pings for the latency strategy. The timer's own first round runs
     /// at connect, before any node answered `DISCOVER`, so this one follows the wait.
     pub(super) async fn first_ping(&self) {
-        if matches!(self.options().strategy, Strategy::Latency(_)) {
+        if self.registry().latency().is_some() {
             self.ping_hosts().await;
         }
     }
 
     /// Records the round trip of a `PONG` for the latency strategy.
     pub(super) fn pong_received(&self, pong: &PingPacket) {
-        let Strategy::Latency(opts) = &self.options().strategy else {
+        let Some(opts) = self.registry().latency() else {
             return;
         };
         let Some(transit) = self.transit() else {
@@ -126,15 +128,28 @@ pub(super) fn spawn_timers(broker: &ServiceBroker, sample_cpu: bool) -> Vec<Join
             |b| async move { b.update_cpu().await },
         ));
     }
-    if let Strategy::Latency(opts) = &broker.options().strategy {
-        let period = opts.ping_interval;
-        tasks.push(every(
-            broker,
-            period,
-            |b| async move { b.ping_hosts().await },
-        ));
-    }
+    tasks.push(spawn_pinger(broker));
     tasks
+}
+
+/// Pings the hosts while something balances by latency. An action or event with that strategy
+/// can arrive at any time, from this node or from another.
+fn spawn_pinger(broker: &ServiceBroker) -> JoinHandle<()> {
+    let weak = Arc::downgrade(&broker.0);
+    tokio::spawn(async move {
+        while let Some(inner) = weak.upgrade() {
+            let broker = ServiceBroker(inner);
+            let wait = match broker.registry().latency() {
+                Some(opts) => {
+                    broker.ping_hosts().await;
+                    opts.ping_interval.max(CPU_SAMPLE)
+                }
+                None => LATENCY_CHECK,
+            };
+            drop(broker);
+            tokio::time::sleep(wait).await;
+        }
+    })
 }
 
 /// Runs `job` every `period` until the broker is dropped.
