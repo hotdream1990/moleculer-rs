@@ -8,13 +8,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures_util::{StreamExt, future::OptionFuture, stream::BoxStream};
+use futures_util::{StreamExt, future::OptionFuture};
 use moleculer_rs_core::{Cluster, Incoming, PacketType, Result, Subscription};
 use redis::{
-    ProtocolVersion, PushInfo, PushKind, Value, aio::ConnectionManager,
-    cluster::ClusterClientBuilder, cluster_async::ClusterConnection,
+    ProtocolVersion, PushInfo, PushKind, Value,
+    aio::{ConnectionManager, PubSubSink, PubSubStream},
+    cluster::ClusterClientBuilder,
+    cluster_async::ClusterConnection,
 };
-use tokio::{sync::mpsc, task::JoinHandle, time::sleep};
+use tokio::{
+    sync::mpsc,
+    task::JoinHandle,
+    time::{sleep, timeout},
+};
 
 use crate::redis_error;
 
@@ -24,6 +30,13 @@ pub(crate) type Attached = Arc<OnceLock<Cluster>>;
 /// A connection that stayed up this long starts the retry back-off over; one that dropped
 /// sooner keeps it, so a server that closes us at once does not make the node flap.
 const STABLE: Duration = Duration::from_secs(10);
+
+/// The pub/sub connection is pinged this often: a half-open one delivers nothing and never
+/// closes by itself.
+const PING_EVERY: Duration = Duration::from_secs(10);
+
+/// How long a ping or a new subscription may take before the connection counts as dead.
+const PUBSUB_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// ioredis' default `retryStrategy`: `min(times * 50, 2000)` ms.
 fn retry_delay(attempt: u64) -> Duration {
@@ -108,13 +121,19 @@ pub(crate) async fn connect_single(
         .await
         .map_err(redis_error)?;
     let (topics, kinds) = topics_and_kinds(subs);
-    let mut messages = subscribe_single(&client, &topics).await?;
+    let (mut sink, mut messages) = subscribe_single(&client, &topics).await?;
     let mut check = Publisher::Single(publisher.clone());
     let reader = tokio::spawn(async move {
         let mut attempt = 0;
         loop {
             let up_since = Instant::now();
-            while let Some(msg) = messages.next().await {
+            let mut dead = std::pin::pin!(unanswered(sink));
+            loop {
+                let msg = tokio::select! {
+                    msg = messages.next() => msg,
+                    () = &mut dead => None,
+                };
+                let Some(msg) = msg else { break };
                 if let Some(kind) = kinds.get(msg.get_channel_name()) {
                     let data = msg.get_payload_bytes();
                     if !too_large(msg.get_channel_name(), data.len(), max_packet_size) {
@@ -126,7 +145,7 @@ pub(crate) async fn connect_single(
             if up_since.elapsed() >= STABLE {
                 attempt = 0;
             }
-            messages = loop {
+            (sink, messages) = loop {
                 sleep(retry_delay(attempt)).await;
                 attempt += 1;
                 if let (Ok(m), Ok(())) =
@@ -144,16 +163,36 @@ pub(crate) async fn connect_single(
     })
 }
 
+/// Returns once the server no longer answers PING on the pub/sub connection. An error reply,
+/// e.g. from an ACL, is an answer too.
+async fn unanswered(mut sink: PubSubSink) {
+    loop {
+        sleep(PING_EVERY).await;
+        match timeout(PUBSUB_TIMEOUT, sink.ping::<Value>()).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) if !err.is_io_error() => {}
+            _ => return,
+        }
+    }
+}
+
 /// SUBSCRIBE is confirmed by the server, so all topics are live before the first DISCOVER.
 async fn subscribe_single(
     client: &redis::Client,
     topics: &[String],
-) -> Result<BoxStream<'static, redis::Msg>> {
-    let mut pubsub = client.get_async_pubsub().await.map_err(redis_error)?;
-    for topic in topics {
-        pubsub.subscribe(topic).await.map_err(redis_error)?;
-    }
-    Ok(pubsub.into_on_message().boxed())
+) -> Result<(PubSubSink, PubSubStream)> {
+    // The client library sets no time limit on either step.
+    let subscribed = async {
+        let mut pubsub = client.get_async_pubsub().await?;
+        for topic in topics {
+            pubsub.subscribe(topic).await?;
+        }
+        Ok::<_, redis::RedisError>(pubsub.split())
+    };
+    timeout(PUBSUB_TIMEOUT, subscribed)
+        .await
+        .map_err(|_| redis_error("subscribing timed out"))?
+        .map_err(redis_error)
 }
 
 /// A cluster client builder for `nodes`, with the CA and client certificate of `tls` when given.
