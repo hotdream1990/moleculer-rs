@@ -38,6 +38,13 @@ impl Users {
 
 The `web` feature answers as moleculer-web does: routes (also added and removed at run time), aliases (`REST` too), whitelists, params from query, body and path, JSON, form, raw and text bodies, file uploads (`stream:` and `multipart:` aliases), streamed and binary responses, static files, `autoAliases` from the actions' `rest` property, ETag, CORS, rate limits, call hooks and `use` middlewares, HTTPS (client certificates too) and HTTP/2. A route can have its own time to receive a request (`RouteConfig::request_timeout`, JSON `requestTimeout` in milliseconds; an extension, moleculer-web has one for the whole service): not set, the gateway's; zero, no limit for that route; so a route for large uploads can wait minutes while the others keep their limit.
 
+Common questions when porting an API, answered as moleculer-web does:
+
+- **Authentication per action**: `authentication` and `authorization` are set on a route. To treat actions differently, read `req.action_props` (the custom properties of the action, such as `auth`) or `req.alias` in the hook, or use two routes.
+- **The body apart from the params**: `merge_params(false)` calls the action with `{ body, query, params }`. With merged params, `req.body` is there in `on_before_call`, which can put it in `ctx.meta`.
+- **Invalid JSON** answers 400 with the type `entity.parse.failed`; `on_error` can change the reply.
+- **Numbers**: a whole `f64` is written as `1200`, not `1200.0`, as JavaScript writes it. A client that tells integers from floats has to convert.
+
 ## OpenAPI
 
 The crate `moleculer-rs-openapi` adds a service that writes an OpenAPI 3.1 document of the HTTP API while the cluster runs, for Rust and Node.js nodes, behind a gateway of either kind.
