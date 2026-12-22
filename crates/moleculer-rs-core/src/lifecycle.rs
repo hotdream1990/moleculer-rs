@@ -24,7 +24,8 @@ impl ServiceBroker {
     /// the broker is already started.
     ///
     /// Without `disable_reconnect`, a transporter that does not connect is tried again every
-    /// 5 s, so `start` waits until it does or [`stop`](Self::stop) is called.
+    /// 5 s, so `start` waits until it does or [`stop`](Self::stop) is called. A `stop` called
+    /// before `start` has finished makes it end with an error.
     pub async fn start(&self) -> Result<()> {
         if self.is_started() {
             tracing::warn!("the broker is already started");
@@ -37,6 +38,7 @@ impl ServiceBroker {
 
     async fn start_all(&self) -> Result<()> {
         tracing::info!(node_id = self.node_id(), "starting broker");
+        let stops = self.0.stops.load(Ordering::SeqCst);
         *self.0.fatal.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.0.stopped.send_replace(false);
         if let Some(transit) = self.transit() {
@@ -58,17 +60,22 @@ impl ServiceBroker {
         if let Some(transit) = self.transit() {
             transit.connect(self).await?;
         }
+        self.check_not_stopped(stops)?;
         let services = self.begin_starting();
         try_join_all(services.iter().map(|svc| self.start_service(svc))).await?;
+        self.check_not_stopped(stops)?;
         // Without the balancer, join the queues before any INFO lists the services.
         if let Some(transit) = self.transit().filter(|_| self.options().disable_balancer) {
             transit
                 .subscribe_balanced(&self.local_services_info())
                 .await?;
         }
-        self.0.started.store(true, Ordering::Release);
         self.0.stopping.store(false, Ordering::Release);
+        self.0.started.store(true, Ordering::SeqCst);
+        // Checked after the store: a concurrent `stop` is seen here, or its own store wins.
+        self.check_not_stopped(stops)?;
         self.emit_internal("$broker.started", Value::Null).await;
+        self.check_not_stopped(stops)?;
         if let Some(transit) = self.transit() {
             transit.services_changed();
             self.send_info(None).await?;
@@ -78,6 +85,28 @@ impl ServiceBroker {
         }
         tracing::info!(services = services.len(), "broker started");
         Ok(())
+    }
+
+    /// Fails a `start` that a `stop` has overtaken since `stops` was read.
+    fn check_not_stopped(&self, stops: u64) -> Result<()> {
+        if self.0.stops.load(Ordering::SeqCst) == stops {
+            return Ok(());
+        }
+        self.0.started.store(false, Ordering::SeqCst);
+        // A `stop` still running unregisters the services itself; a finished one has missed
+        // those registered after it.
+        if *self.0.stopped.borrow() {
+            for svc in self.local_services() {
+                self.0
+                    .registry
+                    .unregister(&svc.entry.node_id, &svc.entry.name);
+            }
+        }
+        Err(Error::new(
+            "The broker was stopped while starting.",
+            500,
+            "START_INTERRUPTED",
+        ))
     }
 
     /// Waits for the dependencies, runs the `started` hooks, then registers the service.
@@ -116,7 +145,8 @@ impl ServiceBroker {
         if *self.0.stopped.borrow() {
             return Ok(());
         }
-        self.0.started.store(false, Ordering::Release);
+        self.0.stops.fetch_add(1, Ordering::SeqCst);
+        self.0.started.store(false, Ordering::SeqCst);
         self.0.starting.store(false, Ordering::Release);
         if let Some(transit) = self.transit() {
             transit.interrupt_connect();
@@ -296,16 +326,22 @@ impl ServiceBroker {
         tokio::pin!(signal);
         // A signal while starting (e.g. the transporter does not connect) also stops.
         tokio::select! {
-            result = self.start() => result?,
+            // A broker that stopped itself while starting reports why.
+            result = self.start() => result.map_err(|err| self.fatal_error().unwrap_or(err))?,
             () = &mut signal => return self.stop().await,
         }
         tokio::select! {
             () = &mut signal => self.stop().await,
             _ = stopped.wait_for(|stopped| *stopped) => {
-                let fatal = self.0.fatal.lock().unwrap_or_else(|e| e.into_inner()).take();
-                fatal.map_or(Ok(()), |reason| Err(Error::new(reason, 500, "NODEID_CONFLICT")))
+                self.fatal_error().map_or(Ok(()), Err)
             }
         }
+    }
+
+    /// Why the broker stopped itself, once.
+    fn fatal_error(&self) -> Option<Error> {
+        let fatal = self.0.fatal.lock().unwrap_or_else(|e| e.into_inner()).take();
+        fatal.map(|reason| Error::new(reason, 500, "NODEID_CONFLICT"))
     }
 }
 

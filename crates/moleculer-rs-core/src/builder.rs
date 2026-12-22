@@ -2,7 +2,10 @@
 
 use std::{
     future::Future,
-    sync::{Arc, Mutex, atomic::AtomicBool},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64},
+    },
     time::Duration,
 };
 
@@ -444,6 +447,7 @@ impl BrokerBuilder {
             started: AtomicBool::new(false),
             starting: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
+            stops: AtomicU64::new(0),
             stopped: watch::channel(false).0,
             fatal: Mutex::new(None),
         }));
