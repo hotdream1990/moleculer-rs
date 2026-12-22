@@ -102,7 +102,12 @@ async fn plain(
         Ok(None) => {}
         Err(err) => tracing::warn!(%key, %err, "cache get failed"),
     }
+    let meta = ctx.meta.clone();
     let result = next(ctx).await?;
+    // A stream cannot be cached: a hit would answer without it.
+    if meta.has_reply() {
+        return Ok(result);
+    }
     if let Err(err) = cacher.set(&key, result.clone(), ttl).await {
         tracing::warn!(%key, %err, "cache set failed");
     }
@@ -155,8 +160,11 @@ async fn locked(
         mark_cached(&ctx);
         return Ok(hit);
     }
+    let meta = ctx.meta.clone();
     let result = next(ctx).await?;
-    if let Err(err) = cacher.set(&key, result.clone(), ttl).await {
+    if !meta.has_reply()
+        && let Err(err) = cacher.set(&key, result.clone(), ttl).await
+    {
         tracing::warn!(%key, %err, "cache set failed");
     }
     drop(unlock);
@@ -175,7 +183,12 @@ async fn refresh(
     let Ok(unlock) = cacher.try_lock(&key, Some(lock_ttl)).await else {
         return;
     };
+    let meta = ctx.meta.clone();
     match next(ctx).await {
+        // Now answered with a stream: the old entry must not stand in for it.
+        Ok(_) if meta.has_reply() => {
+            let _ = cacher.del(&[&key]).await;
+        }
         Ok(result) => {
             if let Err(err) = cacher.set(&key, result, ttl).await {
                 tracing::warn!(%key, %err, "cache refresh failed");

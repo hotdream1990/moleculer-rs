@@ -54,6 +54,11 @@ impl Meta {
         self.0.has_reply.store(true, Ordering::Release);
     }
 
+    /// Whether a reply stream is waiting to be taken.
+    pub(crate) fn has_reply(&self) -> bool {
+        self.0.has_reply.load(Ordering::Acquire)
+    }
+
     pub(crate) fn take_reply(&self) -> Option<Stream> {
         if !self.0.has_reply.swap(false, Ordering::Acquire) {
             return None;
