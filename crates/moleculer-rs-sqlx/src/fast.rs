@@ -526,10 +526,7 @@ mod tests {
     async fn a_connection_older_than_the_lifetime_is_replaced() {
         let url = std::env::var("TEST_DATABASE_URL").expect("set TEST_DATABASE_URL");
         let connect: PgConnectOptions = url.parse().unwrap();
-        let options = PgOptions {
-            max_connections: 1,
-            ..PgOptions::new(url)
-        };
+        let options = PgOptions::new(url).max_connections(1);
         let watch = Arc::new(Watch::new(Target::default()));
         let pool = Pool::build(&options, connect, watch, Duration::from_millis(400));
         let pid = || async {

@@ -43,11 +43,11 @@ async fn works(pg: &Pg) -> bool {
 
 /// Whether the first query after the server closed the only connection, `wait` later, works.
 async fn first_query_after_a_kill(after_idle: Option<Duration>, wait: Duration) -> bool {
-    let pg = Pg::new(PgOptions {
-        max_connections: 1,
-        test_after_idle: after_idle,
-        ..PgOptions::new(url())
-    });
+    let pg = Pg::new(
+        PgOptions::new(url())
+            .max_connections(1)
+            .test_after_idle(after_idle),
+    );
     pg.connect().await.unwrap();
     let admin = PgPool::connect(&url()).await.unwrap();
     kill(&admin, pid(&pg).await).await;
@@ -81,12 +81,12 @@ async fn without_a_threshold_every_idle_connection_is_pinged() {
 #[ignore = "needs Postgres, see tests/README.md"]
 async fn after_a_failed_ping_the_connections_idle_less_than_the_threshold_are_pinged_too() {
     let name = format!("mrs-health-{}", std::process::id());
-    let pg = Pg::new(PgOptions {
-        max_connections: 2,
-        test_after_idle: Some(Duration::from_millis(800)),
-        application_name: Some(name.clone()),
-        ..PgOptions::new(url())
-    });
+    let pg = Pg::new(
+        PgOptions::new(url())
+            .max_connections(2)
+            .test_after_idle(Duration::from_millis(800))
+            .application_name(name.clone()),
+    );
     pg.connect().await.unwrap();
     let admin = PgPool::connect(&url()).await.unwrap();
     // Two connections, both back in the pool a moment ago.
@@ -206,11 +206,11 @@ async fn events_tell_when_the_database_goes_away_and_comes_back_and_only_then() 
         proxy.addr.port(),
         options.get_database().unwrap_or("postgres")
     );
-    let pg = Pg::new(PgOptions {
-        health_interval: Some(Duration::from_millis(200)),
-        connect_retries: 0,
-        ..PgOptions::new(through_proxy)
-    });
+    let pg = Pg::new(
+        PgOptions::new(through_proxy)
+            .health_interval(Duration::from_millis(200))
+            .connect_retries(0),
+    );
     let (tx, mut events) = mpsc::unbounded_channel();
     let broker = ServiceBroker::builder()
         .node_id("pg-events")
@@ -251,11 +251,11 @@ async fn events_tell_when_the_database_goes_away_and_comes_back_and_only_then() 
 #[tokio::test]
 #[ignore = "needs Postgres, see tests/README.md"]
 async fn the_pool_is_in_the_metrics_of_the_broker() {
-    let pg = Pg::new(PgOptions {
-        max_connections: 3,
-        test_after_idle: Some(Duration::from_millis(200)),
-        ..PgOptions::new(url())
-    });
+    let pg = Pg::new(
+        PgOptions::new(url())
+            .max_connections(3)
+            .test_after_idle(Duration::from_millis(200)),
+    );
     let broker = ServiceBroker::builder()
         .node_id("pg-metrics")
         .metrics(true)

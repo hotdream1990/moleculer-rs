@@ -18,11 +18,11 @@ fn url() -> String {
 #[tokio::test]
 #[ignore = "needs Postgres, see tests/README.md"]
 async fn a_migrator_runs_on_a_connection_of_the_pool() {
-    let pg = Pg::new(PgOptions {
-        // One connection, so the schema set below is the one the migrator sees.
-        max_connections: 1,
-        ..PgOptions::new(url())
-    });
+    let pg = Pg::new(
+        PgOptions::new(url())
+            // One connection, so the schema set below is the one the migrator sees.
+            .max_connections(1),
+    );
     pg.connect().await.unwrap();
     let mut conn = pg.acquire().await.unwrap();
     for sql in [

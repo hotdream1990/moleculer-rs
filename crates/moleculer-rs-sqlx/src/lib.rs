@@ -1,7 +1,8 @@
 //! Postgres through [sqlx](https://docs.rs/sqlx) for
 //! [moleculer-rs](https://github.com/hotdream1990/moleculer-rs).
 //!
-//! Use it through the `moleculer-rs` crate (`sqlx` feature).
+//! It is a crate of its own, next to `moleculer-rs`: add it to your dependencies and
+//! `use moleculer_rs_sqlx`.
 //!
 //! It is on sqlx 0.9 and needs Rust 1.94 (the rest of the workspace needs 1.91). [`sqlx`] is that
 //! sqlx, so a library that shares the pool with it (SeaORM 2 is on sqlx 0.9) must be on the same
@@ -136,11 +137,10 @@
 //! use moleculer_rs_core::{Context, Event, Service};
 //! use moleculer_rs_sqlx::{Pg, PgOptions};
 //!
-//! let pg = Pg::new(PgOptions {
-//!     // Look at the database every 5 s, so the events come while nobody calls the service.
-//!     health_interval: Some(Duration::from_secs(5)),
-//!     ..PgOptions::new("postgres://localhost/app")
-//! });
+//! // Look at the database every 5 s, so the events come while nobody calls the service.
+//! let pg = Pg::new(
+//!     PgOptions::new("postgres://localhost/app").health_interval(Duration::from_secs(5)),
+//! );
 //! let users = Service::new("users")
 //!     .mixin(pg.service())
 //!     .event(Event::new("$pg.disconnected", |ctx: Context| async move {

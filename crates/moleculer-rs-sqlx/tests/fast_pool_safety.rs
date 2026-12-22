@@ -157,11 +157,11 @@ async fn a_begin_dropped_while_it_is_in_flight_does_not_leave_the_connection_in_
         .execute("DROP TABLE IF EXISTS t_fast_begin; CREATE TABLE t_fast_begin (n int)")
         .await
         .unwrap();
-    let (pg, fast) = open(PgOptions {
-        max_connections: 1,
-        test_before_acquire: false,
-        ..PgOptions::new(proxy.url())
-    })
+    let (pg, fast) = open(
+        PgOptions::new(proxy.url())
+            .max_connections(1)
+            .test_before_acquire(false),
+    )
     .await;
     // A begin and an end first, so the connection knows the statement: the cut then falls on the
     // execution of `BEGIN` and not on its preparation.
@@ -196,11 +196,7 @@ async fn a_nested_transaction_is_a_savepoint_that_ends_alone() {
         .execute("DROP TABLE IF EXISTS t_fast_nest; CREATE TABLE t_fast_nest (n int)")
         .await
         .unwrap();
-    let (pg, fast) = open(PgOptions {
-        max_connections: 1,
-        ..PgOptions::new(url())
-    })
-    .await;
+    let (pg, fast) = open(PgOptions::new(url()).max_connections(1)).await;
     let insert = |n: i32| sqlx::query("INSERT INTO t_fast_nest VALUES ($1)").bind(n);
     let sum = || scalar(&admin, "SELECT coalesce(sum(n), 0) FROM t_fast_nest");
 
@@ -258,11 +254,7 @@ async fn a_statement_dropped_inside_a_transaction_is_rolled_back_with_it() {
         .execute("DROP TABLE IF EXISTS t_fast_txcut; CREATE TABLE t_fast_txcut (n int)")
         .await
         .unwrap();
-    let (pg, fast) = open(PgOptions {
-        max_connections: 1,
-        ..PgOptions::new(url())
-    })
-    .await;
+    let (pg, fast) = open(PgOptions::new(url()).max_connections(1)).await;
     let mut tx = pg.begin().await.unwrap();
     sqlx::query("INSERT INTO t_fast_txcut VALUES (1)")
         .execute(&mut *tx)
@@ -295,11 +287,7 @@ async fn a_statement_dropped_inside_a_transaction_is_rolled_back_with_it() {
 #[ignore = "needs Postgres, see tests/README.md"]
 async fn close_racing_with_connections_coming_back_always_finishes() {
     for round in 0..40_u64 {
-        let (pg, fast) = open(PgOptions {
-            max_connections: 4,
-            ..PgOptions::new(url())
-        })
-        .await;
+        let (pg, fast) = open(PgOptions::new(url()).max_connections(4)).await;
         // All four connections open first, so the workers only run queries and give them back.
         let opening: Vec<_> = (0..4)
             .map(|_| {
@@ -336,12 +324,12 @@ async fn close_racing_with_connections_coming_back_always_finishes() {
 #[ignore = "needs Postgres, see tests/README.md"]
 async fn a_server_that_comes_back_is_found_within_a_second() {
     let mut proxy = proxy(0).await;
-    let (pg, fast) = open(PgOptions {
-        max_connections: 2,
-        acquire_timeout: Duration::from_secs(60),
-        test_after_idle: None,
-        ..PgOptions::new(proxy.url())
-    })
+    let (pg, fast) = open(
+        PgOptions::new(proxy.url())
+            .max_connections(2)
+            .acquire_timeout(Duration::from_secs(60))
+            .test_after_idle(None),
+    )
     .await;
     scalar(&fast, "SELECT 1").await;
     proxy.stop().await;
@@ -375,12 +363,12 @@ async fn a_server_that_comes_back_is_found_within_a_second() {
 async fn a_query_dropped_while_the_server_still_runs_it_keeps_its_place_until_the_server_is_done() {
     let admin = PgPool::connect(&url()).await.unwrap();
     let name = "fast-held";
-    let (pg, fast) = open(PgOptions {
-        max_connections: 1,
-        acquire_timeout: Duration::from_secs(60),
-        application_name: Some(name.into()),
-        ..PgOptions::new(url())
-    })
+    let (pg, fast) = open(
+        PgOptions::new(url())
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(60))
+            .application_name(name),
+    )
     .await;
     scalar(&fast, "SELECT 1").await;
     // Longer than any limit the pool could put on the check of a connection that came back.
@@ -418,13 +406,13 @@ async fn a_pool_dropped_without_close_lets_its_connections_go() {
     let name = "fast-dropped";
     {
         // An idle timeout and a minimum that no upkeep could close them for within the test.
-        let (_pg, fast) = open(PgOptions {
-            max_connections: 4,
-            min_connections: 2,
-            idle_timeout: Duration::from_secs(60),
-            application_name: Some(name.into()),
-            ..PgOptions::new(url())
-        })
+        let (_pg, fast) = open(
+            PgOptions::new(url())
+                .max_connections(4)
+                .min_connections(2)
+                .idle_timeout(Duration::from_secs(60))
+                .application_name(name),
+        )
         .await;
         let queries: Vec<_> = (0..4)
             .map(|_| {
@@ -456,12 +444,12 @@ async fn a_pool_dropped_without_close_lets_its_connections_go() {
 async fn without_test_before_acquire_a_dead_connection_fails_one_query() {
     let admin = PgPool::connect(&url()).await.unwrap();
     let name = "fast-nocheck";
-    let (pg, fast) = open(PgOptions {
-        max_connections: 1,
-        test_before_acquire: false,
-        application_name: Some(name.into()),
-        ..PgOptions::new(url())
-    })
+    let (pg, fast) = open(
+        PgOptions::new(url())
+            .max_connections(1)
+            .test_before_acquire(false)
+            .application_name(name),
+    )
     .await;
     scalar(&fast, "SELECT 1").await;
     sqlx::query(
@@ -483,12 +471,12 @@ async fn without_test_before_acquire_a_dead_connection_fails_one_query() {
 #[tokio::test]
 #[ignore = "needs Postgres, see tests/README.md"]
 async fn connections_up_to_min_connections_are_opened_without_a_query_and_opened_again() {
-    let (pg, fast) = open(PgOptions {
-        max_connections: 4,
-        min_connections: 2,
-        idle_timeout: Duration::from_millis(300),
-        ..PgOptions::new(url())
-    })
+    let (pg, fast) = open(
+        PgOptions::new(url())
+            .max_connections(4)
+            .min_connections(2)
+            .idle_timeout(Duration::from_millis(300)),
+    )
     .await;
     let mut seen = 0;
     for _ in 0..40 {
@@ -515,11 +503,11 @@ async fn connections_up_to_min_connections_are_opened_without_a_query_and_opened
 #[ignore = "needs Postgres, see tests/README.md"]
 async fn the_gauges_of_the_pool_fall_to_zero_when_it_shrinks() {
     let options: PgConnectOptions = url().parse().unwrap();
-    let pg = Pg::new(PgOptions {
-        max_connections: 4,
-        idle_timeout: Duration::from_millis(300),
-        ..PgOptions::new(url())
-    });
+    let pg = Pg::new(
+        PgOptions::new(url())
+            .max_connections(4)
+            .idle_timeout(Duration::from_millis(300)),
+    );
     let broker = ServiceBroker::builder()
         .node_id("fast-gauges")
         .metrics(true)
@@ -565,11 +553,7 @@ async fn the_gauges_of_the_pool_fall_to_zero_when_it_shrinks() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs Postgres, see tests/README.md"]
 async fn many_threads_with_dropped_queries_and_partial_reads_get_their_own_answer() {
-    let (pg, fast) = open(PgOptions {
-        max_connections: 4,
-        ..PgOptions::new(url())
-    })
-    .await;
+    let (pg, fast) = open(PgOptions::new(url()).max_connections(4)).await;
     let admin = PgPool::connect(&url()).await.unwrap();
     (&admin)
         .execute("DROP TABLE IF EXISTS t_fast_stress; CREATE TABLE t_fast_stress (t int, i int)")

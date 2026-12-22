@@ -14,7 +14,7 @@ you have seen what went into it.
 ## Pool
 
 ```rust,ignore
-let pg = Pg::new(PgOptions { max_connections: 20, ..PgOptions::new(url) });
+let pg = Pg::new(PgOptions::new(url).max_connections(20));
 let users = Service::new("users").mixin(pg.service());   // opens on start, closes on stop
 ```
 
@@ -157,7 +157,7 @@ let service = Service::new("users")
     }));
 ```
 
-`PgOptions { health_interval: Some(Duration::from_secs(5)), .. }` checks the database every 5 s
+`PgOptions::new(url).health_interval(Duration::from_secs(5))` checks the database every 5 s
 with a connection of its own (opened, pinged and closed, outside the pool), so the events also
 come while nobody uses the service. Without it only `pg.acquire()`, `begin()`, `transaction()`
 and `ping()` notice a lost database; a query run directly on `pg.pool()` does not. It is off by

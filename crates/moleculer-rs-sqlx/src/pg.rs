@@ -23,9 +23,11 @@ use crate::{
 /// How often the gauges of the pool are read, when metrics are on.
 const SAMPLE_EVERY: Duration = Duration::from_secs(1);
 
-/// How the pool is opened. Build it with [`new`](Self::new) and change a field with struct
-/// update: `PgOptions { max_connections: 20, ..PgOptions::new(url) }`.
+/// How the pool is opened. Build it with [`new`](Self::new) and change a field with the setter of
+/// the same name: `PgOptions::new(url).max_connections(20)`. The fields are public, so they can be
+/// read, or set on a value that already exists.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct PgOptions {
     /// `postgres://user:password@host:5432/database`.
     pub url: String,
@@ -176,6 +178,78 @@ impl PgOptions {
             test_after_idle: Some(Duration::from_secs(1)),
             health_interval: None,
         }
+    }
+
+    /// Sets [`max_connections`](Self::max_connections).
+    pub fn max_connections(mut self, max_connections: u32) -> Self {
+        self.max_connections = max_connections;
+        self
+    }
+
+    /// Sets [`min_connections`](Self::min_connections).
+    pub fn min_connections(mut self, min_connections: u32) -> Self {
+        self.min_connections = min_connections;
+        self
+    }
+
+    /// Sets [`acquire_timeout`](Self::acquire_timeout).
+    pub fn acquire_timeout(mut self, acquire_timeout: Duration) -> Self {
+        self.acquire_timeout = acquire_timeout;
+        self
+    }
+
+    /// Sets [`idle_timeout`](Self::idle_timeout).
+    pub fn idle_timeout(mut self, idle_timeout: Duration) -> Self {
+        self.idle_timeout = idle_timeout;
+        self
+    }
+
+    /// Sets [`statement_timeout`](Self::statement_timeout).
+    pub fn statement_timeout(mut self, statement_timeout: Duration) -> Self {
+        self.statement_timeout = Some(statement_timeout);
+        self
+    }
+
+    /// Sets [`idle_in_transaction_timeout`](Self::idle_in_transaction_timeout).
+    pub fn idle_in_transaction_timeout(mut self, idle_in_transaction_timeout: Duration) -> Self {
+        self.idle_in_transaction_timeout = Some(idle_in_transaction_timeout);
+        self
+    }
+
+    /// Sets [`application_name`](Self::application_name).
+    pub fn application_name(mut self, application_name: impl Into<String>) -> Self {
+        self.application_name = Some(application_name.into());
+        self
+    }
+
+    /// Sets [`connect_retries`](Self::connect_retries).
+    pub fn connect_retries(mut self, connect_retries: u32) -> Self {
+        self.connect_retries = connect_retries;
+        self
+    }
+
+    /// Sets [`retry_delay`](Self::retry_delay).
+    pub fn retry_delay(mut self, retry_delay: Duration) -> Self {
+        self.retry_delay = retry_delay;
+        self
+    }
+
+    /// Sets [`test_before_acquire`](Self::test_before_acquire).
+    pub fn test_before_acquire(mut self, test_before_acquire: bool) -> Self {
+        self.test_before_acquire = test_before_acquire;
+        self
+    }
+
+    /// Sets [`test_after_idle`](Self::test_after_idle): a duration, or `None` to ping every idle connection.
+    pub fn test_after_idle(mut self, test_after_idle: impl Into<Option<Duration>>) -> Self {
+        self.test_after_idle = test_after_idle.into();
+        self
+    }
+
+    /// Sets [`health_interval`](Self::health_interval).
+    pub fn health_interval(mut self, health_interval: Duration) -> Self {
+        self.health_interval = Some(health_interval);
+        self
     }
 
     fn connect_options(&self) -> Result<PgConnectOptions> {
