@@ -5,7 +5,7 @@ use std::{
     io,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -58,6 +58,8 @@ impl Drop for Conn {
 struct Slot {
     conn: AsyncMutex<Option<Conn>>,
     last_used: AtomicU64,
+    /// A gossip request (0) or response (1) is waiting or being sent.
+    gossip_pending: [AtomicBool; 2],
 }
 
 /// Outgoing connections, one per node.
@@ -69,6 +71,7 @@ pub(crate) struct Writer {
     slots: Mutex<HashMap<Arc<str>, Arc<Slot>>>,
     next_id: AtomicU64,
     epoch: Instant,
+    closed: AtomicBool,
 }
 
 impl Writer {
@@ -83,6 +86,7 @@ impl Writer {
             slots: Mutex::default(),
             next_id: AtomicU64::new(1),
             epoch: Instant::now(),
+            closed: AtomicBool::new(false),
         }
     }
 
@@ -106,10 +110,27 @@ impl Writer {
         slot.is_some_and(|s| s.conn.try_lock().map_or(true, |conn| conn.is_some()))
     }
 
+    /// Sends a gossip packet, unless one of its kind already waits for this node: a node that
+    /// takes seconds to fail must not pile up one send per gossip period.
+    pub async fn send_gossip(&self, node_id: &str, kind: Kind, payload: &[u8]) -> io::Result<()> {
+        let slot = self.slot(node_id);
+        let pending = &slot.gossip_pending[usize::from(kind == Kind::GossipRes)];
+        if pending.swap(true, Ordering::Relaxed) {
+            return Ok(());
+        }
+        let sent = self.send(node_id, kind, payload).await;
+        pending.store(false, Ordering::Relaxed);
+        sent
+    }
+
     /// Sends a packet, connecting first if needed. A failure marks the node as disconnected.
     pub async fn send(&self, node_id: &str, kind: Kind, payload: &[u8]) -> io::Result<()> {
         let slot = self.slot(node_id);
         let mut guard = slot.conn.lock().await;
+        // Queued or late senders must not reconnect, nor hold up `close`.
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
         // A cancelled send left half a packet on the wire: the peer could not tell where the
         // next one starts, so the connection is dropped and opened again.
         if guard.as_ref().is_some_and(|conn| conn.writing) {
@@ -230,6 +251,7 @@ impl Writer {
 
     /// Closes every connection.
     pub async fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
         let slots: Vec<_> = {
             let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
             slots.drain().map(|(_, slot)| slot).collect()

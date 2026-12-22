@@ -65,7 +65,7 @@ impl Gossip {
         };
         let (writer, target) = (self.writer.clone(), target.to_owned());
         tokio::spawn(async move {
-            if let Err(err) = writer.send(&target, kind, &data).await {
+            if let Err(err) = writer.send_gossip(&target, kind, &data).await {
                 tracing::debug!(node = target, %err, "unable to send gossip packet");
             }
         });
