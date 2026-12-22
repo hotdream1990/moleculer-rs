@@ -7,11 +7,20 @@ use futures_util::future::join_all;
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
-use super::{load::now_ms, lock};
+use super::{Transit, load::now_ms, lock};
 use crate::{
     ServiceBroker,
     packets::{PacketType, PingPacket},
 };
+
+/// Forgets a waiting ping however it ends: answered, timed out or cancelled.
+struct Waiting<'a>(&'a Transit, &'a str);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.pings).remove(self.1);
+    }
+}
 
 impl ServiceBroker {
     /// Pings a node: `{ nodeID, elapsedTime, timeDiff }`, or `None` without an answer in
@@ -21,6 +30,7 @@ impl ServiceBroker {
         let id = self.uid();
         let (tx, rx) = oneshot::channel();
         lock(&transit.pings).insert(id.clone(), tx);
+        let _waiting = Waiting(transit, &id);
         let ping = PingPacket {
             ver: transit.ver.clone(),
             sender: self.node_id_arc(),
@@ -28,7 +38,7 @@ impl ServiceBroker {
             time: now_ms(),
             arrived: None,
         };
-        let pong = match transit
+        match transit
             .publish(PacketType::Ping, Some(node_id), &ping)
             .await
         {
@@ -37,9 +47,7 @@ impl ServiceBroker {
                 tracing::debug!(%err, "ping failed");
                 None
             }
-        };
-        lock(&transit.pings).remove(&id);
-        pong
+        }
     }
 
     /// Pings every available remote node; nodes without an answer map to `null`.
