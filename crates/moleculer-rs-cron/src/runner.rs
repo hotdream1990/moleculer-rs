@@ -140,11 +140,11 @@ async fn run(
                 let slot = epoch_ms() / (period.as_millis() as u64).max(1);
                 (due.saturating_duration_since(Instant::now()), slot)
             }
-            Schedule::At(expression) => {
+            Schedule::At(expression, zone) => {
                 if first && job.run_on_start {
                     (Duration::ZERO, epoch_ms())
                 } else {
-                    let now = Utc::now();
+                    let now = Utc::now().with_timezone(zone);
                     match expression.find_next_occurrence(&now, false) {
                         Ok(next) => (
                             (next - now).to_std().unwrap_or_default(),

@@ -1,7 +1,7 @@
 //! Background jobs for [moleculer-rs](https://github.com/hotdream1990/moleculer-rs): run on an
 //! interval or a cron schedule while a service is started, and stopped with it.
 //!
-//! Use it through the `moleculer-rs` crate (`cron` feature).
+//! It is a crate of its own: add `moleculer-rs-cron` next to `moleculer-rs`.
 //!
 //! ```no_run
 //! use std::time::Duration;
@@ -14,7 +14,12 @@
 //!         broker.call("files.sweep", moleculer_rs_core::json!({})).await.map(|_| ())
 //!     }))
 //!     // Every day at 07:00 UTC; five fields, or six with the seconds first.
-//!     .job(Job::at("digest", "0 7 * * *", |_broker: ServiceBroker| async move { Ok(()) })?);
+//!     .job(Job::at("digest", "0 7 * * *", |_broker: ServiceBroker| async move { Ok(()) })?)
+//!     // Every day at 08:00 in Viet Nam.
+//!     .job(
+//!         Job::at("report", "0 8 * * *", |_broker: ServiceBroker| async move { Ok(()) })?
+//!             .time_zone("Asia/Ho_Chi_Minh")?,
+//!     );
 //! let service = Service::new("jobs").mixin(cron.service());
 //! # let _ = service;
 //! # Ok(())
