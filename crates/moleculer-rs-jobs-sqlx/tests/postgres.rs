@@ -148,10 +148,7 @@ async fn two_nodes_see_the_same_jobs_and_the_limits_hold_across_them() {
     let jobs_a = Jobs::new(store_a).ttl(Duration::from_secs(60));
     let jobs_b = Jobs::new(store(&pg_b, table)).ttl(Duration::from_secs(60));
     let (ba, bb) = (plain_broker("a"), plain_broker("b"));
-    let limits = Limits {
-        per_owner: Some(1),
-        per_kind: Some(3),
-    };
+    let limits = Limits::new().per_owner(1).per_kind(3);
     let gate = Arc::new(Semaphore::new(0));
     let hold = |gate: Arc<Semaphore>| {
         move |_| async move {
@@ -161,7 +158,12 @@ async fn two_nodes_see_the_same_jobs_and_the_limits_hold_across_them() {
     };
     let on_a = started(
         jobs_a
-            .start(&ba, "stt", "ann", limits, hold(gate.clone()))
+            .start(
+                &ba,
+                NewJob::new("stt").owner("ann"),
+                limits,
+                hold(gate.clone()),
+            )
             .await
             .unwrap(),
     );
@@ -173,7 +175,12 @@ async fn two_nodes_see_the_same_jobs_and_the_limits_hold_across_them() {
     );
     assert_eq!(
         jobs_b
-            .start(&bb, "stt", "ann", limits, hold(gate.clone()))
+            .start(
+                &bb,
+                NewJob::new("stt").owner("ann"),
+                limits,
+                hold(gate.clone())
+            )
             .await
             .unwrap(),
         Start::OwnerBusy
@@ -192,9 +199,14 @@ async fn two_nodes_see_the_same_jobs_and_the_limits_hold_across_them() {
         };
         let gate = gate.clone();
         tasks.push(tokio::spawn(async move {
-            jobs.start(&broker, "stt", &format!("u{i}"), limits, hold(gate))
-                .await
-                .unwrap()
+            jobs.start(
+                &broker,
+                NewJob::new("stt").owner(format!("u{i}")),
+                limits,
+                hold(gate),
+            )
+            .await
+            .unwrap()
         }));
     }
     let mut results = vec![];
@@ -232,13 +244,12 @@ async fn a_restart_fails_the_jobs_its_node_left_running_and_no_other_node_s() {
         async move { sink.lock().unwrap().extend(jobs.into_iter().map(|j| j.id)) }
     });
     let jobs_b = Jobs::new(store(&pg_b, table));
-    let job = |id: &str, node: &str| NewJob {
-        id: id.into(),
-        kind: "stt".into(),
-        owner: "ann".into(),
-        node_id: node.into(),
-        meta: json!({ "from": node }),
-        ttl: Duration::from_secs(60),
+    let job = |id: &str, node: &str| {
+        NewJob::new("stt")
+            .id(id)
+            .owner("ann")
+            .node_id(node)
+            .meta(json!({ "from": node }))
     };
     assert_eq!(
         store_a
@@ -287,10 +298,15 @@ async fn stop_waits_for_a_running_job_and_after_stop_timeout_fails_it_for_good()
     broker.start().await.unwrap();
     let slow = started(
         patient
-            .start(&broker, "stt", "zed", Limits::default(), |_| async {
-                sleep(600).await;
-                Ok(json!("late"))
-            })
+            .start(
+                &broker,
+                NewJob::new("stt").owner("zed"),
+                Limits::default(),
+                |_| async {
+                    sleep(600).await;
+                    Ok(json!("late"))
+                },
+            )
             .await
             .unwrap(),
     );
@@ -308,10 +324,15 @@ async fn stop_waits_for_a_running_job_and_after_stop_timeout_fails_it_for_good()
     broker.start().await.unwrap();
     let late = started(
         impatient
-            .start(&broker, "stt", "yan", Limits::default(), |_| async {
-                sleep(700).await;
-                Ok(json!("too late"))
-            })
+            .start(
+                &broker,
+                NewJob::new("stt").owner("yan"),
+                Limits::default(),
+                |_| async {
+                    sleep(700).await;
+                    Ok(json!("too late"))
+                },
+            )
             .await
             .unwrap(),
     );
@@ -376,11 +397,11 @@ async fn a_table_of_version_0_1_gets_the_meta_column_and_meta_comes_back_with_th
     let gate = Arc::new(Semaphore::new(0));
     let g = gate.clone();
     let id = started(
-        jobs.start_with_meta(
+        jobs.start(
             &broker,
-            "stt",
-            "ann",
-            json!({ "quota_id": 7, "seconds": 90 }),
+            NewJob::new("stt")
+                .owner("ann")
+                .meta(json!({ "quota_id": 7, "seconds": 90 })),
             Limits::default(),
             move |_| async move {
                 let _ = g.acquire().await;
@@ -393,9 +414,12 @@ async fn a_table_of_version_0_1_gets_the_meta_column_and_meta_comes_back_with_th
     let job = jobs.status(&id, "ann").await.unwrap().unwrap();
     assert_eq!(job.meta, json!({ "quota_id": 7, "seconds": 90 }));
     let plain = started(
-        jobs.start(&broker, "stt", "bob", Limits::default(), |_| async {
-            Ok(json!(1))
-        })
+        jobs.start(
+            &broker,
+            NewJob::new("stt").owner("bob"),
+            Limits::default(),
+            |_| async { Ok(json!(1)) },
+        )
         .await
         .unwrap(),
     );
@@ -444,26 +468,28 @@ async fn running_count_and_peek_count_across_nodes_and_ignore_expired_jobs() {
     );
     a.start().await.unwrap();
     b.start().await.unwrap();
-    let limits = Limits {
-        per_owner: Some(1),
-        per_kind: Some(2),
-    };
+    let limits = Limits::new().per_owner(1).per_kind(2);
     let gate = Arc::new(Semaphore::new(0));
     let begin = |jobs: Jobs, broker: ServiceBroker, owner: &'static str| {
         let gate = gate.clone();
         async move {
             started(
-                jobs.start(&broker, "stt", owner, limits, move |_| async move {
-                    let _ = gate.acquire().await;
-                    Ok(json!(null))
-                })
+                jobs.start(
+                    &broker,
+                    NewJob::new("stt").owner(owner),
+                    limits,
+                    move |_| async move {
+                        let _ = gate.acquire().await;
+                        Ok(json!(null))
+                    },
+                )
                 .await
                 .unwrap(),
             )
         }
     };
     assert_eq!(
-        jobs_b.peek("stt", "ann", limits).await.unwrap(),
+        jobs_b.peek("stt", Some("ann"), limits).await.unwrap(),
         Admission::Created
     );
     begin(jobs_a.clone(), a.clone(), "ann").await;
@@ -476,12 +502,12 @@ async fn running_count_and_peek_count_across_nodes_and_ignore_expired_jobs() {
     assert_eq!(jobs_b.running_count("stt", Some("bob")).await.unwrap(), 0);
     assert_eq!(jobs_b.running_count("other", None).await.unwrap(), 0);
     assert_eq!(
-        jobs_b.peek("stt", "ann", limits).await.unwrap(),
+        jobs_b.peek("stt", Some("ann"), limits).await.unwrap(),
         Admission::OwnerBusy
     );
     begin(jobs_b.clone(), b.clone(), "bob").await;
     assert_eq!(
-        jobs_a.peek("stt", "cat", limits).await.unwrap(),
+        jobs_a.peek("stt", Some("cat"), limits).await.unwrap(),
         Admission::AtCapacity
     );
     assert_eq!(jobs_a.running_count("stt", None).await.unwrap(), 2);
@@ -494,7 +520,7 @@ async fn running_count_and_peek_count_across_nodes_and_ignore_expired_jobs() {
     .unwrap();
     assert_eq!(jobs_a.running_count("stt", None).await.unwrap(), 0);
     assert_eq!(
-        jobs_a.peek("stt", "ann", limits).await.unwrap(),
+        jobs_a.peek("stt", Some("ann"), limits).await.unwrap(),
         Admission::Created
     );
     gate.add_permits(10);

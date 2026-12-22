@@ -2,6 +2,7 @@ use moleculer_rs_core::{Value, json};
 
 /// Where a job is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Status {
     /// It is running, on the node that started it.
     Running,
@@ -9,15 +10,18 @@ pub enum Status {
     Done,
     /// It failed, or the node it ran on stopped, and it has an error.
     Failed,
+    /// It was cancelled with [`Jobs::cancel`](crate::Jobs::cancel).
+    Cancelled,
 }
 
 impl Status {
-    /// `running`, `done` or `failed`.
+    /// `running`, `done`, `failed` or `cancelled`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Running => "running",
             Self::Done => "done",
             Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
         }
     }
 
@@ -27,6 +31,7 @@ impl Status {
             "running" => Some(Self::Running),
             "done" => Some(Self::Done),
             "failed" => Some(Self::Failed),
+            "cancelled" => Some(Self::Cancelled),
             _ => None,
         }
     }
@@ -43,21 +48,23 @@ pub struct JobError {
 
 /// A job as the store has it.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Job {
     /// Its id.
     pub id: String,
     /// What kind of job it is, for the limits and for telling jobs apart.
     pub kind: String,
-    /// Who it belongs to; only the owner may read it through [`Jobs::status`](crate::Jobs::status).
-    pub owner: String,
+    /// Who it belongs to, when it has an owner.
+    pub owner: Option<String>,
     /// The node it runs on.
     pub node_id: String,
-    /// What was given to [`Jobs::start_with_meta`](crate::Jobs::start_with_meta), `null` when
-    /// nothing was: data of the app that [`Jobs::on_orphans`](crate::Jobs::on_orphans) gets back
-    /// with the job.
+    /// Data of the app given with [`NewJob::meta`](crate::NewJob::meta), `null` when nothing
+    /// was: [`Jobs::on_orphans`](crate::Jobs::on_orphans) gets it back with the job.
     pub meta: Value,
     /// Where it is.
     pub status: Status,
+    /// The last value the work gave to [`JobContext::progress`](crate::JobContext::progress).
+    pub progress: Option<Value>,
     /// What the work returned, once [`Status::Done`].
     pub result: Option<Value>,
     /// Why it failed, once [`Status::Failed`].
@@ -65,16 +72,39 @@ pub struct Job {
 }
 
 impl Job {
-    /// What to answer to a poll: `{ "status": "running" }`, `{ "status": "done", "result": .. }` or
-    /// `{ "status": "failed", "error": { "code": .., "message": .. } }`.
+    /// A running job with no owner, meta, progress, result or error. A [`JobStore`] sets the
+    /// fields it has.
+    ///
+    /// [`JobStore`]: crate::JobStore
+    pub fn new(id: impl Into<String>, kind: impl Into<String>, node_id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            kind: kind.into(),
+            owner: None,
+            node_id: node_id.into(),
+            meta: Value::Null,
+            status: Status::Running,
+            progress: None,
+            result: None,
+            error: None,
+        }
+    }
+
+    /// What to answer to a poll: `{ "status": "running" }` (with `"progress"` once the work
+    /// reported one), `{ "status": "done", "result": .. }`,
+    /// `{ "status": "failed", "error": { "code": .., "message": .. } }` or
+    /// `{ "status": "cancelled" }`.
     pub fn status_json(&self) -> Value {
-        match (self.status, &self.result, &self.error) {
-            (Status::Done, Some(result), _) => json!({ "status": "done", "result": result }),
-            (Status::Failed, _, Some(error)) => json!({
+        match (self.status, &self.progress, &self.result, &self.error) {
+            (Status::Running, Some(progress), ..) => {
+                json!({ "status": "running", "progress": progress })
+            }
+            (Status::Done, _, Some(result), _) => json!({ "status": "done", "result": result }),
+            (Status::Failed, _, _, Some(error)) => json!({
                 "status": "failed",
                 "error": { "code": error.code, "message": error.message },
             }),
-            (status, _, _) => json!({ "status": status.as_str() }),
+            (status, ..) => json!({ "status": status.as_str() }),
         }
     }
 }

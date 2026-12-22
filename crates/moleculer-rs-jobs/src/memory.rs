@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     sync::{Mutex, MutexGuard, PoisonError},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use moleculer_rs_core::Value;
@@ -10,6 +10,9 @@ use crate::{
     job::{Job, JobError, Status},
     store::{Admission, JobFuture, JobStore, Limits, NewJob},
 };
+
+/// How long a running job whose lease ran out is kept, for `fail_node` to report it.
+const ORPHAN_KEEP: Duration = Duration::from_secs(24 * 60 * 60);
 
 struct Entry {
     job: Job,
@@ -32,6 +35,13 @@ impl MemoryJobStore {
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Entry>> {
         self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// Applies `change` to the job `id` if it is running; `false` when it is not.
+    fn change_running(&self, id: &str, change: impl FnOnce(&mut Entry)) -> bool {
+        let mut jobs = self.lock();
+        let entry = jobs.get_mut(id).filter(|e| e.job.status == Status::Running);
+        entry.map(change).is_some()
+    }
 }
 
 impl JobStore for MemoryJobStore {
@@ -39,35 +49,39 @@ impl JobStore for MemoryJobStore {
         Box::pin(async move {
             let now = Instant::now();
             let mut jobs = self.lock();
-            jobs.retain(|_, entry| entry.expires > now);
-            let running =
-                |entry: &&Entry| entry.job.status == Status::Running && entry.job.kind == job.kind;
+            jobs.retain(|_, entry| {
+                let keep = match entry.job.status {
+                    Status::Running => ORPHAN_KEEP,
+                    _ => Duration::ZERO,
+                };
+                now < entry.expires + keep
+            });
+            let running = |entry: &&Entry| {
+                entry.expires > now
+                    && entry.job.status == Status::Running
+                    && entry.job.kind == job.kind
+            };
             let of_kind = jobs.values().filter(running).count();
-            let of_owner = jobs
-                .values()
-                .filter(running)
-                .filter(|e| e.job.owner == job.owner)
-                .count();
-            if limits.per_owner.is_some_and(|max| of_owner >= max) {
+            let of_owner = job.owner.as_ref().map(|owner| {
+                jobs.values()
+                    .filter(running)
+                    .filter(|e| e.job.owner.as_ref() == Some(owner))
+                    .count()
+            });
+            if of_owner.is_some_and(|n| limits.per_owner.is_some_and(|max| n >= max)) {
                 return Ok(Admission::OwnerBusy);
             }
             if limits.per_kind.is_some_and(|max| of_kind >= max) {
                 return Ok(Admission::AtCapacity);
             }
+            let mut new = Job::new(&job.id, &job.kind, &job.node_id);
+            new.owner.clone_from(&job.owner);
+            new.meta = job.meta.clone();
             jobs.insert(
                 job.id.clone(),
                 Entry {
-                    job: Job {
-                        id: job.id.clone(),
-                        kind: job.kind.clone(),
-                        owner: job.owner.clone(),
-                        node_id: job.node_id.clone(),
-                        meta: job.meta.clone(),
-                        status: Status::Running,
-                        result: None,
-                        error: None,
-                    },
-                    expires: now + job.ttl,
+                    job: new,
+                    expires: now + job.lease,
                 },
             );
             Ok(Admission::Created)
@@ -81,7 +95,9 @@ impl JobStore for MemoryJobStore {
                 .lock()
                 .values()
                 .filter(|e| e.expires > now && e.job.status == Status::Running)
-                .filter(|e| e.job.kind == kind && owner.is_none_or(|o| e.job.owner == o))
+                .filter(|e| {
+                    e.job.kind == kind && owner.is_none_or(|o| e.job.owner.as_deref() == Some(o))
+                })
                 .count())
         })
     }
@@ -97,45 +113,74 @@ impl JobStore for MemoryJobStore {
         })
     }
 
-    fn finish<'a>(&'a self, id: &'a str, result: Value) -> JobFuture<'a, ()> {
+    fn heartbeat<'a>(&'a self, id: &'a str, lease: Duration) -> JobFuture<'a, bool> {
         Box::pin(async move {
-            if let Some(entry) = self
-                .lock()
-                .get_mut(id)
-                .filter(|e| e.job.status == Status::Running)
-            {
+            Ok(self.change_running(id, |entry| entry.expires = Instant::now() + lease))
+        })
+    }
+
+    fn progress<'a>(&'a self, id: &'a str, progress: Value) -> JobFuture<'a, ()> {
+        Box::pin(async move {
+            self.change_running(id, |entry| entry.job.progress = Some(progress));
+            Ok(())
+        })
+    }
+
+    fn finish<'a>(&'a self, id: &'a str, result: Value, ttl: Duration) -> JobFuture<'a, ()> {
+        Box::pin(async move {
+            self.change_running(id, |entry| {
                 entry.job.status = Status::Done;
                 entry.job.result = Some(result);
-            }
+                entry.expires = Instant::now() + ttl;
+            });
             Ok(())
         })
     }
 
-    fn fail<'a>(&'a self, id: &'a str, error: JobError) -> JobFuture<'a, ()> {
+    fn fail<'a>(&'a self, id: &'a str, error: JobError, ttl: Duration) -> JobFuture<'a, ()> {
         Box::pin(async move {
-            if let Some(entry) = self
-                .lock()
-                .get_mut(id)
-                .filter(|e| e.job.status == Status::Running)
-            {
+            self.change_running(id, |entry| {
                 entry.job.status = Status::Failed;
                 entry.job.error = Some(error);
-            }
+                entry.expires = Instant::now() + ttl;
+            });
             Ok(())
         })
     }
 
-    fn fail_node<'a>(&'a self, node_id: &'a str, error: JobError) -> JobFuture<'a, Vec<Job>> {
+    fn cancel<'a>(&'a self, id: &'a str, ttl: Duration) -> JobFuture<'a, bool> {
+        Box::pin(async move {
+            let now = Instant::now();
+            let mut jobs = self.lock();
+            let entry = jobs
+                .get_mut(id)
+                .filter(|e| e.expires > now && e.job.status == Status::Running);
+            Ok(entry
+                .map(|entry| {
+                    entry.job.status = Status::Cancelled;
+                    entry.expires = now + ttl;
+                })
+                .is_some())
+        })
+    }
+
+    fn fail_node<'a>(
+        &'a self,
+        node_id: &'a str,
+        error: JobError,
+        ttl: Duration,
+    ) -> JobFuture<'a, Vec<Job>> {
         Box::pin(async move {
             let now = Instant::now();
             let mut failed = Vec::new();
             for entry in self.lock().values_mut() {
-                if entry.expires > now
+                if now < entry.expires + ORPHAN_KEEP
                     && entry.job.status == Status::Running
                     && entry.job.node_id == node_id
                 {
                     entry.job.status = Status::Failed;
                     entry.job.error = Some(error.clone());
+                    entry.expires = now + ttl;
                     failed.push(entry.job.clone());
                 }
             }
