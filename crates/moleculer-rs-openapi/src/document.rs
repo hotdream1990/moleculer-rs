@@ -53,13 +53,15 @@ pub(crate) async fn generate(options: &OpenApi, broker: &ServiceBroker) -> Resul
         "responses": doc["responses"].clone(),
         "components": doc["components"].clone(),
     }));
+    // Declared components stay even when nothing is listed yet.
+    let mut components = Map::new();
+    merge::merge_components(&mut components, doc["components"].clone());
     if let Some(root) = doc.as_object_mut() {
         root.remove("responses");
         root.remove("components");
     }
 
     let mut paths: Map<String, Value> = Map::new();
-    let mut components = Map::new();
     let mut tags = Vec::new();
     for (gateway, settings) in gateways {
         let list = match broker
