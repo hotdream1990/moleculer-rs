@@ -11,10 +11,10 @@ use aws_sdk_s3::{
 use moleculer_rs_core::{Error, Result};
 use moleculer_rs_storage::{
     ListOptions, ObjectHead, ObjectInfo, ObjectList, ObjectOptions, ObjectReader, SignedRequest,
-    Storage, StorageFuture, check_key, storage_error,
+    Storage, StorageFuture, check_key, encode_key, storage_error,
 };
 
-use crate::{encode, error::map, options::S3Options};
+use crate::{error::map, options::S3Options};
 
 /// A part of a multipart upload that the browser has sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -474,7 +474,7 @@ impl Storage for S3Storage {
                 .copy_object()
                 .bucket(&self.bucket)
                 .key(to)
-                .copy_source(format!("{}/{}", self.bucket, encode::path(from)));
+                .copy_source(format!("{}/{}", self.bucket, encode_key(from)));
             if replace {
                 copy = copy
                     .metadata_directive(MetadataDirective::Replace)
@@ -501,7 +501,7 @@ impl Storage for S3Storage {
     }
 
     fn url(&self, key: &str) -> String {
-        format!("{}/{key}", self.base)
+        format!("{}/{}", self.base, encode_key(key))
     }
 
     fn sign_put<'a>(

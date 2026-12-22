@@ -27,7 +27,6 @@
 //! # }
 //! ```
 
-mod encode;
 mod error;
 mod options;
 mod s3;
