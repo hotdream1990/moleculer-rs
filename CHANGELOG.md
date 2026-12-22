@@ -4,6 +4,12 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [1.0.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.13.1...v1.0.0) - 2026-12-22
+
+### Added
+
+- [**breaking**] release moleculer-rs as 1.0 with only the 1.0 crates
+
 ## [0.13.1](https://github.com/hotdream1990/moleculer-rs/compare/v0.13.0...v0.13.1) - 2026-12-22
 
 ### Added
