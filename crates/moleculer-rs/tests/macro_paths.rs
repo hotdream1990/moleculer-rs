@@ -4,7 +4,7 @@
 //! path that the macros crate writes must be on the list of what this crate exports.
 #![cfg(feature = "macros")]
 
-use moleculer_rs::{Context, Error, Result, Service, Value, json, service};
+use moleculer_rs::{Context, Error, Result, Service, ServiceBroker, Value, json, service};
 
 // Fails to compile when this crate stops exporting one of them.
 #[allow(unused_imports)]
@@ -88,6 +88,59 @@ impl All {
 fn a_service_with_every_kind_of_attribute_builds() {
     let service = Service::from(All);
     assert_eq!(service.full_name(), "v1.all");
+}
+
+struct Base;
+
+#[service(name = "base", settings = json!({ "a": 0, "b": 2 }))]
+impl Base {
+    #[action]
+    async fn who(&self, _ctx: Context) -> Result<Value> {
+        Ok(json!("mixin"))
+    }
+
+    #[action]
+    async fn extra(&self, _ctx: Context) -> Result<Value> {
+        Ok(json!("extra"))
+    }
+}
+
+struct Own;
+
+fn team() -> Value {
+    json!({ "team": "core" })
+}
+
+#[service(name = "own", settings = json!({ "a": 1 }), metadata = team(), mixins = [Base])]
+impl Own {
+    #[action(openapi = json!({ "summary": "Who" }))]
+    async fn who(&self, _ctx: Context) -> Result<Value> {
+        Ok(json!("own"))
+    }
+}
+
+#[tokio::test]
+async fn settings_metadata_mixins_and_openapi_reach_the_service() -> Result<()> {
+    let broker = ServiceBroker::builder().build();
+    broker.add_service(Own).await?;
+    broker.start().await?;
+    let none = json!({});
+    assert_eq!(broker.call("own.who", none.clone()).await?, "own");
+    assert_eq!(broker.call("own.extra", none.clone()).await?, "extra");
+
+    let services = broker.call("$node.services", none.clone()).await?;
+    let own = (services.as_array().into_iter().flatten())
+        .find(|s| s["name"] == "own")
+        .expect("own is listed");
+    assert_eq!(own["settings"], json!({ "a": 1, "b": 2 }));
+    assert_eq!(own["metadata"], team());
+
+    let actions = broker.call("$node.actions", none).await?;
+    let who = (actions.as_array().into_iter().flatten())
+        .find(|a| a["name"] == "own.who")
+        .expect("own.who is listed");
+    assert_eq!(who["action"]["openapi"], json!({ "summary": "Who" }));
+    broker.stop().await
 }
 
 #[test]

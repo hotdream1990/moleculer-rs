@@ -31,6 +31,14 @@ use parse::{CacheSpec, Kind, handler_shape, service_args, take_kind};
 /// `retry_policy`, `bulkhead`, `circuit_breaker`, `strategy` and `tracing` take an expression, as
 /// the `Action` methods of the same names; `tracing = false` records no span. `#[event]` takes
 /// `params` (JSON), `bulkhead`, `strategy` and `tracing` the same way.
+/// `#[action(openapi = json!({ "summary": "Get a user" }))]` publishes the value to other nodes
+/// as the `openapi` property of the action.
+///
+/// `#[service]` takes `name`, `version`, `dependencies = ["a"]`, `settings = <expr>` and
+/// `metadata = <expr>` (JSON objects; any other value is ignored) and `mixins = [<expr>, ..]`
+/// (services, or values that turn into one). The expressions run when the value turns into a
+/// `Service`. What this service declares wins over its mixins, and earlier mixins win over
+/// later ones.
 ///
 /// ```ignore
 /// #[service(name = "math", version = 1)]
@@ -74,6 +82,10 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
     };
     let deps = &args.dependencies;
     let deps = (!deps.is_empty()).then(|| quote!(.dependencies([#(#deps),*])));
+
+    let settings = args.settings.map(|s| quote!(.settings(#s)));
+    let metadata = args.metadata.map(|m| quote!(.metadata(#m)));
+    let mixins = &args.mixins;
 
     let mut parts = Vec::new();
     for entry in &mut item.items {
@@ -167,9 +179,10 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
 
         impl #impl_generics ::core::convert::From<#self_ty> for ::moleculer_rs::Service #where_clause {
             #[allow(unused_variables)]
-            fn from(service: #self_ty) -> Self {
-                let this = ::std::sync::Arc::new(service);
-                let built = ::moleculer_rs::Service::new(#name) #version #deps;
+            fn from(__service: #self_ty) -> Self {
+                let this = ::std::sync::Arc::new(__service);
+                let built = ::moleculer_rs::Service::new(#name) #version #deps
+                    #settings #metadata #(.mixin(::core::convert::Into::into(#mixins)))*;
                 #(#parts)*
                 built
             }
