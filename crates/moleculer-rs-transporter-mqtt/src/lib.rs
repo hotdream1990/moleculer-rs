@@ -1,6 +1,6 @@
 //! MQTT transporter for [moleculer-rs](https://github.com/hotdream1990/moleculer-rs).
 //!
-//! Enable it with the `mqtt` feature of the `moleculer-rs` crate.
+//! It is a crate of its own: add `moleculer-rs-transporter-mqtt` next to `moleculer-rs`.
 
 // Ported from moleculerjs/moleculer src/transporters/mqtt.js
 

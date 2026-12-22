@@ -1,6 +1,6 @@
 //! Redis cacher for [moleculer-rs](https://github.com/hotdream1990/moleculer-rs).
 //!
-//! Use it through the `moleculer-rs` crate (`redis-cacher` feature).
+//! It is a crate of its own: add `moleculer-rs-cacher-redis` next to `moleculer-rs`.
 
 // Ported from moleculerjs/moleculer src/cachers/redis.js
 
