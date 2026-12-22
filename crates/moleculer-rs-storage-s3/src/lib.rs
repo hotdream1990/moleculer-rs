@@ -3,7 +3,9 @@
 //! [moleculer-rs](https://github.com/hotdream1990/moleculer-rs), with the signed and multipart
 //! uploads that let a browser send a large file straight to the bucket.
 //!
-//! Use it through the `moleculer-rs` crate (`storage-s3` feature).
+//! This is a crate of its own: add `moleculer-rs-storage-s3` and `moleculer-rs-storage` to your
+//! dependencies, next to `moleculer-rs`, and `use moleculer_rs_storage_s3`. It needs Rust 1.94.1,
+//! as the AWS SDK does.
 //!
 //! ```no_run
 //! use std::{sync::Arc, time::Duration};

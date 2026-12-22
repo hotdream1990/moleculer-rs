@@ -3,13 +3,15 @@ use std::{collections::BTreeMap, path::Path, time::Duration};
 use aws_sdk_s3::{
     Client,
     config::{BehaviorVersion, Credentials, Region, RequestChecksumCalculation},
+    error::SdkError,
     presigning::PresigningConfig,
     primitives::ByteStream,
     types::{CompletedMultipartUpload, MetadataDirective},
 };
 use moleculer_rs_core::{Error, Result};
 use moleculer_rs_storage::{
-    ObjectHead, ObjectOptions, SignedRequest, Storage, StorageFuture, check_key, storage_error,
+    ListOptions, ObjectHead, ObjectInfo, ObjectList, ObjectOptions, ObjectReader, SignedRequest,
+    Storage, StorageFuture, check_key, storage_error,
 };
 
 use crate::{encode, error::map, options::S3Options};
@@ -342,28 +344,118 @@ impl Storage for S3Storage {
                 }
             };
             let size = u64::try_from(head.content_length().unwrap_or(0)).unwrap_or(0);
-            if size == 0 || bytes == 0 {
-                return Ok(Some(ObjectHead {
-                    size,
-                    start: Vec::new(),
-                }));
+            let start = if size == 0 || bytes == 0 {
+                Vec::new()
+            } else {
+                self.get_range(key, 0, bytes as u64).await?
+            };
+            Ok(Some(ObjectHead::new(size, start)))
+        })
+    }
+
+    fn get_range<'a>(
+        &'a self,
+        key: &'a str,
+        offset: u64,
+        length: u64,
+    ) -> StorageFuture<'a, Vec<u8>> {
+        Box::pin(async move {
+            check_key(key)?;
+            if length == 0 {
+                // A range cannot be empty; a missing object is still an error.
+                self.client
+                    .head_object()
+                    .bucket(&self.bucket)
+                    .key(key)
+                    .send()
+                    .await
+                    .map_err(|err| map(err, key))?;
+                return Ok(Vec::new());
             }
+            let last = offset.saturating_add(length - 1);
             let object = self
                 .client
                 .get_object()
                 .bucket(&self.bucket)
                 .key(key)
-                .range(format!("bytes=0-{}", bytes - 1))
+                .range(format!("bytes={offset}-{last}"))
+                .send()
+                .await;
+            let object = match object {
+                Ok(object) => object,
+                // The range starts at or past the end of the object.
+                Err(SdkError::ServiceError(e)) if e.raw().status().as_u16() == 416 => {
+                    return Ok(Vec::new());
+                }
+                Err(err) => return Err(map(err, key)),
+            };
+            let bytes = object.body.collect().await.map_err(|err| {
+                moleculer_rs_storage::unavailable(format!("Cannot read '{key}': {err}"))
+            })?;
+            Ok(bytes.to_vec())
+        })
+    }
+
+    fn get_reader<'a>(&'a self, key: &'a str) -> StorageFuture<'a, ObjectReader> {
+        Box::pin(async move {
+            check_key(key)?;
+            let object = self
+                .client
+                .get_object()
+                .bucket(&self.bucket)
+                .key(key)
                 .send()
                 .await
                 .map_err(|err| map(err, key))?;
-            let start = object.body.collect().await.map_err(|err| {
-                moleculer_rs_storage::unavailable(format!("Cannot read '{key}': {err}"))
-            })?;
-            Ok(Some(ObjectHead {
-                size,
-                start: start.to_vec(),
-            }))
+            Ok(Box::pin(object.body.into_async_read()) as ObjectReader)
+        })
+    }
+
+    fn list<'a>(
+        &'a self,
+        prefix: &'a str,
+        options: &'a ListOptions,
+    ) -> StorageFuture<'a, ObjectList> {
+        Box::pin(async move {
+            let page = self
+                .client
+                .list_objects_v2()
+                .bucket(&self.bucket)
+                .prefix(prefix)
+                // At most 1000, so it fits.
+                .max_keys(options.page_size() as i32)
+                .set_continuation_token(options.cursor.clone())
+                .send()
+                .await
+                .map_err(|err| map(err, prefix))?;
+            let objects = page
+                .contents()
+                .iter()
+                .filter_map(|object| {
+                    let size = u64::try_from(object.size().unwrap_or(0)).unwrap_or(0);
+                    object.key().map(|key| ObjectInfo::new(key, size))
+                })
+                .collect();
+            let next = page
+                .next_continuation_token()
+                .filter(|_| page.is_truncated() == Some(true))
+                .map(str::to_owned);
+            Ok(ObjectList::new(objects, next))
+        })
+    }
+
+    fn sign_get<'a>(&'a self, key: &'a str, ttl: Duration) -> StorageFuture<'a, String> {
+        Box::pin(async move {
+            check_key(key)?;
+            let request = self
+                .client
+                .get_object()
+                .bucket(&self.bucket)
+                .key(key)
+                .presigned(presigning(ttl)?)
+                .await
+                .map_err(|err| map(err, key))?;
+            Ok(request.uri().to_owned())
         })
     }
 

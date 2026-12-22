@@ -21,7 +21,7 @@ impl Drop for Dir {
 }
 
 fn storage(dir: &Dir) -> LocalStorage {
-    LocalStorage::new(&dir.0, "/media/")
+    LocalStorage::new(&dir.0, "/media/").staging_suffixes([".upload", ".part"])
 }
 
 fn none() -> ObjectOptions {

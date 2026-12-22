@@ -96,10 +96,7 @@ async fn put_head_get_rename_and_delete_work_with_odd_keys_and_keep_or_replace_m
     s3.put(
         &upload,
         png.clone(),
-        &ObjectOptions {
-            content_type: Some("application/octet-stream".into()),
-            ..Default::default()
-        },
+        &ObjectOptions::new().content_type("application/octet-stream"),
     )
     .await
     .unwrap();
@@ -114,11 +111,10 @@ async fn put_head_get_rename_and_delete_work_with_odd_keys_and_keep_or_replace_m
     let e = s3.get(&format!("{dir}/nope.png")).await.unwrap_err();
     assert_eq!((e.kind.as_str(), e.code), ("STORAGE_NOT_FOUND", 404));
 
-    let options = ObjectOptions {
-        content_type: Some("image/png".into()),
-        cache_control: Some("public, max-age=60".into()),
-        content_disposition: Some("inline; filename=\"ü.png\"".into()),
-    };
+    let options = ObjectOptions::new()
+        .content_type("image/png")
+        .cache_control("public, max-age=60")
+        .content_disposition("inline; filename=\"ü.png\"");
     s3.rename(&upload, &done, &options).await.unwrap();
     assert!(
         s3.head(&upload, 1).await.unwrap().is_none(),
@@ -161,10 +157,7 @@ async fn put_head_get_rename_and_delete_work_with_odd_keys_and_keep_or_replace_m
     s3.put(
         &text,
         b"x".to_vec(),
-        &ObjectOptions {
-            content_type: Some("text/plain".into()),
-            ..Default::default()
-        },
+        &ObjectOptions::new().content_type("text/plain"),
     )
     .await
     .unwrap();
@@ -201,10 +194,7 @@ async fn big_files_are_streamed_by_put_file_download_to_and_copy() {
     s3.put_file(
         &source,
         &scratch,
-        &ObjectOptions {
-            content_type: Some("video/mp4".into()),
-            ..Default::default()
-        },
+        &ObjectOptions::new().content_type("video/mp4"),
     )
     .await
     .unwrap();
