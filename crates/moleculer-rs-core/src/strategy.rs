@@ -455,7 +455,7 @@ fn key_at(spec: &str, params: &Value, meta: &Meta) -> Option<String> {
     }
     let value = match spec.strip_prefix('#') {
         Some(path) => {
-            let (first, rest) = path.split_once('.').unwrap_or((path, ""));
+            let (first, rest) = path.split_at(path.find(['.', '[']).unwrap_or(path.len()));
             path_get(&meta.get(first)?, rest)?.clone()
         }
         None => path_get(params, spec)?.clone(),
@@ -480,9 +480,9 @@ fn js_string(value: &Value) -> String {
     }
 }
 
-/// Value at a dotted path, like lodash `_.get`. An empty path is the value itself.
+/// Value at a path (`a.b`, `a[0].b`), like lodash `_.get`. An empty path is the value itself.
 fn path_get<'v>(value: &'v Value, path: &str) -> Option<&'v Value> {
-    path.split('.')
+    path.split(['.', '[', ']'])
         .filter(|seg| !seg.is_empty())
         .try_fold(value, |v, seg| match v {
             Value::Array(items) => items.get(seg.parse::<usize>().ok()?),
@@ -539,7 +539,8 @@ impl ShardOptions {
         // First ring slot whose upper bound reaches the hash; the last slot ends at the ring size.
         let (mut lo, mut hi) = (0, total - 1);
         while lo < hi {
-            let mid = (lo + hi) / 2;
+            // `vnodes` comes from the peer: `lo + hi` could overflow.
+            let mid = lo + (hi - lo) / 2;
             if hash <= (slice * (mid + 1) as f64).floor() {
                 hi = mid;
             } else {

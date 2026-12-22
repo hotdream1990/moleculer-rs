@@ -108,7 +108,7 @@ impl Store {
         if self.refresh
             && let Some(ttl) = entry.ttl
         {
-            entry.expire = Some(now + ttl);
+            entry.expire = now.checked_add(ttl);
         }
         if self.max.is_some() {
             inner.order.remove(&entry.tick);
@@ -137,7 +137,8 @@ impl Store {
         let entry = Entry {
             value: Arc::new(value),
             ttl,
-            expire: ttl.map(|t| Instant::now() + t),
+            // A TTL too long for `Instant` (`Duration::MAX`) is no expiry.
+            expire: ttl.and_then(|t| Instant::now().checked_add(t)),
             tick: inner.tick,
         };
         if let Some(old) = inner.map.insert(key.to_string(), entry) {

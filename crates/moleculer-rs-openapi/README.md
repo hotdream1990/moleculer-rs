@@ -1,9 +1,9 @@
 # moleculer-rs-openapi
 
-An OpenAPI 3.1 document of the HTTP API of a [Moleculer](https://moleculer.services) cluster, built while it runs, and a Swagger UI page for it. Part of [moleculer-rs](https://github.com/hotdream1990/moleculer-rs); use it through the `openapi` feature of the `moleculer-rs` crate.
+An OpenAPI 3.1 document of the HTTP API of a [Moleculer](https://moleculer.services) cluster, built while it runs, and a Swagger UI page for it. Part of [moleculer-rs](https://github.com/hotdream1990/moleculer-rs); add it next to `moleculer-rs`.
 
 ```rust,ignore
-use moleculer_rs::openapi::OpenApi;
+use moleculer_rs_openapi::OpenApi;
 
 broker.add_service(OpenApi::new().info(json!({ "title": "Shop", "version": "1.0.0" }))).await?;
 ```

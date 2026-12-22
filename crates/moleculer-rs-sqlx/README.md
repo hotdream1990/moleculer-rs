@@ -3,7 +3,7 @@
 Postgres through sqlx for moleculer-rs: a pool tied to the service life cycle, transactions with
 after-commit hooks and typed dynamic filters.
 
-Internal crate of [moleculer-rs](https://github.com/hotdream1990/moleculer-rs). Depend on `moleculer-rs` instead.
+Plugin crate of [moleculer-rs](https://github.com/hotdream1990/moleculer-rs): add it next to `moleculer-rs`.
 
 It is on sqlx 0.9 and needs Rust 1.94 (the rest of the workspace needs 1.91). `moleculer_rs_sqlx::sqlx`
 is that sqlx, so a library that shares the pool with it (SeaORM 2 is on sqlx 0.9) must be on the

@@ -94,7 +94,8 @@ impl ServiceBroker {
     }
 
     /// Applies the INFO held back for `sender` once its allowance has refilled, unless the node
-    /// went away meanwhile.
+    /// went away meanwhile (`node_disconnected` discards it). It may be of an offline node that
+    /// came back.
     pub(super) fn apply_info_later(&self, sender: Arc<str>, wait: Duration) {
         let broker = self.clone();
         tokio::spawn(async move {
@@ -104,7 +105,7 @@ impl ServiceBroker {
             };
             let info = lock(&transit.nodes)
                 .get_mut(&sender)
-                .and_then(|n| n.deferred.take().filter(|_| n.available));
+                .and_then(|n| n.deferred.take());
             if let Some(info) = info {
                 broker.process_info(info);
             }
@@ -145,7 +146,11 @@ impl ServiceBroker {
         };
         let was_available = lock(&transit.nodes)
             .get_mut(node_id)
-            .filter(|n| n.available)
+            // An INFO held back from before it left must not bring it back.
+            .and_then(|n| {
+                n.deferred = None;
+                n.available.then_some(n)
+            })
             .map(|node| {
                 node.available = false;
                 node.seq += 1;

@@ -91,7 +91,8 @@ impl ServiceBroker {
             .is_some_and(|p| p.enabled)
             || opts.fallback.as_ref().is_some_and(Fallback::applies)
         {
-            return Either::Left(boxed(self.call_resilient(action, params, opts, parent)));
+            let call = self.call_resilient(action, params, opts, parent, None);
+            return Either::Left(boxed(call));
         }
         let mut ctx = Context::create(self, params, opts.meta, opts.timeout, parent);
         ctx.stream = opts.stream;
@@ -108,14 +109,17 @@ impl ServiceBroker {
         self.bind(&mut ctx, &ep, opts.node_id.is_none());
         // The action has a retry policy of its own: go the resilient way from the start.
         if ep.def.retry_policy.as_ref().is_some_and(|p| p.enabled) {
-            let params = std::mem::take(&mut ctx.params);
+            let params = ctx.params.clone();
             let opts = CallOptions {
                 meta: Some(ctx.meta.to_map()),
                 headers: Some(ctx.meta.headers()),
-                stream: ctx.stream.take(),
+                stream: ctx.stream.clone(),
                 ..opts
             };
-            return Either::Left(boxed(self.call_resilient(action, params, opts, parent)));
+            // The first attempt takes this pick: another one would skip the balancer's turn.
+            let first = Some((ep, ctx));
+            let call = self.call_resilient(action, params, opts, parent, first);
+            return Either::Left(boxed(call));
         }
         let Some(fallback) = ep.fallback.clone() else {
             if self.breaker(&ep).is_some() {
@@ -137,13 +141,15 @@ impl ServiceBroker {
         }))
     }
 
-    /// Calls with retries, and the per-call or action fallback.
+    /// Calls with retries, and the per-call or action fallback. `first`: the endpoint already
+    /// picked for the first attempt, with its context.
     async fn call_resilient(
         &self,
         action: &str,
         params: Value,
         mut opts: CallOptions,
         parent: Option<&Context>,
+        mut first: Option<(Arc<ActionEndpoint>, Context)>,
     ) -> Result<(Value, Option<Stream>)> {
         // As in Moleculer, a falsy `fallbackResponse` is none.
         let fallback = opts.fallback.take().filter(Fallback::applies);
@@ -152,24 +158,30 @@ impl ServiceBroker {
         // Last endpoint that failed, with a copy of the context for its fallback.
         let mut failed = None;
         let err = loop {
-            let meta = opts.meta.clone();
-            let mut ctx = Context::create(self, params.clone(), meta, opts.timeout, parent);
-            ctx.stream = opts.stream.clone();
-            if let Some(headers) = &opts.headers {
-                ctx.meta.set_headers(headers.clone());
-            }
-            ctx.apply_ids(&opts.request_id, &opts.caller);
-            ctx.apply_tracking(opts.tracking);
-            ctx.apply_retries(opts.retries);
-            let ep = match self.endpoint(action, opts.node_id.as_deref(), &ctx) {
-                Ok(ep) => ep,
-                Err(err) => break err,
+            let (ep, ctx) = match first.take() {
+                Some(first) => first,
+                None => {
+                    let meta = opts.meta.clone();
+                    let mut ctx = Context::create(self, params.clone(), meta, opts.timeout, parent);
+                    ctx.stream = opts.stream.clone();
+                    if let Some(headers) = &opts.headers {
+                        ctx.meta.set_headers(headers.clone());
+                    }
+                    ctx.apply_ids(&opts.request_id, &opts.caller);
+                    ctx.apply_tracking(opts.tracking);
+                    ctx.apply_retries(opts.retries);
+                    let ep = match self.endpoint(action, opts.node_id.as_deref(), &ctx) {
+                        Ok(ep) => ep,
+                        Err(err) => break err,
+                    };
+                    self.bind(&mut ctx, &ep, opts.node_id.is_none());
+                    (ep, ctx)
+                }
             };
             // The action's own policy replaces the broker's, as in Moleculer.
             if let Some(own) = ep.def.retry_policy {
                 policy = own.enabled.then_some(own);
             }
-            self.bind(&mut ctx, &ep, opts.node_id.is_none());
             let wanted = ep.fallback.is_some() || matches!(fallback, Some(Fallback::Handler(_)));
             let copy = wanted.then(|| ctx.clone());
             let err = match self.invoke(ep.clone(), ctx, parent).await {

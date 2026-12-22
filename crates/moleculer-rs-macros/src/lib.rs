@@ -10,7 +10,7 @@ mod parse;
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as Tokens;
 use quote::quote;
-use syn::{ImplItem, ItemImpl, Lit, parse_macro_input};
+use syn::{ImplItem, ItemImpl, Lit, ext::IdentExt, parse_macro_input};
 
 use parse::{CacheSpec, Kind, handler_shape, service_args, take_kind};
 
@@ -31,6 +31,14 @@ use parse::{CacheSpec, Kind, handler_shape, service_args, take_kind};
 /// `retry_policy`, `bulkhead`, `circuit_breaker`, `strategy` and `tracing` take an expression, as
 /// the `Action` methods of the same names; `tracing = false` records no span. `#[event]` takes
 /// `params` (JSON), `bulkhead`, `strategy` and `tracing` the same way.
+/// `#[action(openapi = json!({ "summary": "Get a user" }))]` publishes the value to other nodes
+/// as the `openapi` property of the action.
+///
+/// `#[service]` takes `name`, `version`, `dependencies = ["a"]`, `settings = <expr>` and
+/// `metadata = <expr>` (JSON objects; any other value is ignored) and `mixins = [<expr>, ..]`
+/// (services, or values that turn into one). The expressions run when the value turns into a
+/// `Service`. What this service declares wins over its mixins, and earlier mixins win over
+/// later ones.
 ///
 /// ```ignore
 /// #[service(name = "math", version = 1)]
@@ -75,6 +83,10 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
     let deps = &args.dependencies;
     let deps = (!deps.is_empty()).then(|| quote!(.dependencies([#(#deps),*])));
 
+    let settings = args.settings.map(|s| quote!(.settings(#s)));
+    let metadata = args.metadata.map(|m| quote!(.metadata(#m)));
+    let mixins = &args.mixins;
+
     let mut parts = Vec::new();
     for entry in &mut item.items {
         let ImplItem::Fn(method) = entry else {
@@ -84,7 +96,13 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
             continue;
         };
         let ident = &method.sig.ident;
-        parts.push(match kind {
+        // The compiler leaves `#[cfg]` on methods for this macro to see: without repeating it,
+        // the handler of a method that is compiled out would still call it.
+        let cfg: Vec<_> = (method.attrs.iter())
+            .filter(|a| a.path().is_ident("cfg"))
+            .cloned()
+            .collect();
+        let part = match kind {
             Kind::Started => hook(quote!(on_started), ident),
             Kind::Stopped => hook(quote!(on_stopped), ident),
             Kind::Hook { which, pattern } => action_hook(&which, Some(&pattern), ident),
@@ -99,9 +117,9 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                 options,
             } => {
                 let call = invoke(ident, handler_shape(method)?);
-                let name = name.map_or_else(|| ident.to_string(), |n| n.value());
-                let timeout = timeout
-                    .map(|ms| quote!(.timeout(::std::time::Duration::from_millis(#ms))));
+                let name = name.map_or_else(|| ident.unraw().to_string(), |n| n.value());
+                let timeout =
+                    timeout.map(|ms| quote!(.timeout(::std::time::Duration::from_millis(#ms))));
                 let cache = cache.map(cache_call);
                 let params = params.map(|p| {
                     quote!(.params(::moleculer_rs::serde_json::from_str(#p).expect("params must be JSON")))
@@ -138,10 +156,10 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
             } => {
                 let call = invoke(ident, handler_shape(method)?);
                 let group = group.map(|g| quote!(.group(#g)));
-                let debounce = debounce
-                    .map(|ms| quote!(.debounce(::std::time::Duration::from_millis(#ms))));
-                let throttle = throttle
-                    .map(|ms| quote!(.throttle(::std::time::Duration::from_millis(#ms))));
+                let debounce =
+                    debounce.map(|ms| quote!(.debounce(::std::time::Duration::from_millis(#ms))));
+                let throttle =
+                    throttle.map(|ms| quote!(.throttle(::std::time::Duration::from_millis(#ms))));
                 quote!(.event(::moleculer_rs::Event::new(#name, {
                     let this = this.clone();
                     move |ctx: ::moleculer_rs::Context| {
@@ -150,7 +168,8 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                     }
                 }) #group #debounce #throttle #(#options)*))
             }
-        });
+        };
+        parts.push(quote!(#(#cfg)* let built = built #part;));
     }
 
     let self_ty = &item.self_ty;
@@ -160,9 +179,12 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
 
         impl #impl_generics ::core::convert::From<#self_ty> for ::moleculer_rs::Service #where_clause {
             #[allow(unused_variables)]
-            fn from(service: #self_ty) -> Self {
-                let this = ::std::sync::Arc::new(service);
-                ::moleculer_rs::Service::new(#name) #version #deps #(#parts)*
+            fn from(__service: #self_ty) -> Self {
+                let this = ::std::sync::Arc::new(__service);
+                let built = ::moleculer_rs::Service::new(#name) #version #deps
+                    #settings #metadata #(.mixin(::core::convert::Into::into(#mixins)))*;
+                #(#parts)*
+                built
             }
         }
     })

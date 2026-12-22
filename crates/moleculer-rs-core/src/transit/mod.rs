@@ -237,7 +237,6 @@ impl Transit {
 
     pub async fn connect(&self, broker: &ServiceBroker) -> Result<()> {
         use PacketType::*;
-        self.interrupt.send_replace(false);
         let node = broker.node_id();
         if let Some(registry) = broker.metrics() {
             let _ = self.metrics.set(registry.clone());
@@ -328,6 +327,12 @@ impl Transit {
             }
             tracing::info!("reconnecting to the transporter");
         }
+    }
+
+    /// Forgets an earlier interrupt. Called first thing in `start`, so a `stop` that comes
+    /// before the connect still ends it.
+    pub fn reset_interrupt(&self) {
+        self.interrupt.send_replace(false);
     }
 
     /// Ends a connect that is still trying; it fails with `CONNECT_INTERRUPTED`.

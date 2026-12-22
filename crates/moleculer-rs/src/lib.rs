@@ -44,26 +44,9 @@ pub use moleculer_rs_macros::service;
 #[cfg(feature = "nats")]
 pub use moleculer_rs_transporter_nats as nats;
 
-/// MQTT transporter.
-#[cfg(feature = "mqtt")]
-pub use moleculer_rs_transporter_mqtt as mqtt;
-
-/// AMQP 0-9-1 (RabbitMQ) transporter.
-#[cfg(feature = "amqp")]
-pub use moleculer_rs_transporter_amqp as amqp;
-#[cfg(feature = "amqp10")]
-pub use moleculer_rs_transporter_amqp10 as amqp10;
 /// HTTP API gateway, like moleculer-web.
 #[cfg(feature = "web")]
 pub use moleculer_rs_web as web;
-
-/// OpenAPI document of the gateways' HTTP API.
-#[cfg(feature = "openapi")]
-pub use moleculer_rs_openapi as openapi;
-
-/// Kafka transporter.
-#[cfg(feature = "kafka")]
-pub use moleculer_rs_transporter_kafka as kafka;
 
 /// Redis transporter.
 #[cfg(feature = "redis")]
@@ -76,70 +59,6 @@ pub use moleculer_rs_transporter_tcp as tcp;
 /// Compression and encryption transporter wrappers.
 #[cfg(any(feature = "compression", feature = "encryption"))]
 pub use moleculer_rs_transmit as transmit;
-
-/// OpenTelemetry exporter for Moleculer spans.
-#[cfg(feature = "otel")]
-pub use moleculer_rs_otel as otel;
-
-/// Zipkin, NewRelic and Datadog tracing exporters.
-#[cfg(feature = "tracing-exporters")]
-pub use moleculer_rs_tracing_exporters as tracing_exporters;
-
-/// Redis cacher.
-#[cfg(feature = "redis-cacher")]
-pub use moleculer_rs_cacher_redis as redis_cacher;
-
-/// Postgres through sqlx: the pool, transactions, filters.
-#[cfg(feature = "sqlx")]
-pub use moleculer_rs_sqlx as sqlx;
-
-/// Postgres store for the gateway's rate limits.
-#[cfg(feature = "rate-limit-sqlx")]
-pub use moleculer_rs_rate_limit_sqlx as rate_limit_sqlx;
-
-/// Background jobs on an interval or a cron schedule.
-#[cfg(feature = "cron")]
-pub use moleculer_rs_cron as cron;
-
-/// Postgres lock that gives each scheduled run to one node.
-#[cfg(feature = "cron-sqlx")]
-pub use moleculer_rs_cron_sqlx as cron_sqlx;
-
-/// Transactional outbox in Postgres.
-#[cfg(feature = "outbox-sqlx")]
-pub use moleculer_rs_outbox_sqlx as outbox_sqlx;
-
-/// Send e-mail over SMTP.
-#[cfg(feature = "mail")]
-pub use moleculer_rs_mail as mail;
-
-/// Background jobs with an id and a status.
-#[cfg(feature = "jobs")]
-pub use moleculer_rs_jobs as jobs;
-
-/// Postgres store of the jobs.
-#[cfg(feature = "jobs-sqlx")]
-pub use moleculer_rs_jobs_sqlx as jobs_sqlx;
-
-/// File storage: a trait and a local directory.
-#[cfg(feature = "storage")]
-pub use moleculer_rs_storage as storage;
-
-/// S3 and R2 buckets as a storage.
-#[cfg(feature = "storage-s3")]
-pub use moleculer_rs_storage_s3 as storage_s3;
-
-/// Prometheus metrics reporter.
-#[cfg(feature = "prometheus")]
-pub use moleculer_rs_metrics_prometheus as prometheus;
-
-/// etcd3 discoverer.
-#[cfg(feature = "etcd")]
-pub use moleculer_rs_discoverer_etcd as etcd;
-
-/// Console, CSV and StatsD metrics reporters.
-#[cfg(feature = "metrics-reporters")]
-pub use moleculer_rs_metrics_reporters as reporters;
 
 /// Common imports.
 pub mod prelude {

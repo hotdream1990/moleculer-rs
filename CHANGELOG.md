@@ -4,6 +4,18 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.13.1](https://github.com/hotdream1990/moleculer-rs/compare/v0.13.0...v0.13.1) - 2026-12-22
+
+### Added
+
+- *(macros)* settings, metadata and mixins on #[service], openapi on #[action]
+
+## [0.13.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.12.0...v0.13.0) - 2026-12-22
+
+### Added
+
+- *(web)* [**breaking**] release moleculer-rs-web as 1.0
+
 ## [0.12.0](https://github.com/hotdream1990/moleculer-rs/compare/v0.11.0...v0.12.0) - 2026-12-21
 
 ### Added
