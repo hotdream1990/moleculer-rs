@@ -144,6 +144,10 @@ pub(super) fn number_of(s: &str) -> f64 {
             .strip_prefix(prefix)
             .or(t.strip_prefix(&prefix.to_uppercase()));
         if let Some(rest) = rest {
+            // `from_str_radix` takes a sign, `Number` does not: "0x+1" is NaN.
+            if rest.starts_with('+') {
+                return f64::NAN;
+            }
             return u64::from_str_radix(rest, radix).map_or(f64::NAN, |n| n as f64);
         }
     }
