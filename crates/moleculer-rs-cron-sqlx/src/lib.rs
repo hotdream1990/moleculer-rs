@@ -1,7 +1,7 @@
 //! Postgres [`CronLock`] for [moleculer-rs](https://github.com/hotdream1990/moleculer-rs): with
 //! the same database, each scheduled run of a job goes to one node.
 //!
-//! Use it through the `moleculer-rs` crate (`cron-sqlx` feature).
+//! It is a crate of its own: add `moleculer-rs-cron-sqlx` next to `moleculer-rs`.
 //!
 //! ```no_run
 //! use std::sync::Arc;
@@ -14,21 +14,27 @@
 //! # let _ = cron;
 //! ```
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 
 use moleculer_rs_core::Result;
 use moleculer_rs_cron::{CronLock, LockFuture};
 use moleculer_rs_sqlx::{DbResultExt, Pg, sqlx};
 
-/// Claims are kept this long (in hours) before they are deleted.
-const KEEP_HOURS: i32 = 24;
+/// How long claims are kept before they are deleted. Default.
+const RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 /// Old claims are deleted once in this many claims.
 const SWEEP_EVERY: u64 = 100;
 
-/// A claim is a row `(job, slot)` in `cron_claims`: the first node to insert it runs the slot.
+/// A claim is a row `(job, slot)` in `cron_claims` (or the [`table`](Self::table) given): the
+/// first node to insert it runs the slot.
 pub struct PgCronLock {
     pg: Pg,
     claims: AtomicU64,
+    table: String,
+    retention: Duration,
 }
 
 impl PgCronLock {
@@ -37,7 +43,36 @@ impl PgCronLock {
         Self {
             pg,
             claims: AtomicU64::new(0),
+            table: "cron_claims".to_owned(),
+            retention: RETENTION,
         }
+    }
+
+    /// The table of the claims. Default `cron_claims`; `schema.table` is allowed.
+    ///
+    /// # Panics
+    ///
+    /// If `name` has anything but letters, digits, `_` and `.`: it is put in SQL as it is.
+    #[must_use]
+    pub fn table(mut self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        let valid = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+        assert!(valid, "cron table name '{name}' is not a plain identifier");
+        self.table = name;
+        self
+    }
+
+    /// How long a claim is kept before it is deleted. Default 24 h. It only has to outlive the
+    /// time in which another node can still claim the same run (clock differences and delays
+    /// between nodes); a claim deleted too soon lets that run happen twice. Nodes that share the
+    /// table should use the same value.
+    #[must_use]
+    pub fn retention(mut self, retention: Duration) -> Self {
+        self.retention = retention;
+        self
     }
 
     /// Creates the table if it is not there; call it once the pool is open, or create the table
@@ -45,21 +80,26 @@ impl PgCronLock {
     pub async fn ensure_table(&self) -> Result<()> {
         // One node at a time: two `CREATE TABLE IF NOT EXISTS` at once can fail on a new database.
         let mut tx = self.pg.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('moleculer-rs:ensure:cron_claims'))")
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+            .bind(format!("moleculer-rs:ensure:{}", self.table))
             .execute(&mut *tx)
             .await
             .map_db()?;
-        sqlx::query(
-            "CREATE TABLE IF NOT EXISTS cron_claims (
+        // The table name was checked by `table` as a plain identifier, and every value is a bind:
+        // that is why the SQL is given to sqlx as `AssertSqlSafe`.
+        let create = format!(
+            "CREATE TABLE IF NOT EXISTS {} (
                job text NOT NULL,
                slot bigint NOT NULL,
                claimed_at timestamptz NOT NULL DEFAULT now(),
                PRIMARY KEY (job, slot)
              )",
-        )
-        .execute(&mut *tx)
-        .await
-        .map_db()?;
+            self.table
+        );
+        sqlx::query(sqlx::AssertSqlSafe(create))
+            .execute(&mut *tx)
+            .await
+            .map_db()?;
         tx.commit().await
     }
 }
@@ -68,23 +108,28 @@ impl CronLock for PgCronLock {
     fn claim<'a>(&'a self, job: &'a str, slot: u64) -> LockFuture<'a, Result<bool>> {
         Box::pin(async move {
             let pool = self.pg.pool()?;
-            let inserted = sqlx::query(
-                "INSERT INTO cron_claims (job, slot) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-            )
-            .bind(job)
-            .bind(slot as i64)
-            .execute(&pool)
-            .await
-            .map_db()?
-            .rows_affected();
+            let insert = format!(
+                "INSERT INTO {} (job, slot) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+                self.table
+            );
+            let inserted = sqlx::query(sqlx::AssertSqlSafe(insert))
+                .bind(job)
+                .bind(slot as i64)
+                .execute(&pool)
+                .await
+                .map_db()?
+                .rows_affected();
             if (self.claims.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(SWEEP_EVERY) {
+                let delete = format!(
+                    "DELETE FROM {} WHERE claimed_at < now() - make_interval(secs => $1)",
+                    self.table
+                );
+                let keep = self.retention.as_secs_f64();
                 tokio::spawn(async move {
-                    let swept = sqlx::query(
-                        "DELETE FROM cron_claims WHERE claimed_at < now() - make_interval(hours => $1)",
-                    )
-                    .bind(KEEP_HOURS)
-                    .execute(&pool)
-                    .await;
+                    let swept = sqlx::query(sqlx::AssertSqlSafe(delete))
+                        .bind(keep)
+                        .execute(&pool)
+                        .await;
                     if let Err(err) = swept {
                         tracing::warn!("cron: cannot delete old claims: {err}");
                     }
