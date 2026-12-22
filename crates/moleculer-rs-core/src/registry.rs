@@ -16,7 +16,7 @@ use crate::{
     fault::Circuit,
     fxhash::NameMap,
     pattern::matches,
-    strategy::{Hint, Watch},
+    strategy::{Hint, LatencyOptions, Watch},
 };
 
 /// Anything a strategy can balance between.
@@ -202,6 +202,8 @@ struct EventList {
 /// Immutable lookup tables, swapped as a whole on every change.
 #[derive(Default)]
 struct Catalog {
+    /// Set when some list has a latency strategy of its own.
+    latency: Option<LatencyOptions>,
     actions: NameMap<Arc<str>, EndpointList<ActionEndpoint>>,
     events: Vec<EventList>,
     /// Positions in `events` of the lists named without `*` or `?`, by name: such a name
@@ -258,6 +260,14 @@ impl Registry {
         }
     }
 
+    /// Ping settings when the broker, or an action or event of any node, balances by latency.
+    pub fn latency(&self) -> Option<LatencyOptions> {
+        match &self.strategy {
+            Strategy::Latency(o) => Some(o.clone()),
+            _ => self.catalog.load().latency.clone(),
+        }
+    }
+
     fn update(&self, change: impl FnOnce(&mut Vec<ServiceEntry>)) {
         let mut services = self.lock();
         change(&mut services);
@@ -287,6 +297,7 @@ impl Registry {
                 new.endpoints.keep_position(&old.endpoints);
             }
         }
+        catalog.latency = listed_latency(&catalog);
         self.catalog.store(Arc::new(catalog));
     }
 
@@ -464,6 +475,23 @@ impl std::ops::Deref for EventTargets {
             Self::Many(all) => all,
         }
     }
+}
+
+/// What pings need when an action or event has a latency strategy of its own: the shortest
+/// interval and the most samples any of them asks for.
+fn listed_latency(catalog: &Catalog) -> Option<LatencyOptions> {
+    let actions = catalog.actions.values().map(|list| &list.strategy);
+    let events = catalog.events.iter().map(|l| &l.endpoints.strategy);
+    (actions.chain(events))
+        .filter_map(|s| match s {
+            Some(Strategy::Latency(o)) => Some(o.clone()),
+            _ => None,
+        })
+        .reduce(|mut all, o| {
+            all.ping_interval = all.ping_interval.min(o.ping_interval);
+            all.collect_count = all.collect_count.max(o.collect_count);
+            all
+        })
 }
 
 fn build(services: &[ServiceEntry]) -> Catalog {

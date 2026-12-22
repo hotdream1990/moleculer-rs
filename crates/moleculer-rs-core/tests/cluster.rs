@@ -9,8 +9,9 @@ use std::{
 };
 
 use moleculer_rs_core::{
-    Action, BrokerBuilder, CallOptions, Chunk, CircuitBreaker, Context, Error, Event, Fake,
-    RetryPolicy, Service, ServiceBroker, Stream, Value, json,
+    Action, BoxFuture, BrokerBuilder, CallOptions, Chunk, CircuitBreaker, Context, Error, Event,
+    Fake, Incoming, LatencyOptions, Result, RetryPolicy, Service, ServiceBroker, Strategy, Stream,
+    Subscription, Transporter, Value, json,
 };
 
 mod common;
@@ -254,4 +255,56 @@ async fn circuit_breaker_skips_failing_node() {
     .await;
     let events = log.lock().unwrap().clone();
     assert_eq!(events[0][1]["nodeID"], json!("bad"));
+}
+
+/// The `Fake` transporter, counting the `PING` packets it sends.
+struct CountPings(Fake, Arc<AtomicU32>);
+
+impl Transporter for CountPings {
+    fn connect(
+        &self,
+        subscriptions: Vec<Subscription>,
+        incoming: Incoming,
+    ) -> BoxFuture<Result<()>> {
+        self.0.connect(subscriptions, incoming)
+    }
+
+    fn publish(&self, topic: String, data: Vec<u8>) -> BoxFuture<Result<()>> {
+        if topic.contains(".PING.") {
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
+        self.0.publish(topic, data)
+    }
+
+    fn disconnect(&self) -> BoxFuture<Result<()>> {
+        self.0.disconnect()
+    }
+}
+
+#[tokio::test]
+async fn latency_strategy_of_a_remote_action_pings_its_hosts() {
+    let ns = "latency-per-action";
+    let pings = Arc::new(AtomicU32::new(0));
+    let client = node(ns, "client")
+        .transporter(CountPings(Fake::new(), pings.clone()))
+        .build();
+    client.start().await.unwrap();
+    assert_eq!(pings.load(Ordering::Relaxed), 0);
+
+    // Joins after the client, so only its INFO tells the client about the strategy.
+    let server = node(ns, "server").build();
+    let mut options = LatencyOptions::default();
+    options.ping_interval = Duration::from_millis(100);
+    let who = Action::new("who", |_| async { Ok(json!(1)) }).strategy(Strategy::Latency(options));
+    server
+        .add_service(Service::new("fast").action(who))
+        .await
+        .unwrap();
+    server.start().await.unwrap();
+    eventually("the client pings", || async {
+        pings.load(Ordering::Relaxed) > 2
+    })
+    .await;
+    client.stop().await.unwrap();
+    server.stop().await.unwrap();
 }
