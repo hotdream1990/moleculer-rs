@@ -20,9 +20,9 @@ moleculer-rs-otel = { path = "crates/moleculer-rs-otel", version = "0.8" }
 moleculer-rs-transmit = { path = "crates/moleculer-rs-transmit", version = "1", default-features = false }
 moleculer-rs-transporter-amqp = { path = "crates/moleculer-rs-transporter-amqp", version = "0.7" }
 moleculer-rs-transporter-amqp10 = { path = "crates/moleculer-rs-transporter-amqp10", version = "0.7" }
-moleculer-rs-web = { path = "crates/moleculer-rs-web", version = "0.9" }
+moleculer-rs-web = { path = "crates/moleculer-rs-web", version = "1" }
 moleculer-rs-sqlx = { path = "crates/moleculer-rs-sqlx", version = "0.5" }
-moleculer-rs-rate-limit-sqlx = { path = "crates/moleculer-rs-rate-limit-sqlx", version = "0.5" }
+moleculer-rs-rate-limit-sqlx = { path = "crates/moleculer-rs-rate-limit-sqlx", version = "0.6" }
 moleculer-rs-cron = { path = "crates/moleculer-rs-cron", version = "0.2" }
 moleculer-rs-cron-sqlx = { path = "crates/moleculer-rs-cron-sqlx", version = "0.4" }
 moleculer-rs-outbox-sqlx = { path = "crates/moleculer-rs-outbox-sqlx", version = "0.6" }

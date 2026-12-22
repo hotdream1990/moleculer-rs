@@ -9,7 +9,7 @@ A fast, lightweight microservices framework for Rust that speaks the [Moleculer]
 - **With MoleculerJS:** Rust and Node.js services share one cluster. They discover each other, call actions and exchange events over the same transporter. Add a Rust service next to the Node.js ones and leave the rest as it is.
 - **Standalone:** a cluster made only of Rust services, with the same transporters, balancing, fault tolerance and caching, and no Node.js involved.
 
-> **Status:** `moleculer-rs-core`, `moleculer-rs-macros`, `moleculer-rs-transmit` and the NATS, Redis and TCP transporters are 1.0 and follow semantic versioning. The facade `moleculer-rs` and the other crates are 0.x: a minor release can still change their API.
+> **Status:** `moleculer-rs-core`, `moleculer-rs-macros`, `moleculer-rs-transmit`, the API gateway `moleculer-rs-web` and the NATS, Redis and TCP transporters are 1.0 and follow semantic versioning. The facade `moleculer-rs` and the other crates are 0.x: a minor release can still change their API.
 
 ## Relationship to Moleculer
 
