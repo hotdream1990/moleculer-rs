@@ -10,6 +10,7 @@ mod tls;
 
 mod discoverer;
 mod links;
+mod publisher;
 
 pub use discoverer::RedisDiscoverer;
 
@@ -21,7 +22,8 @@ use std::{
 use moleculer_rs_core::{BoxFuture, Cluster, Error, Incoming, Result, Subscription, Transporter};
 use tokio::task::JoinHandle;
 
-use links::{Attached, Link, Publisher};
+use links::{Attached, Link};
+use publisher::Publisher;
 
 const DEFAULT_MAX_PACKET_SIZE: usize = 16 * 1024 * 1024;
 
@@ -118,7 +120,7 @@ impl Transporter for Redis {
                     links::connect_single(client, subscriptions, incoming, attached, max).await?
                 }
                 Target::Cluster(nodes) => {
-                    let builder = || {
+                    let builder = move || {
                         links::cluster_builder(
                             &nodes,
                             #[cfg(feature = "tls")]
@@ -136,7 +138,7 @@ impl Transporter for Redis {
     fn publish(&self, topic: String, data: Vec<u8>) -> BoxFuture<Result<()>> {
         let publisher = self.state().as_ref().map(|s| s.publisher.clone());
         Box::pin(async move {
-            let mut publisher =
+            let publisher =
                 publisher.ok_or_else(|| Error::server("Redis transporter is not connected"))?;
             publisher.publish(topic, data).await.map_err(redis_error)
         })
