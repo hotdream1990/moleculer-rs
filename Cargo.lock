@@ -2976,6 +2976,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "moleculer-rs-openapi"
+version = "0.1.0"
+dependencies = [
+ "moleculer-rs-core",
+ "moleculer-rs-web",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "moleculer-rs-otel"
 version = "0.8.0"
 dependencies = [

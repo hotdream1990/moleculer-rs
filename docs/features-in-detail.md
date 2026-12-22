@@ -23,7 +23,7 @@ impl Users {
 
 - `settings` and `metadata` take a JSON object (`json!`, or a function that returns a `Value`). A string literal does not compile, and any other value that is not an object is ignored, as with `Service::settings`.
 - `mixins` take services, or values that turn into one. What the service declares wins over its mixins, and earlier mixins win over later ones.
-- `openapi` is published to other nodes as the `openapi` property of the action (`Action::prop`). The library does not build an OpenAPI document from it.
+- `openapi` is published to other nodes as the `openapi` property of the action (`Action::prop`). [`moleculer-rs-openapi`](#openapi) builds an OpenAPI document from it.
 - The expressions run when the value turns into a `Service`, once for each service made.
 
 ## Configuration at run time
@@ -37,6 +37,19 @@ impl Users {
 ## API gateway
 
 The `web` feature answers as moleculer-web does: routes (also added and removed at run time), aliases (`REST` too), whitelists, params from query, body and path, JSON, form, raw and text bodies, file uploads (`stream:` and `multipart:` aliases), streamed and binary responses, static files, `autoAliases` from the actions' `rest` property, ETag, CORS, rate limits, call hooks and `use` middlewares, HTTPS (client certificates too) and HTTP/2. A route can have its own time to receive a request (`RouteConfig::request_timeout`, JSON `requestTimeout` in milliseconds; an extension, moleculer-web has one for the whole service): not set, the gateway's; zero, no limit for that route; so a route for large uploads can wait minutes while the others keep their limit.
+
+## OpenAPI
+
+The crate `moleculer-rs-openapi` adds a service that writes an OpenAPI 3.1 document of the HTTP API while the cluster runs, for Rust and Node.js nodes, behind a gateway of either kind.
+
+```rust,ignore
+use moleculer_rs_openapi::OpenApi;
+
+broker.add_service(OpenApi::new().info(json!({ "title": "Shop", "version": "1.0.0" }))).await?;
+// With auto aliases on a route: GET /openapi/openapi.json and GET /openapi/ui (Swagger UI).
+```
+
+See [the crate](../crates/moleculer-rs-openapi/README.md) for what goes into the document and what does not yet.
 
 ## Options types
 
