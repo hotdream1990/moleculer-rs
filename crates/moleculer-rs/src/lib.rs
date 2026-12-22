@@ -57,6 +57,10 @@ pub use moleculer_rs_transporter_amqp10 as amqp10;
 #[cfg(feature = "web")]
 pub use moleculer_rs_web as web;
 
+/// OpenAPI document of the gateways' HTTP API.
+#[cfg(feature = "openapi")]
+pub use moleculer_rs_openapi as openapi;
+
 /// Kafka transporter.
 #[cfg(feature = "kafka")]
 pub use moleculer_rs_transporter_kafka as kafka;

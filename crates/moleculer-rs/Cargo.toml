@@ -19,6 +19,8 @@ mqtt = ["dep:moleculer-rs-transporter-mqtt"]
 amqp = ["dep:moleculer-rs-transporter-amqp"]
 # HTTP API gateway, like moleculer-web.
 web = ["dep:moleculer-rs-web"]
+# OpenAPI document and Swagger UI of the gateways' HTTP API.
+openapi = ["dep:moleculer-rs-openapi"]
 # AMQP 1.0 (ActiveMQ, Artemis), Moleculer's `amqp10` transporter.
 amqp10 = ["dep:moleculer-rs-transporter-amqp10"]
 amqp10-tls = ["amqp10", "moleculer-rs-transporter-amqp10/tls"]
@@ -98,6 +100,7 @@ moleculer-rs-transporter-mqtt = { workspace = true, optional = true }
 moleculer-rs-transporter-amqp = { workspace = true, optional = true }
 moleculer-rs-transporter-amqp10 = { workspace = true, optional = true }
 moleculer-rs-web = { workspace = true, optional = true }
+moleculer-rs-openapi = { workspace = true, optional = true }
 moleculer-rs-transporter-kafka = { workspace = true, optional = true }
 moleculer-rs-transporter-redis = { workspace = true, optional = true }
 moleculer-rs-transporter-tcp = { workspace = true, optional = true }

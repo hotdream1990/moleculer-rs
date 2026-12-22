@@ -18,6 +18,19 @@ Actions, events (wildcards, groups), versions, action visibility, settings, meta
 
 The `web` feature answers as moleculer-web does: routes (also added and removed at run time), aliases (`REST` too), whitelists, params from query, body and path, JSON, form, raw and text bodies, file uploads (`stream:` and `multipart:` aliases), streamed and binary responses, static files, `autoAliases` from the actions' `rest` property, ETag, CORS, rate limits, call hooks and `use` middlewares, HTTPS (client certificates too) and HTTP/2. A route can have its own time to receive a request (`RouteConfig::request_timeout`, JSON `requestTimeout` in milliseconds; an extension, moleculer-web has one for the whole service): not set, the gateway's; zero, no limit for that route; so a route for large uploads can wait minutes while the others keep their limit.
 
+## OpenAPI
+
+The `openapi` feature (crate `moleculer-rs-openapi`) adds a service that writes an OpenAPI 3.1 document of the HTTP API while the cluster runs, for Rust and Node.js nodes, behind a gateway of either kind.
+
+```rust,ignore
+use moleculer_rs::openapi::OpenApi;
+
+broker.add_service(OpenApi::new().info(json!({ "title": "Shop", "version": "1.0.0" }))).await?;
+// With auto aliases on a route: GET /openapi/openapi.json and GET /openapi/ui (Swagger UI).
+```
+
+See [the crate](../crates/moleculer-rs-openapi/README.md) for what goes into the document and what does not yet.
+
 ## Options types
 
 The options and settings structs of the core, web and tcp crates (`CallOptions`, `RetryPolicy`, `BodyParsers`, `RateLimit`, `TcpOptions` and the like) are `#[non_exhaustive]`, so a field added in a later release never breaks your code. Build them with `Type::default()` (or `Type::new(..)`) and the chained setters, which are named like the fields; a field stays public, so `let mut o = Type::default(); o.field = value;` works too. A struct literal, and `..Default::default()`, do not compile outside the crate. The data the library hands you (`ActionDef`, `SpanData`, `ClusterNode`, `Request`...) and the enums that may get a variant (`Strategy`, `Serializer`, `PacketType`, `Etag`...) are `#[non_exhaustive]` too: read their fields, and end a `match` with a `_` arm. [Migrating from 0.8 to 0.9](migrating-to-0.9.md) lists the old and the new form of each.
