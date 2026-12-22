@@ -2799,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "moleculer-rs-cacher-redis",
  "moleculer-rs-core",
@@ -2866,7 +2866,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",
@@ -2942,7 +2942,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-macros"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3062,7 +3062,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-transmit"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "aes 0.9.4",
  "cbc 0.2.1",
@@ -3124,7 +3124,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-transporter-nats"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "async-nats",
  "futures-util",
@@ -3134,7 +3134,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-transporter-redis"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "futures-util",
  "moleculer-rs-core",
@@ -3147,7 +3147,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-transporter-tcp"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "fastrand",
  "moleculer-rs-core",
