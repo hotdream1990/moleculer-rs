@@ -22,7 +22,7 @@ impl Users {
 ```
 
 - `settings` and `metadata` take a JSON object (`json!`, or a function that returns a `Value`). A string literal does not compile, and any other value that is not an object is ignored, as with `Service::settings`.
-- `visibility = "protected"` is the visibility of the actions of the block that do not set their own, so a service that only its own node may call says it once. Actions of mixins keep theirs.
+- `visibility = "protected"` is the visibility of the actions of the block that do not set their own, so a service that only its own node may call says it once. The web gateway serves `published` actions only, as Moleculer Web does, so this is not for actions that HTTP clients call. Actions of mixins keep theirs.
 - `mixins` take services, or values that turn into one. What the service declares wins over its mixins, and earlier mixins win over later ones.
 - `openapi` is published to other nodes as the `openapi` property of the action (`Action::prop`). [`moleculer-rs-openapi`](#openapi) builds an OpenAPI document from it.
 - The expressions run when the value turns into a `Service`, once for each service made.
