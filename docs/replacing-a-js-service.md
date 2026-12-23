@@ -21,7 +21,12 @@ points before the switch.
    Kubernetes send, and a stopping node tells the others (DISCONNECT) that it is gone. A node that only waits for
    `tokio::signal::ctrl_c()` is killed by SIGTERM without a word: the other nodes keep sending calls to it until
    its heartbeat times out, and those calls fail with a timeout, even when a new process has started under the
-   same node ID.
+   same node ID. If something has to happen after the start, call `broker.start()`, do it, then `broker.run()`, which
+   then only waits.
+6. **Give every node its own node ID.** Two nodes with one ID stop each other, the one that was already running too.
+   Moleculer JS then exits the process; here `run` returns a `NODEID_CONFLICT` error, so the process ends only if you
+   leave `run` to end it (before 1.3.1, call `run` alone). The default ID, `<hostname>-<pid>`, is different in every
+   container, while a fixed `NODEID` or the pid alone is not.
 
 ## Differences you can see
 

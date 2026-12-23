@@ -320,15 +320,25 @@ impl ServiceBroker {
     ///
     /// With [`skip_process_event_registration`](crate::BrokerBuilder::skip_process_event_registration)
     /// the signals are left to the application, and `run` returns once the broker stops.
+    ///
+    /// An application with work to do between the start and the wait calls `start`, then
+    /// `run`: on a started broker `run` only waits. Waiting for a signal of your own instead
+    /// leaves the process alive after the broker has stopped itself.
     pub async fn run(&self) -> Result<()> {
+        // It stopped itself after `start`: report that instead of starting it again.
+        if let Some(err) = self.fatal_error() {
+            return Err(err);
+        }
         let mut stopped = self.0.stopped.subscribe();
         let signal = shutdown_signal(self.options().skip_process_event_registration);
         tokio::pin!(signal);
-        // A signal while starting (e.g. the transporter does not connect) also stops.
-        tokio::select! {
-            // A broker that stopped itself while starting reports why.
-            result = self.start() => result.map_err(|err| self.fatal_error().unwrap_or(err))?,
-            () = &mut signal => return self.stop().await,
+        if !self.is_started() {
+            // A signal while starting (e.g. the transporter does not connect) also stops.
+            tokio::select! {
+                // A broker that stopped itself while starting reports why.
+                result = self.start() => result.map_err(|err| self.fatal_error().unwrap_or(err))?,
+                () = &mut signal => return self.stop().await,
+            }
         }
         tokio::select! {
             () = &mut signal => self.stop().await,
