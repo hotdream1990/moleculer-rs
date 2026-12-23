@@ -25,7 +25,7 @@ points before the switch.
    then only waits.
 6. **Give every node its own node ID.** Two nodes with one ID stop each other, the one that was already running too.
    Moleculer JS then exits the process; here `run` returns a `NODEID_CONFLICT` error, so the process ends only if you
-   leave `run` to end it (before 1.3.1, call `run` alone). The default ID, `<hostname>-<pid>`, is different in every
+   leave `run` to end it (before `moleculer-rs-core` 1.0.5, call `run` alone). The default ID, `<hostname>-<pid>`, is different in every
    container, while a fixed `NODEID` or the pid alone is not.
 
 ## Differences you can see
