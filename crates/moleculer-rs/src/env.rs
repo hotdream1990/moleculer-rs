@@ -8,15 +8,22 @@ use std::{
 };
 
 use moleculer_rs_core::{
-    BrokerBuilder, Bulkhead, CircuitBreaker, CpuUsageOptions, Error, LatencyOptions, MemoryCacher,
-    MemoryLruCacher, ProtocolVersion, Result, RetryPolicy, Serializer, ShardOptions, Strategy,
-    Tracing,
+    BrokerBuilder, Bulkhead, CircuitBreaker, CpuUsageOptions, Error, LatencyOptions,
+    ProtocolVersion, Result, RetryPolicy, Serializer, ShardOptions, Strategy,
     serde_json::{self, Value},
 };
 
 use crate::transporter_from_url;
 
+mod cacher;
+mod discoverer;
+mod metrics;
+mod traces;
+
 /// Reads broker options from the environment, as moleculer-runner does.
+///
+/// Every variable and the cargo feature it needs:
+/// [environment-variables.md](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/environment-variables.md).
 ///
 /// Every option has the name of its Moleculer option in upper case, nested names joined by
 /// `_`: `NODEID`, `NAMESPACE`, `TRANSPORTER` (a URL or a type name, see
@@ -35,10 +42,24 @@ use crate::transporter_from_url;
 /// not matter. It wins over the plain name, and a `MOL_` variable that matches no option is
 /// logged and ignored.
 ///
-/// The cacher is `CACHER=Memory`, `MemoryLRU`, `Redis` or a URL such as `redis://host:6379`
-/// (Redis is in the crate `moleculer-rs-cacher-redis`), with `CACHER_OPTIONS_TTL` (seconds),
-/// `CACHER_OPTIONS_MAXPARAMSLENGTH`, `CACHER_OPTIONS_MAX` (entries of `MemoryLRU`),
-/// `CACHER_OPTIONS_PREFIX` and `CACHER_OPTIONS_PINGINTERVAL` (Redis).
+/// The cacher is `CACHER=true`, `Memory`, `MemoryLRU`, `Redis` or a URL such as
+/// `redis://host:6379`, with `CACHER_OPTIONS_TTL` (seconds), `CACHER_OPTIONS_MAXPARAMSLENGTH`,
+/// `CACHER_OPTIONS_MAX` (entries of `MemoryLRU`) and, for Redis, `CACHER_OPTIONS_REDIS` (URL),
+/// `CACHER_OPTIONS_PREFIX` and `CACHER_OPTIONS_PINGINTERVAL` (milliseconds).
+///
+/// `REGISTRY_DISCOVERER=Redis`, `Etcd3` or a `redis://` or `etcd3://` URL wraps the
+/// transporter of `TRANSPORTER` in that discoverer.
+///
+/// With `METRICS_ENABLED=true`, `METRICS_REPORTER` names the reporters (`Console`, `CSV`,
+/// `StatsD`, `Datadog`, `Prometheus`), with `METRICS_REPORTER_OPTIONS_*`, e.g. `_PORT`.
+/// With `TRACING_ENABLED=true`, `TRACING_EXPORTER` names the exporters (`Console`, `Event`,
+/// `Zipkin`, `Datadog`, `NewRelic`), with `TRACING_EXPORTER_OPTIONS_*`, e.g. `_BASEURL`, and
+/// `TRACING_SAMPLING_RATE`, `TRACING_EVENTS` and so on. A list is comma separated.
+///
+/// Some of these need a cargo feature of this crate: `redis-cacher` (the Redis cacher),
+/// `redis` (the Redis discoverer; `rediss://` needs `redis-tls`), `etcd`, `mqtt`, `amqp`,
+/// `amqp10`, `kafka` (and `mqtt-tls` and so on), `metrics-reporters`, `prometheus` and
+/// `tracing-exporters`. Without the feature the value is an error that names it.
 ///
 /// `MOLECULER_CONFIG` names a JSON file with the same options, as `moleculer.config.json` of
 /// the runner: `{ "nodeID": "api-1", "transporter": "nats://nats:4222", "circuitBreaker":
@@ -320,6 +341,31 @@ fn secret_name(name: &str) -> bool {
         .any(|word| name.contains(word))
 }
 
+/// A comma separated value as a list.
+fn list(value: &str) -> Vec<String> {
+    let items = value.split(',').map(str::trim);
+    items.filter(|i| !i.is_empty()).map(str::to_owned).collect()
+}
+
+/// A value that names a plugin whose cargo feature is off.
+#[cfg_attr(
+    all(
+        feature = "msgpack",
+        feature = "cbor",
+        feature = "redis-cacher",
+        feature = "redis",
+        feature = "etcd",
+        feature = "metrics-reporters",
+        feature = "prometheus",
+        feature = "tracing-exporters"
+    ),
+    allow(dead_code)
+)]
+fn feature_off(var: &str, what: &str, feature: &str) -> Error {
+    let message = format!("The {what} of {var} needs the `{feature}` feature of moleculer-rs.");
+    Error::new(message, 500, "INVALID_CONFIG")
+}
+
 /// `text` with the user and password of every `scheme://user:pass@host` masked, so that a
 /// message never carries a credential.
 pub(crate) fn redact(text: &str) -> String {
@@ -366,17 +412,20 @@ fn general(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
         env.text("transporter.options.url"),
         env.text("transporter.type"),
     );
-    if let Some(url) = url.or(options_url).or(kind) {
-        let transporter = transporter_from_url(&url).map_err(|mut e| {
+    let transporter = match url.or(options_url).or(kind) {
+        Some(url) => Some(transporter_from_url(&url).map_err(|mut e| {
             e.message = redact(&e.message);
             e
-        })?;
+        })?),
+        None => None,
+    };
+    if let Some(transporter) = discoverer::apply(transporter, env)? {
         b = b.transporter(transporter);
     }
     if let Some((var, name)) = env.find("serializer") {
         b = b.serializer(serializer(&var, &name)?);
     }
-    b = cacher(b, env)?;
+    b = cacher::apply(b, env)?;
     if let Some(list) = env.text("services") {
         b = b.only_services(list.split(','));
     }
@@ -395,53 +444,15 @@ fn general(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
     if let Some(on) = env.flag("validator")? {
         b = b.validator(on);
     }
-    if let Some(on) = env.flag("metrics.enabled")? {
+    // As in Moleculer, reporters and exporters work only when metrics and tracing are enabled.
+    let enabled = env.flag("metrics.enabled")?;
+    if let Some(on) = enabled {
         b = b.metrics(on);
     }
-    if env.flag("tracing.enabled")? == Some(true) {
-        b = b.tracing(Tracing::default());
+    if enabled == Some(true) {
+        b = metrics::apply(b, env)?;
     }
-    Ok(b)
-}
-
-const CACHER_TYPES: &str = "Memory or MemoryLRU";
-
-fn cacher(b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
-    let (plain, kind) = (env.find("cacher"), env.find("cacher.type"));
-    let ttl = env.seconds("cacher.options.ttl")?.filter(|t| !t.is_zero());
-    let max_params_length = env.number("cacher.options.maxParamsLength")?;
-    let max = env.number("cacher.options.max")?;
-    let Some((var, name)) = plain.or(kind) else {
-        return Ok(b);
-    };
-    // Memory cachers take the same two options.
-    macro_rules! memory {
-        ($cacher:expr) => {{
-            let mut cacher = $cacher;
-            if let Some(ttl) = ttl {
-                cacher = cacher.ttl(ttl);
-            }
-            if let Some(len) = max_params_length {
-                cacher = cacher.max_params_length(len);
-            }
-            b.cacher(cacher)
-        }};
-    }
-    Ok(match name.to_ascii_lowercase().as_str() {
-        "memory" => memory!(MemoryCacher::new()),
-        "memorylru" => memory!(MemoryLruCacher::new(max.unwrap_or(1000))),
-        redis
-            if redis == "redis"
-                || redis.starts_with("redis://")
-                || redis.starts_with("rediss://") =>
-        {
-            let message = format!(
-                "The Redis cacher of {var} is in the crate moleculer-rs-cacher-redis: set it with `BrokerBuilder::cacher`."
-            );
-            return Err(Error::new(message, 500, "INVALID_CONFIG"));
-        }
-        _ => return Err(invalid(&var, &name, CACHER_TYPES)),
-    })
+    traces::apply(b, env)
 }
 
 fn serializer(var: &str, name: &str) -> Result<Serializer> {
@@ -461,12 +472,6 @@ fn serializer(var: &str, name: &str) -> Result<Serializer> {
     })
 }
 
-#[cfg(not(all(feature = "msgpack", feature = "cbor")))]
-fn feature_off(var: &str, feature: &str) -> Error {
-    let message = format!("The serializer of {var} needs the `{feature}` feature of moleculer-rs.");
-    Error::new(message, 500, "INVALID_CONFIG")
-}
-
 #[cfg(feature = "msgpack")]
 fn msgpack(_: &str) -> Result<Serializer> {
     Ok(Serializer::MsgPack)
@@ -474,7 +479,7 @@ fn msgpack(_: &str) -> Result<Serializer> {
 
 #[cfg(not(feature = "msgpack"))]
 fn msgpack(var: &str) -> Result<Serializer> {
-    Err(feature_off(var, "msgpack"))
+    Err(feature_off(var, "serializer", "msgpack"))
 }
 
 #[cfg(feature = "cbor")]
@@ -484,7 +489,7 @@ fn cbor(_: &str) -> Result<Serializer> {
 
 #[cfg(not(feature = "cbor"))]
 fn cbor(var: &str) -> Result<Serializer> {
-    Err(feature_off(var, "cbor"))
+    Err(feature_off(var, "serializer", "cbor"))
 }
 
 fn timing(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {

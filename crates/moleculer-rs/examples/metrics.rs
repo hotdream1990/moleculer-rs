@@ -1,6 +1,6 @@
 //! Metrics served in the Prometheus format on http://localhost:3031/metrics.
 //!
-//! Run with `cargo run --example metrics`.
+//! Run with `cargo run --example metrics --features prometheus`.
 
 use std::time::Duration;
 

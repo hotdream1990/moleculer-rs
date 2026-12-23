@@ -2854,10 +2854,13 @@ dependencies = [
 name = "moleculer-rs"
 version = "1.1.0"
 dependencies = [
+ "moleculer-rs-cacher-redis",
  "moleculer-rs-core",
  "moleculer-rs-discoverer-etcd",
  "moleculer-rs-macros",
  "moleculer-rs-metrics-prometheus",
+ "moleculer-rs-metrics-reporters",
+ "moleculer-rs-tracing-exporters",
  "moleculer-rs-transmit",
  "moleculer-rs-transporter-amqp",
  "moleculer-rs-transporter-amqp10",
