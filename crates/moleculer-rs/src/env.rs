@@ -22,6 +22,9 @@ mod traces;
 
 /// Reads broker options from the environment, as moleculer-runner does.
 ///
+/// Every variable and the cargo feature it needs:
+/// [environment-variables.md](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/environment-variables.md).
+///
 /// Every option has the name of its Moleculer option in upper case, nested names joined by
 /// `_`: `NODEID`, `NAMESPACE`, `TRANSPORTER` (a URL or a type name, see
 /// [`transporter_from_url`]), `SERIALIZER`, `REQUESTTIMEOUT`, `MAXCALLLEVEL`,

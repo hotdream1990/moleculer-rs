@@ -28,6 +28,8 @@ impl Users {
 
 ## Configuration at run time
 
+Every variable is listed in [environment-variables.md](environment-variables.md).
+
 `BrokerBuilder::from_env()` reads the variables of `moleculer-runner` (`NODEID`, `NAMESPACE`, `TRANSPORTER` as a URL such as `nats://host:4222`, `SERIALIZER`, `CACHER`, `REQUESTTIMEOUT`, `CIRCUITBREAKER_ENABLED` and more), and `MOL_<PATH>` for any option, so one binary runs with another transporter, cacher or limits without a rebuild.
 
 Plugins are picked the same way. The ones below need a cargo feature of `moleculer-rs`; without it the variable is an error that names the feature.
