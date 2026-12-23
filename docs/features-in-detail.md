@@ -65,6 +65,23 @@ Reporters or exporters of one list share their options. Logs are set up by `init
 
 `SERVICES=users,orders` starts only the services that match (`*` and `!name` work too), all of them when it is not set.
 
+## Event names
+
+A listener takes a pattern in place of a name, matched as Moleculer's `utils.match` does, so Rust and Node.js nodes pick the same subscribers:
+
+| Pattern | Matches | Does not match |
+| --- | --- | --- |
+| `user.*` | `user.created` | `user.profile.updated` |
+| `user.**` | `user.created`, `user.profile.updated` | `order.created` |
+| `user.?at` | `user.cat` | `user.chat` |
+
+```rust,ignore
+#[event("user.**")]
+async fn on_user(&self, ctx: Context) -> Result<()> { /* .. */ }
+```
+
+These are wildcards, not regular expressions. The quirks of Moleculer's matcher are kept: `user*`, with no dot before the star, matches `user.created` too. The same patterns select hooks, cache keys to clean and metrics to report.
+
 ## Caching
 
 `#[action(cache(keys = ["id"], ttl = 30))]` keeps the answer of a local action in the cacher of the broker. As in Moleculer, the cacher runs outside the hooks: **a cache hit answers without running the `before` hooks or the handler**, so a permission check written there is skipped. Then either:
@@ -87,6 +104,37 @@ fn may_cache(ctx: &Context) -> bool {
 A caller can also skip the cache of one call with `meta.$cache = false`. `keygen` and `lock` take a `Keygen` and `LockOptions`.
 
 A cacher does not see writes that other programs make to the same database: give such entries a short `ttl`.
+
+### Cleaning after a write
+
+A cached answer stays until its `ttl` unless something removes it, so clean it wherever the data changes. Keys start with the full name of the action (`users.get:1`, `v2.users.get:1`), and `clean` takes the patterns above:
+
+```rust,ignore
+if let Some(cacher) = ctx.broker.cacher() {
+    cacher.clean(&["users.**"]).await?;
+}
+```
+
+- A **Redis** cacher is shared: one `clean` covers every node with the same Redis and prefix. Write `**` in these patterns: a Redis key pattern lets `*` run across dots too.
+- A **memory** cacher belongs to its node: `clean` leaves the others as they are. As in Moleculer, the writer broadcasts an event and each node cleans its own:
+
+```rust,ignore
+// where the data is written
+ctx.broadcast("cache.clean.users", json!({})).await?;
+
+// in the service that caches
+#[event("cache.clean.users")]
+async fn clean_users(&self, ctx: Context) -> Result<()> {
+    if let Some(cacher) = ctx.broker.cacher() {
+        cacher.clean(&["users.**"]).await?;
+    }
+    Ok(())
+}
+```
+
+A broadcast is not acknowledged, so keep a `ttl` as the limit for a lost one. A memory cacher also empties itself when its transporter connects again.
+
+An answer that holds rows of other tables has to be cleaned when those change too.
 
 ## API gateway
 
