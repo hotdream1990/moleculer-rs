@@ -29,7 +29,7 @@ let broker = ServiceBroker::builder()
     .build();
 ```
 
-Set it on every Rust node of the cluster. A cluster on version 4 does not mix with Moleculer 0.15 nodes, which speak version 5.
+Set it on every Rust node of the cluster. Moleculer 0.15 nodes speak version 5: mixing them in needs the version check off on every node ([Compatibility](../README.md#compatibility)). moleculerpy was not tried in such a mixed cluster.
 
 ### 2. Run requests at the same time
 
