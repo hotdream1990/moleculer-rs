@@ -170,3 +170,34 @@ fn every_path_the_macros_write_is_exported() {
         "found only {seen} paths, did the macros change shape?"
     );
 }
+
+struct Inner;
+
+#[service(name = "inner", visibility = "protected")]
+impl Inner {
+    #[action(cache(
+        keys = ["id", "#user.unit"],
+        enabled = Inner::may_cache,
+        keygen = moleculer_rs::Keygen::new(|action, _, _| action.to_string()),
+        lock = moleculer_rs::LockOptions::default()
+    ))]
+    async fn read(&self, _ctx: Context) -> Result<Value> {
+        Ok(json!(1))
+    }
+
+    #[action(cache(enabled = true, lock = true), visibility = "published")]
+    async fn open(&self, _ctx: Context) -> Result<Value> {
+        Ok(json!(1))
+    }
+}
+
+impl Inner {
+    fn may_cache(ctx: &Context) -> bool {
+        ctx.meta.get("$cache").is_none()
+    }
+}
+
+#[test]
+fn a_service_with_a_default_visibility_and_cache_conditions_builds() {
+    assert_eq!(Service::from(Inner).full_name(), "inner");
+}

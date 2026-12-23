@@ -26,6 +26,10 @@ use parse::{CacheSpec, Kind, handler_shape, service_args, take_kind};
 /// `async fn error(&self, ctx, err: Error) -> Result<Value>`.
 /// `#[action(cache = true)]` caches results by all params, `#[action(cache(keys = ["id", "#user"], ttl = 30))]`
 /// by those params (and `#meta` paths) with a TTL in seconds. Both need a broker cacher.
+/// `cache(enabled = Math::may_cache)` uses the cache only for the calls a
+/// `fn(&Context) -> bool` answers `true` to, as the function form of `enabled` in Moleculer;
+/// `keygen = expr` builds the key (a `Keygen`) and `lock = expr` sets the lock (`LockOptions`).
+/// A cache hit runs neither the hooks nor the method: do not check permissions there.
 /// `#[action(visibility = "protected")]` sets who may call it: `published` (default), `public`,
 /// `protected` (this node only) or `private` (not registered).
 /// `retry_policy`, `bulkhead`, `circuit_breaker`, `strategy` and `tracing` take an expression, as
@@ -36,7 +40,8 @@ use parse::{CacheSpec, Kind, handler_shape, service_args, take_kind};
 ///
 /// `#[service]` takes `name`, `version`, `dependencies = ["a"]`, `settings = <expr>` and
 /// `metadata = <expr>` (JSON objects; any other value is ignored) and `mixins = [<expr>, ..]`
-/// (services, or values that turn into one). The expressions run when the value turns into a
+/// (services, or values that turn into one). `visibility = "protected"` is the visibility of the
+/// actions of this block that do not set their own (not of the mixins' actions). The expressions run when the value turns into a
 /// `Service`. What this service declares wins over its mixins, and earlier mixins win over
 /// later ones.
 ///
@@ -120,15 +125,16 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                 let name = name.map_or_else(|| ident.unraw().to_string(), |n| n.value());
                 let timeout =
                     timeout.map(|ms| quote!(.timeout(::std::time::Duration::from_millis(#ms))));
-                let cache = cache.map(cache_call);
+                let cache = cache.map(|spec| cache_call(*spec));
                 let params = params.map(|p| {
                     quote!(.params(::moleculer_rs::serde_json::from_str(#p).expect("params must be JSON")))
                 });
                 let fallback = fallback
                     .map(|f| f.parse::<syn::Ident>().map(|f| fallback_call(&f)))
                     .transpose()?;
-                let visibility =
-                    visibility.map(|v| quote!(.visibility(::moleculer_rs::Visibility::#v)));
+                let visibility = visibility
+                    .or_else(|| args.visibility.clone())
+                    .map(|v| quote!(.visibility(::moleculer_rs::Visibility::#v)));
                 let hooks = hooks
                     .iter()
                     .map(|(which, method)| {
@@ -229,8 +235,10 @@ fn cache_call(spec: CacheSpec) -> Tokens {
     let ttl = spec
         .ttl
         .map(|s| quote!(.ttl(::std::time::Duration::from_secs(#s))));
-    let lock = spec.lock.then(|| quote!(.lock()));
-    quote!(.cache(::moleculer_rs::CacheOptions::new() #keys #ttl #lock))
+    let lock = spec.lock;
+    let enabled = spec.enabled;
+    let keygen = spec.keygen.map(|k| quote!(.keygen(#k)));
+    quote!(.cache(::moleculer_rs::CacheOptions::new() #keys #ttl #lock #enabled #keygen))
 }
 
 /// `.fallback(...)` calling `async fn(&self, ctx, err)`.

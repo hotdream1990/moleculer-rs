@@ -22,6 +22,7 @@ impl Users {
 ```
 
 - `settings` and `metadata` take a JSON object (`json!`, or a function that returns a `Value`). A string literal does not compile, and any other value that is not an object is ignored, as with `Service::settings`.
+- `visibility = "protected"` is the visibility of the actions of the block that do not set their own, so a service that only its own node may call says it once. Actions of mixins keep theirs.
 - `mixins` take services, or values that turn into one. What the service declares wins over its mixins, and earlier mixins win over later ones.
 - `openapi` is published to other nodes as the `openapi` property of the action (`Action::prop`). [`moleculer-rs-openapi`](#openapi) builds an OpenAPI document from it.
 - The expressions run when the value turns into a `Service`, once for each service made.
@@ -70,6 +71,20 @@ Reporters or exporters of one list share their options. Logs are set up by `init
 
 - check the permission before the action is reached (the `authorize` step of the gateway), and put everything that changes the answer in `keys`, meta too (`"#user.unit"`);
 - or leave the action without `cache` and use the cacher in the handler, after the check: `ctx.broker.cacher()`, then `get`, `set` and `lock`.
+
+To cache only some calls of the same action (by role, for example), give a condition; the calls it answers `false` to run without the cache:
+
+```rust,ignore
+#[action(cache(keys = ["id", "#user.unit"], ttl = 30, enabled = Reports::may_cache))]
+async fn report(&self, ctx: Context) -> Result<Value> { /* .. */ }
+
+// in a plain `impl Reports` block. Write `Reports::`, not `Self::`, in the attribute
+fn may_cache(ctx: &Context) -> bool {
+    ctx.meta.get("user").is_some_and(|u| u["role"] != "admin")
+}
+```
+
+A caller can also skip the cache of one call with `meta.$cache = false`. `keygen` and `lock` take a `Keygen` and `LockOptions`.
 
 A cacher does not see writes that other programs make to the same database: give such entries a short `ttl`.
 

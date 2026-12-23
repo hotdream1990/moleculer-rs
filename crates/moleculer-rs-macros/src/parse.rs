@@ -13,6 +13,8 @@ pub struct ServiceArgs {
     pub settings: Option<Expr>,
     pub metadata: Option<Expr>,
     pub mixins: Vec<Expr>,
+    /// The visibility of the actions that do not set one.
+    pub visibility: Option<syn::Ident>,
 }
 
 pub fn service_args(attr: proc_macro2::TokenStream) -> syn::Result<ServiceArgs> {
@@ -23,6 +25,7 @@ pub fn service_args(attr: proc_macro2::TokenStream) -> syn::Result<ServiceArgs> 
         settings: None,
         metadata: None,
         mixins: Vec::new(),
+        visibility: None,
     };
     let parser = syn::meta::parser(|meta| {
         if meta.path.is_ident("name") {
@@ -41,15 +44,31 @@ pub fn service_args(attr: proc_macro2::TokenStream) -> syn::Result<ServiceArgs> 
             bracketed!(content in input);
             let list = Punctuated::<Expr, Token![,]>::parse_terminated(&content)?;
             args.mixins = list.into_iter().collect();
+        } else if meta.path.is_ident("visibility") {
+            args.visibility = Some(visibility_value(&meta)?);
         } else {
             return Err(meta.error(
-                "expected `name`, `version`, `dependencies`, `settings`, `metadata` or `mixins`",
+                "expected `name`, `version`, `dependencies`, `settings`, `metadata`, `mixins` \
+                 or `visibility`",
             ));
         }
         Ok(())
     });
     parser.parse2(attr)?;
     Ok(args)
+}
+
+/// `visibility = "..."` as the variant of `Visibility`.
+fn visibility_value(meta: &syn::meta::ParseNestedMeta) -> syn::Result<syn::Ident> {
+    let value: LitStr = meta.value()?.parse()?;
+    let variant = match value.value().as_str() {
+        "published" => "Published",
+        "public" => "Public",
+        "protected" => "Protected",
+        "private" => "Private",
+        _ => return Err(meta.error("expected published, public, protected or private")),
+    };
+    Ok(syn::Ident::new(variant, value.span()))
 }
 
 /// An expression that gives a JSON value. A string would be taken as a JSON string, not parsed
@@ -77,12 +96,16 @@ fn str_list(meta: &syn::meta::ParseNestedMeta) -> syn::Result<Vec<LitStr>> {
     Ok(list.into_iter().collect())
 }
 
-/// `cache = true` or `cache(keys = [...], ttl = secs)`.
+/// `cache = true` or `cache(keys = [...], ttl = secs, lock = .., enabled = .., keygen = ..)`.
 #[derive(Default)]
 pub struct CacheSpec {
     pub keys: Option<Vec<LitStr>>,
     pub ttl: Option<LitInt>,
-    pub lock: bool,
+    /// `.lock()` or `.lock_with(..)`.
+    pub lock: Option<Tokens>,
+    /// `.enabled(..)` or `.enabled_if(..)`.
+    pub enabled: Option<Tokens>,
+    pub keygen: Option<Expr>,
 }
 
 pub enum Kind {
@@ -90,7 +113,7 @@ pub enum Kind {
         name: Option<LitStr>,
         timeout: Option<LitInt>,
         fallback: Option<LitStr>,
-        cache: Option<CacheSpec>,
+        cache: Option<Box<CacheSpec>>,
         params: Option<LitStr>,
         visibility: Option<syn::Ident>,
         /// `before`, `after` and `error` hooks of the action: which one, and the method.
@@ -154,7 +177,7 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
             } else if meta.path.is_ident("fallback") {
                 fallback = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("cache") {
-                cache = cache_spec(&meta)?;
+                cache = cache_spec(&meta)?.map(Box::new);
             } else if meta.path.is_ident("params") {
                 params = Some(meta.value()?.parse()?);
             } else if let Some(which) = HOOKS.iter().find(|h| meta.path.is_ident(h)) {
@@ -163,15 +186,7 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
             } else if is_option(&meta.path, ACTION_OPTIONS) {
                 options.extend(option_call(&meta.path, meta.value()?)?);
             } else if meta.path.is_ident("visibility") {
-                let value: LitStr = meta.value()?.parse()?;
-                let variant = match value.value().as_str() {
-                    "published" => "Published",
-                    "public" => "Public",
-                    "protected" => "Protected",
-                    "private" => "Private",
-                    _ => return Err(meta.error("expected published, public, protected or private")),
-                };
-                visibility = Some(syn::Ident::new(variant, value.span()));
+                visibility = Some(visibility_value(&meta)?);
             } else {
                 return Err(meta.error(
                     "expected `name`, `timeout` (ms), `fallback`, `before`, `after`, `error`, `cache`, \
@@ -247,13 +262,36 @@ fn cache_spec(meta: &syn::meta::ParseNestedMeta) -> syn::Result<Option<CacheSpec
         } else if inner.path.is_ident("ttl") {
             spec.ttl = Some(inner.value()?.parse()?);
         } else if inner.path.is_ident("lock") {
-            spec.lock = inner.value()?.parse::<LitBool>()?.value;
+            let value: Expr = inner.value()?.parse()?;
+            spec.lock = match bool_literal(&value) {
+                Some(on) => on.then(|| quote!(.lock())),
+                None => Some(quote!(.lock_with(#value))),
+            };
+        } else if inner.path.is_ident("enabled") {
+            let value: Expr = inner.value()?.parse()?;
+            spec.enabled = Some(match bool_literal(&value) {
+                Some(on) => quote!(.enabled(#on)),
+                None => quote!(.enabled_if(#value)),
+            });
+        } else if inner.path.is_ident("keygen") {
+            spec.keygen = Some(inner.value()?.parse()?);
         } else {
-            return Err(inner.error("expected `keys`, `ttl` (seconds) or `lock`"));
+            return Err(
+                inner.error("expected `keys`, `ttl` (seconds), `lock`, `enabled` or `keygen`")
+            );
         }
         Ok(())
     })?;
     Ok(Some(spec))
+}
+
+fn bool_literal(value: &Expr) -> Option<bool> {
+    match value {
+        Expr::Lit(syn::ExprLit {
+            lit: Lit::Bool(on), ..
+        }) => Some(on.value),
+        _ => None,
+    }
 }
 
 fn event_args(input: ParseStream) -> syn::Result<Kind> {
