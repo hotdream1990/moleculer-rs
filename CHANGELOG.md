@@ -4,6 +4,16 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [1.3.0](https://github.com/hotdream1990/moleculer-rs/compare/v1.2.0...v1.3.0) - 2026-12-23
+
+### Added
+
+- *(macros)* cache conditions, keygen and lock options, default visibility of a service
+
+### Other
+
+- cache hits skip hooks and handler; 1.x status line ([#63](https://github.com/hotdream1990/moleculer-rs/pull/63))
+
 ## [1.2.0](https://github.com/hotdream1990/moleculer-rs/compare/v1.1.0...v1.2.0) - 2026-12-23
 
 ### Added
