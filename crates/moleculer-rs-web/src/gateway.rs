@@ -169,8 +169,9 @@ impl Gateway {
     ) -> Resp {
         if self.settings.log_4xx_responses || !(400..500).contains(&err.code) {
             let data = err.data.as_ref().map(Value::to_string).unwrap_or_default();
+            let (method, path) = (&req.0.method, req.0.uri.path());
             tracing::error!(
-                "   Request error! {} : {}\nData: {data}",
+                "   Request error! {method} {path} {} : {}\nData: {data}",
                 err.name,
                 err.message
             );
