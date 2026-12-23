@@ -16,7 +16,7 @@ moleculerpy is a young project that this library does not maintain. What follows
 
 Other transporters, streams, `meta` going back to the caller, caching, tracing and a graceful stop of the Python node were not tried.
 
-## Three things to set up
+## Four things to set up
 
 ### 1. The Rust side speaks protocol version 4
 
@@ -55,6 +55,12 @@ Nothing then limits how many requests run at once. Put an `asyncio.Semaphore` ar
 ### 3. Keep replies under the NATS limit
 
 NATS refuses a message over its `max_payload` (1 MB by default). The Python node only logs it, and the caller sees a timeout. Return a smaller result, or put large data in storage and return where it is.
+
+### 4. Run without a namespace
+
+moleculerpy 0.14.22 leaves the namespace out of its NATS topics (they always start with `MOL.`). With a namespace on the Rust side, calls to the Python service fail with `SERVICE_NOT_FOUND`. Leave the namespace unset on both sides.
+
+A Python node that is killed hard is only noticed missing when its heartbeat runs out: a call made meanwhile waits until then or until its own timeout. Set a call timeout.
 
 ## A service
 
