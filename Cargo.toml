@@ -12,6 +12,7 @@ repository = "https://github.com/hotdream1990/moleculer-rs"
 [workspace.dependencies]
 moleculer-rs-core = { path = "crates/moleculer-rs-core", version = "1", default-features = false }
 moleculer-rs-macros = { path = "crates/moleculer-rs-macros", version = "1" }
+moleculer-rs-discoverer-etcd = { path = "crates/moleculer-rs-discoverer-etcd", version = "0.7" }
 moleculer-rs-cacher-redis = { path = "crates/moleculer-rs-cacher-redis", version = "0.7" }
 moleculer-rs-metrics-prometheus = { path = "crates/moleculer-rs-metrics-prometheus", version = "0.8" }
 moleculer-rs-metrics-reporters = { path = "crates/moleculer-rs-metrics-reporters", version = "0.7" }

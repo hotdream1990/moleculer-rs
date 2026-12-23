@@ -28,7 +28,35 @@ impl Users {
 
 ## Configuration at run time
 
-`BrokerBuilder::from_env()` reads the variables of `moleculer-runner` (`NODEID`, `NAMESPACE`, `TRANSPORTER` as a URL such as `nats://host:4222`, `SERIALIZER`, `CACHER` as `Memory`, `MemoryLRU` or a `redis://` URL, `REQUESTTIMEOUT`, `CIRCUITBREAKER_ENABLED`, `METRICS`, `TRACING` and more), and `MOL_<PATH>` for any option, so one binary runs with another transporter, cacher or limits without a rebuild.
+`BrokerBuilder::from_env()` reads the variables of `moleculer-runner` (`NODEID`, `NAMESPACE`, `TRANSPORTER` as a URL such as `nats://host:4222`, `SERIALIZER`, `CACHER`, `REQUESTTIMEOUT`, `CIRCUITBREAKER_ENABLED` and more), and `MOL_<PATH>` for any option, so one binary runs with another transporter, cacher or limits without a rebuild.
+
+Plugins are picked the same way. The ones below need a cargo feature of `moleculer-rs`; without it the variable is an error that names the feature.
+
+| Variable | Values | Feature |
+| --- | --- | --- |
+| `CACHER` | `true`, `Memory`, `MemoryLRU`; `Redis` or a `redis://` URL | `redis-cacher` for Redis |
+| `TRANSPORTER` | `nats://`, `redis://`, `tcp://`; `mqtt://`, `amqp://`, `amqp10://`, `kafka://` (and their TLS forms) | `redis`, `tcp`, `mqtt`, `amqp`, `amqp10`, `kafka`, `mqtt-tls`… |
+| `REGISTRY_DISCOVERER` (with `TRANSPORTER`) | `Local`, `Redis`, `Etcd3`, a `redis://` or `etcd3://` URL | `redis`, `etcd` |
+| `METRICS_REPORTER` (with `METRICS_ENABLED=true`) | `Console`, `CSV`, `StatsD`, `Datadog`, `Prometheus`, comma separated | `metrics-reporters`, `prometheus` |
+| `TRACING_EXPORTER` (with `TRACING_ENABLED=true`) | `Console`, `Event`, `Zipkin`, `Datadog`, `NewRelic`, comma separated | `tracing-exporters` for the last three |
+
+Options follow the names of Moleculer:
+
+```sh
+NAMESPACE=prod
+CACHER=redis://redis:6379
+CACHER_OPTIONS_TTL=60
+CACHER_OPTIONS_PREFIX=shop          # keys start with shop- instead of MOL-prod-
+METRICS_ENABLED=true
+METRICS_REPORTER=Prometheus
+METRICS_REPORTER_OPTIONS_PORT=3030
+TRACING_ENABLED=true
+TRACING_EXPORTER=Zipkin
+TRACING_EXPORTER_OPTIONS_BASEURL=http://zipkin:9411
+TRACING_SAMPLING_RATE=0.1
+```
+
+Reporters or exporters of one list share their options. Logs are set up by `init_logging` (feature `logging`), which reads `LOGLEVEL`.
 
 `MOLECULER_CONFIG=moleculer.config.json` (or `with_config_file`) loads the same options from a JSON file with the names of Moleculer, and the variables win over it.
 

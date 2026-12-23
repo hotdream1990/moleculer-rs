@@ -16,7 +16,7 @@ cd "$(dirname "$0")"
 # TLS_CA turns TLS on in the nodes, so it is given to the TLS passes only.
 tls_ca="${TLS_CA:-}"
 unset TLS_CA
-features=(--example interop --features msgpack,cbor,tcp,redis-tls,compression,encryption)
+features=(--example interop --features msgpack,cbor,tcp,redis-tls,compression,encryption,etcd,mqtt-tls,amqp-tls,amqp10-tls,kafka-tls)
 cargo build -q "${features[@]}" || exit 1
 
 servers=()

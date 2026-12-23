@@ -76,7 +76,7 @@ use moleculer_rs_transporter_kafka::Kafka;
 let broker = ServiceBroker::builder().transporter(Kafka::new("kafka://127.0.0.1:9092"));
 ```
 
-Coming from 0.13: drop the feature, add the crate, and change `moleculer_rs::kafka` to `moleculer_rs_transporter_kafka` (the same for the others; `redis_cacher` is `moleculer_rs_cacher_redis`, `reporters` is `moleculer_rs_metrics_reporters`, `prometheus` is `moleculer_rs_metrics_prometheus`, `etcd` is `moleculer_rs_discoverer_etcd`). `BrokerBuilder::from_env()` and `transporter_from_url` no longer make the MQTT, AMQP or Kafka transporter, or the Redis cacher: set them with `.transporter(..)` and `.cacher(..)`, and leave `TRANSPORTER` or `CACHER` unset for those.
+Coming from 0.13: drop the feature, add the crate, and change `moleculer_rs::kafka` to `moleculer_rs_transporter_kafka` (the same for the others; `redis_cacher` is `moleculer_rs_cacher_redis`, `reporters` is `moleculer_rs_metrics_reporters`, `prometheus` is `moleculer_rs_metrics_prometheus`, `etcd` is `moleculer_rs_discoverer_etcd`). `BrokerBuilder::from_env()` and `transporter_from_url` make the MQTT, AMQP or Kafka transporter, the Redis cacher and the other plugins of the variables when `moleculer-rs` has their [feature](docs/features-in-detail.md#configuration-at-run-time).
 
 ```rust,no_run
 use moleculer_rs::prelude::*;

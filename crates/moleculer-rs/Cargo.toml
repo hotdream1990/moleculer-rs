@@ -20,6 +20,21 @@ web = ["dep:moleculer-rs-web"]
 redis = ["dep:moleculer-rs-transporter-redis"]
 redis-tls = ["redis", "moleculer-rs-transporter-redis/tls"]
 tcp = ["dep:moleculer-rs-transporter-tcp"]
+# The features below only make the variables of `BrokerBuilder::from_env` reach a plugin crate.
+# Those crates are 0.x: their types are not re-exported; add the crate to use it in code.
+mqtt = ["dep:moleculer-rs-transporter-mqtt"]
+mqtt-tls = ["mqtt", "moleculer-rs-transporter-mqtt/tls"]
+amqp = ["dep:moleculer-rs-transporter-amqp"]
+amqp-tls = ["amqp", "moleculer-rs-transporter-amqp/tls"]
+amqp10 = ["dep:moleculer-rs-transporter-amqp10"]
+amqp10-tls = ["amqp10", "moleculer-rs-transporter-amqp10/tls"]
+kafka = ["dep:moleculer-rs-transporter-kafka"]
+kafka-tls = ["kafka", "moleculer-rs-transporter-kafka/tls"]
+redis-cacher = ["dep:moleculer-rs-cacher-redis"]
+etcd = ["dep:moleculer-rs-discoverer-etcd"]
+prometheus = ["dep:moleculer-rs-metrics-prometheus"]
+metrics-reporters = ["dep:moleculer-rs-metrics-reporters", "moleculer-rs-metrics-reporters/datadog-tls"]
+tracing-exporters = ["dep:moleculer-rs-tracing-exporters", "moleculer-rs-tracing-exporters/tls"]
 compression = ["dep:moleculer-rs-transmit", "moleculer-rs-transmit/compression"]
 encryption = ["dep:moleculer-rs-transmit", "moleculer-rs-transmit/encryption"]
 msgpack = ["moleculer-rs-core/msgpack"]
@@ -29,10 +44,19 @@ simd-json = ["moleculer-rs-core/simd-json"]
 # `init_logging`: console logs with the level of `LOGLEVEL` or `RUST_LOG`, as text or JSON.
 logging = ["dep:tracing-subscriber"]
 
-# Every crate here is at 1.0. The other plugins are crates of their own, added next to this one.
+# The crates here are at 1.0, apart from the optional ones behind the features above.
 [dependencies]
 moleculer-rs-core.workspace = true
 moleculer-rs-macros = { workspace = true, optional = true }
+moleculer-rs-cacher-redis = { workspace = true, optional = true }
+moleculer-rs-discoverer-etcd = { workspace = true, optional = true }
+moleculer-rs-metrics-prometheus = { workspace = true, optional = true }
+moleculer-rs-metrics-reporters = { workspace = true, optional = true }
+moleculer-rs-tracing-exporters = { workspace = true, optional = true }
+moleculer-rs-transporter-amqp = { workspace = true, optional = true }
+moleculer-rs-transporter-amqp10 = { workspace = true, optional = true }
+moleculer-rs-transporter-kafka = { workspace = true, optional = true }
+moleculer-rs-transporter-mqtt = { workspace = true, optional = true }
 moleculer-rs-transmit = { workspace = true, optional = true, default-features = false }
 moleculer-rs-transporter-nats = { workspace = true, optional = true }
 moleculer-rs-transporter-redis = { workspace = true, optional = true }
@@ -43,13 +67,6 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true, optional = true, features = ["json"] }
 
 [dev-dependencies]
-# Plugins of the `interop` and `metrics` examples: paths without a version, left out when published.
-moleculer-rs-discoverer-etcd = { path = "../moleculer-rs-discoverer-etcd" }
-moleculer-rs-metrics-prometheus = { path = "../moleculer-rs-metrics-prometheus" }
-moleculer-rs-transporter-amqp = { path = "../moleculer-rs-transporter-amqp", features = ["tls"] }
-moleculer-rs-transporter-amqp10 = { path = "../moleculer-rs-transporter-amqp10", features = ["tls"] }
-moleculer-rs-transporter-kafka = { path = "../moleculer-rs-transporter-kafka", features = ["tls"] }
-moleculer-rs-transporter-mqtt = { path = "../moleculer-rs-transporter-mqtt", features = ["tls"] }
 serde.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing-subscriber.workspace = true
@@ -72,7 +89,7 @@ required-features = ["macros"]
 
 [[example]]
 name = "metrics"
-required-features = ["macros"]
+required-features = ["macros", "prometheus"]
 
 [[example]]
 name = "tracing"
@@ -84,7 +101,7 @@ required-features = ["nats", "web"]
 
 [[example]]
 name = "interop"
-required-features = ["nats", "redis-tls", "tcp", "macros", "msgpack", "cbor", "compression", "encryption"]
+required-features = ["nats", "redis-tls", "tcp", "macros", "msgpack", "cbor", "compression", "encryption", "etcd", "mqtt-tls", "amqp-tls", "amqp10-tls", "kafka-tls"]
 
 [package.metadata.docs.rs]
 all-features = true

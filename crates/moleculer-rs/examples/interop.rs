@@ -1,7 +1,7 @@
 //! Joins a NATS cluster next to a Moleculer (Node.js) node and checks both talk.
 //! Driven by `interop/run.sh`.
 //!
-//! Run with `cargo run --example interop -- nats://127.0.0.1:4222`.
+//! Run with `cargo run --example interop --all-features -- nats://127.0.0.1:4222`.
 
 use std::{
     sync::{
