@@ -4,6 +4,16 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [1.2.0](https://github.com/hotdream1990/moleculer-rs/compare/v1.1.0...v1.2.0) - 2026-12-23
+
+### Added
+
+- configure the plugins of from_env as Moleculer does ([#61](https://github.com/hotdream1990/moleculer-rs/pull/61))
+
+### Other
+
+- update the plugin crate docs to the generalised APIs
+
 ## [1.1.0](https://github.com/hotdream1990/moleculer-rs/compare/v1.0.0...v1.1.0) - 2026-12-22
 
 ### Added
