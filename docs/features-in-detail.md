@@ -81,6 +81,7 @@ Common questions when porting an API, answered as moleculer-web does:
 
 - **Authentication per action**: `authentication` and `authorization` are set on a route. To treat actions differently, read `req.action_props` (the custom properties of the action, such as `auth`) or `req.alias` in the hook, or use two routes.
 - **The body apart from the params**: `merge_params(false)` calls the action with `{ body, query, params }`. With merged params, `req.body` is there in `on_before_call`, which can put it in `ctx.meta`.
+- **Client address and headers in an action**: `on_before_call` gets the request (`req.remote_addr`, `req.headers`); put what the action needs into `ctx.meta`. Behind a reverse proxy the client is the last entry of `X-Forwarded-For`.
 - **Invalid JSON** answers 400 with the type `entity.parse.failed`; `on_error` can change the reply.
 - **Numbers**: a whole `f64` is written as `1200`, not `1200.0`, as JavaScript writes it. A client that tells integers from floats has to convert.
 

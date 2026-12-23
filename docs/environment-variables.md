@@ -16,7 +16,14 @@ TRANSPORTER=nats://nats:4222
 CACHER=redis://redis:6379        # feature `redis-cacher`
 ```
 
-`.with_env()` applies the variables over what the code has set.
+`.with_env()` applies the variables over what the code has set. For a default in the code that a variable can change, set it first: a setter called after `from_env()` overrides the variable.
+
+```rust,ignore
+let broker = BrokerBuilder::default()
+    .node_id("api")   // used when NODEID is not set
+    .with_env()?
+    .build();
+```
 
 ## Rules
 
