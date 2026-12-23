@@ -64,6 +64,15 @@ Reporters or exporters of one list share their options. Logs are set up by `init
 
 `SERVICES=users,orders` starts only the services that match (`*` and `!name` work too), all of them when it is not set.
 
+## Caching
+
+`#[action(cache(keys = ["id"], ttl = 30))]` keeps the answer of a local action in the cacher of the broker. As in Moleculer, the cacher runs outside the hooks: **a cache hit answers without running the `before` hooks or the handler**, so a permission check written there is skipped. Then either:
+
+- check the permission before the action is reached (the `authorize` step of the gateway), and put everything that changes the answer in `keys`, meta too (`"#user.unit"`);
+- or leave the action without `cache` and use the cacher in the handler, after the check: `ctx.broker.cacher()`, then `get`, `set` and `lock`.
+
+A cacher does not see writes that other programs make to the same database: give such entries a short `ttl`.
+
 ## API gateway
 
 The `web` feature answers as moleculer-web does: routes (also added and removed at run time), aliases (`REST` too), whitelists, params from query, body and path, JSON, form, raw and text bodies, file uploads (`stream:` and `multipart:` aliases), streamed and binary responses, static files, `autoAliases` from the actions' `rest` property, ETag, CORS, rate limits, call hooks and `use` middlewares, HTTPS (client certificates too) and HTTP/2. A route can have its own time to receive a request (`RouteConfig::request_timeout`, JSON `requestTimeout` in milliseconds; an extension, moleculer-web has one for the whole service): not set, the gateway's; zero, no limit for that route; so a route for large uploads can wait minutes while the others keep their limit.
@@ -72,6 +81,7 @@ Common questions when porting an API, answered as moleculer-web does:
 
 - **Authentication per action**: `authentication` and `authorization` are set on a route. To treat actions differently, read `req.action_props` (the custom properties of the action, such as `auth`) or `req.alias` in the hook, or use two routes.
 - **The body apart from the params**: `merge_params(false)` calls the action with `{ body, query, params }`. With merged params, `req.body` is there in `on_before_call`, which can put it in `ctx.meta`.
+- **Client address and headers in an action**: `on_before_call` gets the request (`req.remote_addr`, `req.headers`); put what the action needs into `ctx.meta`. Behind a reverse proxy the client is the last entry of `X-Forwarded-For`.
 - **Invalid JSON** answers 400 with the type `entity.parse.failed`; `on_error` can change the reply.
 - **Numbers**: a whole `f64` is written as `1200`, not `1200.0`, as JavaScript writes it. A client that tells integers from floats has to convert.
 
