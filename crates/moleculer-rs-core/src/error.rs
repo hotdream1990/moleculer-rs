@@ -14,7 +14,10 @@ use crate::wire::any_value;
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// Moleculer-compatible error, boxed to keep `Result` small. Serializes like Moleculer JS errors.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// `{:?}`, which a `main` that returns this error prints, gives the name, the message and the
+/// fields that are set on one line, then the stack; `{:#?}` gives every field.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Error(Box<ErrorDetails>);
 
@@ -382,6 +385,35 @@ impl DerefMut for Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.name, self.message)
+    }
+}
+
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if f.alternate() {
+            return f.debug_tuple("Error").field(&self.0).finish();
+        }
+        write!(f, "{}: {} (code {}", self.name, self.message, self.code)?;
+        if !self.kind.is_empty() {
+            write!(f, ", type {}", self.kind)?;
+        }
+        if self.retryable {
+            f.write_str(", retryable")?;
+        }
+        if let Some(node) = &self.node_id {
+            write!(f, ", nodeID {node}")?;
+        }
+        f.write_str(")")?;
+        if let Some(data) = &self.data {
+            write!(f, " data={data}")?;
+        }
+        for (key, value) in &self.extra {
+            write!(f, " {key}={value}")?;
+        }
+        match &self.stack {
+            Some(stack) => write!(f, "\n{stack}"),
+            None => Ok(()),
+        }
     }
 }
 
