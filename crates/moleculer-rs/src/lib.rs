@@ -62,9 +62,10 @@ pub use moleculer_rs_transmit as transmit;
 
 /// Common imports.
 pub mod prelude {
+    pub use crate::BrokerBuilderEnv;
     pub use moleculer_rs_core::{
-        Action, CallOptions, Context, Error, Event, EventOptions, Map, Result, Service,
-        ServiceBroker, Value, json,
+        Action, BrokerBuilder, CallOptions, Context, Error, Event, EventOptions, Map, Result,
+        Service, ServiceBroker, Value, json,
     };
 
     #[cfg(feature = "macros")]
