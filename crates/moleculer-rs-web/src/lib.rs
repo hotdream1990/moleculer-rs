@@ -98,6 +98,7 @@ impl ApiGateway {
             self.server.clone(),
             self.server.rest_action(),
         );
+        let created = self.server.clone();
         let list = list_aliases::action(&self.server);
         let changed = auto_aliases::event(&self.server, self.settings.debounce_time);
         let visibility = route_actions::visibility(self.settings.remote_route_actions);
@@ -107,6 +108,7 @@ impl ApiGateway {
             .action(route_actions::add(&self.server, visibility))
             .action(route_actions::remove(&self.server, visibility))
             .event(changed)
+            .on_created(move |def| created.set_shutdown_timeout(&def.settings))
             .on_started(move |broker| {
                 let start = start.clone();
                 async move {
@@ -120,9 +122,9 @@ impl ApiGateway {
                     start.start(broker).await
                 }
             })
-            .on_stopped(move |_| {
+            .on_stopped(move |broker| {
                 let stop = stop.clone();
-                async move { stop.stop().await }
+                async move { stop.stop(broker.options()).await }
             })
     }
 }

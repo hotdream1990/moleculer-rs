@@ -26,7 +26,8 @@ use hyper::{
 };
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use moleculer_rs_core::{
-    Action, Chunk, Error, Map, Result, ServiceBroker, Stream, Value, Visibility, json,
+    Action, BrokerOptions, Chunk, Error, Map, Result, ServiceBroker, Stream, Value, Visibility,
+    json,
 };
 use tokio::{
     net::TcpListener,
@@ -83,6 +84,8 @@ pub(crate) struct Server {
     addr: Mutex<Option<SocketAddr>>,
     /// The broker the gateway runs in, once started; to read the services for auto aliases.
     broker: Mutex<Option<ServiceBroker>>,
+    /// `$shutdownTimeout` of the gateway's own service, when set.
+    shutdown_timeout: Mutex<Option<Duration>>,
 }
 
 impl Server {
@@ -102,6 +105,7 @@ impl Server {
             running: Mutex::default(),
             addr: Mutex::default(),
             broker: Mutex::default(),
+            shutdown_timeout: Mutex::default(),
         })
     }
 
@@ -195,17 +199,48 @@ impl Server {
         Ok(())
     }
 
-    /// Stops accepting and waits for the open connections to finish their requests.
-    pub(crate) async fn stop(&self) -> Result<()> {
+    pub(crate) fn set_shutdown_timeout(&self, settings: &Map<String, Value>) {
+        let ms = settings.get("$shutdownTimeout").and_then(Value::as_f64);
+        let timeout = ms
+            .filter(|ms| *ms > 0.0)
+            .and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok());
+        *self
+            .shutdown_timeout
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = timeout;
+    }
+
+    /// Stops accepting and waits for the open connections to finish their requests. With
+    /// `tracking` on, those still open after `$shutdownTimeout` (else the broker's
+    /// `shutdown_timeout`) are closed, so an endless reply stream cannot hold up the stop.
+    pub(crate) async fn stop(&self, options: &BrokerOptions) -> Result<()> {
+        let own = *self
+            .shutdown_timeout
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let limit = options
+            .tracking
+            .then(|| own.unwrap_or(options.shutdown_timeout));
         *self.broker.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let running = self
             .running
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        if let Some(Running { shutdown, task }) = running {
+        if let Some(Running { shutdown, mut task }) = running {
             let _ = shutdown.send(true);
-            let _ = task.await;
+            match limit {
+                Some(limit) if tokio::time::timeout(limit, &mut task).await.is_err() => {
+                    tracing::warn!(?limit, "API Gateway closes the connections still open");
+                    // Drops the set of connections, which ends each of them.
+                    task.abort();
+                    let _ = task.await;
+                }
+                Some(_) => {}
+                None => {
+                    let _ = task.await;
+                }
+            }
             tracing::info!("API Gateway stopped!");
         }
         Ok(())
