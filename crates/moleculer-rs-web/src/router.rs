@@ -5,6 +5,7 @@ use std::{cmp::Ordering, time::Duration};
 use moleculer_rs_core::{CallOptions, Error, Value, json};
 
 use crate::{
+    Compression,
     alias::{self, Alias, add_slashes, normalize_path},
     auto_aliases, cors,
     errors::{ERR_UNABLE_DECODE_PARAM, bad_request},
@@ -26,6 +27,7 @@ pub(crate) struct Route {
     pub name: Option<String>,
     pub path: String,
     pub match_options: PathToRegexpOptions,
+    pub compression: Option<Compression>,
     pub restrict: bool,
     pub merge_params: bool,
     pub whitelist: Option<Vec<Mask>>,
@@ -210,6 +212,7 @@ fn compile(cfg: &RouteConfig, settings: &Settings, path: &str) -> Route {
         name: cfg.name.clone(),
         path: path.to_owned(),
         match_options: cfg.path_to_regexp_options,
+        compression: cfg.compression.or(settings.compression),
         restrict,
         merge_params: cfg.merge_params,
         whitelist: cfg.whitelist.clone(),

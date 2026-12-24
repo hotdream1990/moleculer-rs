@@ -6,17 +6,19 @@ use std::time::Duration;
 use moleculer_rs_core::{Error, Value};
 
 use crate::{
+    Compression,
     alias_spec::AliasSpec,
     json_opts::{self as j, Obj, get, invalid, object},
     pattern::{Mask, PathToRegexpOptions},
     settings::{MappingPolicy, RouteConfig},
 };
 
-const KEYS: [&str; 18] = [
+const KEYS: [&str; 19] = [
     "path",
     "name",
     "aliases",
     "pathToRegexpOptions",
+    "compression",
     "whitelist",
     "blacklist",
     "mappingPolicy",
@@ -78,6 +80,7 @@ pub(crate) fn route_config(opts: &Obj) -> Result<RouteConfig, Error> {
     if let Some(v) = get(o, "pathToRegexpOptions") {
         cfg.path_to_regexp_options = path_options(v)?;
     }
+    cfg.compression = get(o, "compression").map(compression).transpose()?;
     cfg.merge_params = flag("mergeParams")?.unwrap_or(true);
     cfg.auto_aliases = flag("autoAliases")?.unwrap_or(false);
     cfg.camel_case_names = flag("camelCaseNames")?.unwrap_or(false);
@@ -101,6 +104,34 @@ pub(crate) fn route_config(opts: &Obj) -> Result<RouteConfig, Error> {
         }
     }
     Ok(cfg)
+}
+
+/// `true`, `false` or `{ threshold, brotliQuality, gzipLevel }`.
+fn compression(v: &Value) -> Result<Compression, Error> {
+    let field = "route.compression";
+    if let Value::Bool(on) = v {
+        return Ok(match on {
+            true => Compression::default(),
+            false => Compression::off(),
+        });
+    }
+    let o = object(field, v, &["threshold", "brotliQuality", "gzipLevel"])?;
+    let number = |key: &str| {
+        get(o, key)
+            .map(|v| j::uint(&format!("{field}.{key}"), v))
+            .transpose()
+    };
+    let mut out = Compression::default();
+    if let Some(n) = number("threshold")? {
+        out = out.threshold(usize::try_from(n).unwrap_or(usize::MAX));
+    }
+    if let Some(n) = number("brotliQuality")? {
+        out = out.brotli_quality(u32::try_from(n).unwrap_or(u32::MAX));
+    }
+    if let Some(n) = number("gzipLevel")? {
+        out = out.gzip_level(u32::try_from(n).unwrap_or(u32::MAX));
+    }
+    Ok(out)
 }
 
 /// `pathToRegexpOptions`, with the names of path-to-regexp 8.
