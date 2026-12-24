@@ -4,6 +4,16 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [1.2.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-web-v1.2.0...moleculer-rs-web-v1.2.1) - 2026-12-24
+
+### Fixed
+
+- *(web)* warn when a route of the settings replaces another
+
+### Other
+
+- a changelog in every crate
+
 ## [1.2.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-web-v1.1.0...moleculer-rs-web-v1.2.0) - 2026-12-24
 
 ### Added
