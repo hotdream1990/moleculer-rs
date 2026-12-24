@@ -6,7 +6,7 @@ use crate::{
     alias_spec::AliasSpec,
     errors::type_error,
     multipart::BusboyConfig,
-    pattern::Pattern,
+    pattern::{PathToRegexpOptions, Pattern},
     settings::{AliasFn, Middleware, RouteConfig},
 };
 
@@ -95,6 +95,7 @@ impl Alias {
     pub(crate) fn new(
         route: usize,
         route_path: &str,
+        options: PathToRegexpOptions,
         spec: Spec,
         target: Target,
     ) -> Result<Self, Error> {
@@ -113,7 +114,7 @@ impl Alias {
             route,
             method: spec.method,
             path,
-            pattern: Pattern::new(&full).map_err(|msg| type_error(&msg))?,
+            pattern: Pattern::new(&full, options).map_err(|msg| type_error(&msg))?,
             full,
             action,
             handler,
@@ -129,6 +130,7 @@ impl Alias {
 struct Scope<'a> {
     route: usize,
     route_path: &'a str,
+    options: PathToRegexpOptions,
     /// The route's busboy config.
     busboy: &'a BusboyConfig,
 }
@@ -143,6 +145,7 @@ pub(crate) fn of_config(
     let scope = Scope {
         route,
         route_path,
+        options: cfg.path_to_regexp_options,
         busboy: &cfg.busboy_config,
     };
     let mut out = Vec::new();
@@ -224,7 +227,8 @@ fn from_spec(
     if let Some(kind) = spec.kind {
         made.kind = kind;
     }
-    out.push(Alias::new(scope.route, scope.route_path, made, target)?);
+    let alias = Alias::new(scope.route, scope.route_path, scope.options, made, target)?;
+    out.push(alias);
     Ok(())
 }
 
@@ -237,6 +241,7 @@ fn action_alias(scope: &Scope, spec: &str, action: &str) -> Result<Alias, Error>
     Alias::new(
         scope.route,
         scope.route_path,
+        scope.options,
         spec,
         Target::Action(action.to_owned()),
     )

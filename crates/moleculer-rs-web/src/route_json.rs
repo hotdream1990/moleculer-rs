@@ -8,14 +8,15 @@ use moleculer_rs_core::{Error, Value};
 use crate::{
     alias_spec::AliasSpec,
     json_opts::{self as j, Obj, get, invalid, object},
-    pattern::Mask,
+    pattern::{Mask, PathToRegexpOptions},
     settings::{MappingPolicy, RouteConfig},
 };
 
-const KEYS: [&str; 17] = [
+const KEYS: [&str; 18] = [
     "path",
     "name",
     "aliases",
+    "pathToRegexpOptions",
     "whitelist",
     "blacklist",
     "mappingPolicy",
@@ -74,6 +75,9 @@ pub(crate) fn route_config(opts: &Obj) -> Result<RouteConfig, Error> {
             ));
         }
     };
+    if let Some(v) = get(o, "pathToRegexpOptions") {
+        cfg.path_to_regexp_options = path_options(v)?;
+    }
     cfg.merge_params = flag("mergeParams")?.unwrap_or(true);
     cfg.auto_aliases = flag("autoAliases")?.unwrap_or(false);
     cfg.camel_case_names = flag("camelCaseNames")?.unwrap_or(false);
@@ -97,6 +101,20 @@ pub(crate) fn route_config(opts: &Obj) -> Result<RouteConfig, Error> {
         }
     }
     Ok(cfg)
+}
+
+/// `pathToRegexpOptions`, with the names of path-to-regexp 8.
+fn path_options(v: &Value) -> Result<PathToRegexpOptions, Error> {
+    let field = "route.pathToRegexpOptions";
+    let o = object(field, v, &["sensitive", "trailing"])?;
+    let mut options = PathToRegexpOptions::default();
+    if let Some(v) = get(o, "sensitive") {
+        options.sensitive = j::flag(&format!("{field}.sensitive"), v)?;
+    }
+    if let Some(v) = get(o, "trailing") {
+        options.trailing = j::flag(&format!("{field}.trailing"), v)?;
+    }
+    Ok(options)
 }
 
 /// The aliases map; any key is allowed.

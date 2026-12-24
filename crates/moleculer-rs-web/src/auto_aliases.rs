@@ -141,7 +141,8 @@ fn collect(idx: usize, route: &Route, def: &Value, base: &str, out: &mut Vec<Ali
         if spec.full.as_deref().is_some_and(|f| !under(&route.path, f)) {
             spec.full = None;
         }
-        match Alias::new(idx, &route.path, spec, Target::Action(name.to_owned())) {
+        let target = Target::Action(name.to_owned());
+        match Alias::new(idx, &route.path, route.match_options, spec, target) {
             Ok(mut alias) => {
                 alias.generated = true;
                 out.push(alias);

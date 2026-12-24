@@ -60,7 +60,7 @@ pub use callback::Callback;
 pub use etag::{Etag, EtagFn};
 pub use multipart::{BusboyConfig, BusboyLimits, FileSizeHook, LimitHook};
 pub use on_error::ErrorReply;
-pub use pattern::Mask;
+pub use pattern::{Mask, PathToRegexpOptions};
 use server::Server;
 pub use tls::Https;
 

@@ -1,5 +1,6 @@
 // Matcher for the path syntax of path-to-regexp 8: `:name`, `*name` and `{optional}` parts.
-// Matching is case-insensitive and accepts one trailing slash, like moleculer-web's routes.
+// By default matching is case-insensitive and accepts one trailing slash, like moleculer-web's
+// routes; `PathToRegexpOptions` changes either.
 // Paths that path-to-regexp rejects are rejected with its error text.
 
 #[derive(Debug, Clone)]
@@ -15,9 +16,45 @@ enum Tok {
     Group(Vec<Tok>),
 }
 
+/// How the paths of a route's aliases match: moleculer-web's `pathToRegexpOptions`, with the
+/// names and defaults of path-to-regexp 8.
+///
+/// ```
+/// use moleculer_rs_web::{PathToRegexpOptions, RouteConfig};
+///
+/// // `/api/V1/Health` no longer reaches the alias `GET v1/health`.
+/// let route = RouteConfig::new("/api")
+///     .alias("GET v1/health", "health.check")
+///     .path_to_regexp_options(PathToRegexpOptions {
+///         sensitive: true,
+///         ..Default::default()
+///     });
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PathToRegexpOptions {
+    /// Letter case counts. Default: false.
+    pub sensitive: bool,
+    /// A path also matches with a `/` after it. Default: true. As in moleculer-web, one trailing
+    /// slash of a request URL is removed before matching whatever this says, so `false` only
+    /// refuses a second one.
+    pub trailing: bool,
+}
+
+impl Default for PathToRegexpOptions {
+    fn default() -> Self {
+        Self {
+            sensitive: false,
+            trailing: true,
+        }
+    }
+}
+
 /// A compiled path; one atom list per combination of optional groups, most complete first.
 #[derive(Debug)]
-pub(crate) struct Pattern(Vec<Vec<Atom>>);
+pub(crate) struct Pattern {
+    combos: Vec<Vec<Atom>>,
+    options: PathToRegexpOptions,
+}
 
 /// path-to-regexp stops at 256 combinations of optional groups.
 const MAX_COMBINATIONS: usize = 256;
@@ -28,10 +65,11 @@ const MAX_GROUP_DEPTH: usize = 32;
 
 impl Pattern {
     /// Compiles `path`; the error is path-to-regexp's message for a path it does not accept.
-    pub(crate) fn new(path: &str) -> Result<Self, String> {
+    pub(crate) fn new(path: &str, options: PathToRegexpOptions) -> Result<Self, String> {
         let mut lexer = Lexer {
             chars: path.chars().collect(),
             at: 0,
+            sensitive: options.sensitive,
         };
         let build = |lexer: &mut Lexer| -> Result<Vec<Vec<Atom>>, String> {
             let toks = lexer.consume(0)?;
@@ -39,16 +77,18 @@ impl Pattern {
             combos.iter().try_for_each(|atoms| check_text(atoms))?;
             Ok(combos)
         };
-        build(&mut lexer).map(Self).map_err(|msg| {
-            format!("{msg}: {path}; visit https://git.new/pathToRegexpError for info")
-        })
+        build(&mut lexer)
+            .map(|combos| Self { combos, options })
+            .map_err(|msg| {
+                format!("{msg}: {path}; visit https://git.new/pathToRegexpError for info")
+            })
     }
 
     /// Param values by name when the whole `url` matches.
     pub(crate) fn matches(&self, url: &str) -> Option<Vec<(String, String)>> {
-        self.0.iter().find_map(|atoms| {
+        self.combos.iter().find_map(|atoms| {
             let mut found = Vec::new();
-            go(atoms, url, 0, &mut found).then(|| {
+            go(atoms, url, 0, &mut found, self.options).then(|| {
                 found
                     .into_iter()
                     .map(|(name, from, to)| (name.to_owned(), url[from..to].to_owned()))
@@ -61,6 +101,7 @@ impl Pattern {
 struct Lexer {
     chars: Vec<char>,
     at: usize,
+    sensitive: bool,
 }
 
 impl Lexer {
@@ -70,11 +111,12 @@ impl Lexer {
         let in_group = depth > 0;
         let mut toks = Vec::new();
         let mut lit = String::new();
+        let sensitive = self.sensitive;
         let flush = |lit: &mut String, toks: &mut Vec<Tok>| {
             if !lit.is_empty() {
-                toks.push(Tok::Atom(Atom::Lit(
-                    std::mem::take(lit).to_lowercase().into_bytes(),
-                )));
+                let text = std::mem::take(lit);
+                let text = if sensitive { text } else { text.to_lowercase() };
+                toks.push(Tok::Atom(Atom::Lit(text.into_bytes())));
             }
         };
         while let Some(&c) = self.chars.get(self.at) {
@@ -214,16 +256,19 @@ fn go<'a>(
     url: &str,
     pos: usize,
     found: &mut Vec<(&'a str, usize, usize)>,
+    options: PathToRegexpOptions,
 ) -> bool {
     let s = url.as_bytes();
     let Some((atom, rest)) = atoms.split_first() else {
-        return s[pos..].is_empty() || &s[pos..] == b"/";
+        return s[pos..].is_empty() || options.trailing && &s[pos..] == b"/";
     };
     match atom {
         Atom::Lit(lit) => {
             let end = pos + lit.len();
-            s.get(pos..end).is_some_and(|t| t.eq_ignore_ascii_case(lit))
-                && go(rest, url, end, found)
+            s.get(pos..end).is_some_and(|t| match options.sensitive {
+                true => t == lit,
+                false => t.eq_ignore_ascii_case(lit),
+            }) && go(rest, url, end, found, options)
         }
         Atom::Param(name) | Atom::Wild(name) => {
             let limit = match atom {
@@ -240,7 +285,7 @@ fn go<'a>(
                 .any(|e| {
                     let mark = found.len();
                     found.push((name, pos, e));
-                    go(rest, url, e, found) || {
+                    go(rest, url, e, found, options) || {
                         found.truncate(mark);
                         false
                     }

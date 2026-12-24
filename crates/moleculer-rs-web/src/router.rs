@@ -11,7 +11,7 @@ use crate::{
     etag::Etag,
     multipart::BusboyConfig,
     on_error::OnError,
-    pattern::Mask,
+    pattern::{Mask, PathToRegexpOptions},
     query::decode_strict,
     rate_limit::RateLimiter,
     request::log_opt,
@@ -25,6 +25,7 @@ use crate::{
 pub(crate) struct Route {
     pub name: Option<String>,
     pub path: String,
+    pub match_options: PathToRegexpOptions,
     pub restrict: bool,
     pub merge_params: bool,
     pub whitelist: Option<Vec<Mask>>,
@@ -208,6 +209,7 @@ fn compile(cfg: &RouteConfig, settings: &Settings, path: &str) -> Route {
     Route {
         name: cfg.name.clone(),
         path: path.to_owned(),
+        match_options: cfg.path_to_regexp_options,
         restrict,
         merge_params: cfg.merge_params,
         whitelist: cfg.whitelist.clone(),
