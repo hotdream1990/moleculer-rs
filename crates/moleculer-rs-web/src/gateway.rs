@@ -296,6 +296,11 @@ impl Gateway {
         )? {
             return Ok(Some(resp));
         }
+        // `OPTIONS` asks about a resource and runs nothing, also without the preflight headers.
+        // moleculer-web calls the action of the `GET` alias here.
+        if parts.method == hyper::Method::OPTIONS {
+            return Ok(Some(no_content(&mut st.out)));
+        }
         // Resolve the action name; the special char stands for `$` in internal services.
         let tail = path.get(route.path.len()..).unwrap_or_default();
         let name = tail.strip_prefix('/').unwrap_or(tail).replacen(
@@ -417,13 +422,18 @@ impl Gateway {
         if !cors::is_preflight(method, headers) {
             return Ok(None);
         }
-        let mut headers = std::mem::take(out);
-        headers.insert(CONTENT_LENGTH, 0.into());
-        Ok(Some(Resp {
-            status: 204,
-            reason: None,
-            headers,
-            body: Bytes::new().into(),
-        }))
+        Ok(Some(no_content(out)))
+    }
+}
+
+/// An empty 204 with the headers gathered so far.
+fn no_content(out: &mut HeaderMap) -> Resp {
+    let mut headers = std::mem::take(out);
+    headers.insert(CONTENT_LENGTH, 0.into());
+    Resp {
+        status: 204,
+        reason: None,
+        headers,
+        body: Bytes::new().into(),
     }
 }
