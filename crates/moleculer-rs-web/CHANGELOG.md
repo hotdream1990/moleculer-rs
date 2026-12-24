@@ -4,6 +4,12 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [1.2.2](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-web-v1.2.1...moleculer-rs-web-v1.2.2) - 2026-12-24
+
+### Fixed
+
+- *(web)* keep response headers when a middleware fails
+
 ## [1.2.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-web-v1.2.0...moleculer-rs-web-v1.2.1) - 2026-12-24
 
 ### Fixed
