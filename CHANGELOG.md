@@ -4,6 +4,17 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [1.3.1](https://github.com/hotdream1990/moleculer-rs/compare/v1.3.0...v1.3.1) - 2026-12-24
+
+### Fixed
+
+- export BrokerBuilder and BrokerBuilderEnv from the prelude
+
+### Other
+
+- Python services next to Rust with moleculerpy ([#71](https://github.com/hotdream1990/moleculer-rs/pull/71))
+- event name wildcards and cache cleaning ([#68](https://github.com/hotdream1990/moleculer-rs/pull/68))
+
 ## [1.3.0](https://github.com/hotdream1990/moleculer-rs/compare/v1.2.0...v1.3.0) - 2026-12-23
 
 ### Added
