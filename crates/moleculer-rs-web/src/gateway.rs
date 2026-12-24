@@ -18,7 +18,7 @@ use moleculer_rs_core::{CallOptions, Context, Error, Map, Value};
 use crate::{
     alias::Alias,
     assets::{self, Assets, Served},
-    body, camel, cors,
+    body, camel, compress, cors,
     errors::not_found,
     hooks::{self, Ended},
     pattern::Mask,
@@ -114,6 +114,9 @@ impl Gateway {
             .dispatch(&router, ctx, &parts, body, remote, &mut st)
             .await;
         let logging = st.route.is_none_or(|i| router.routes[i].logging);
+        let mut compression = st
+            .route
+            .map_or(self.settings.compression, |i| router.routes[i].compression);
         let resp = match found {
             Ok(Some(resp)) => resp,
             Ok(None) => match self.cors_step(
@@ -125,7 +128,15 @@ impl Gateway {
                 Ok(None) => {
                     let base = st.route.map(|i| router.routes[i].path.as_str());
                     let served = match &self.assets {
-                        Some(a) => assets::serve(a, &parts, st.out.clone(), base).await,
+                        Some(a) => {
+                            let of_files = a.options.compression.or(self.settings.compression);
+                            let served =
+                                assets::serve(a, &parts, st.out.clone(), base, of_files).await;
+                            if matches!(served, Served::Hit(_)) {
+                                compression = of_files;
+                            }
+                            served
+                        }
                         None => Served::Miss(st.out.clone()),
                     };
                     match served {
@@ -144,6 +155,7 @@ impl Gateway {
             },
             Err(err) => self.failed(&router, ctx, (&parts, remote), st, err),
         };
+        let resp = compress::apply(resp, compression, &parts.method, &parts.headers).await;
         if logging {
             log_lazy(self.settings.log_response, || {
                 let ms = started.elapsed().as_secs_f64() * 1000.0;

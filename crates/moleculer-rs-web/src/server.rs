@@ -392,6 +392,7 @@ fn build(resp: Resp) -> Response<Out> {
             .boxed_unsync(),
         Body::File(file, len) => StreamBody::new(file_frames(file, len)).boxed_unsync(),
         Body::Stream(stream) => StreamBody::new(stream_frames(stream)).boxed_unsync(),
+        Body::Frames(frames) => StreamBody::new(frames).boxed_unsync(),
     };
     let mut out = Response::new(body);
     *out.status_mut() =
@@ -404,7 +405,7 @@ fn build(resp: Resp) -> Response<Out> {
 }
 
 /// `len` bytes of `file` as body frames, read one chunk at a time.
-fn file_frames(
+pub(crate) fn file_frames(
     file: tokio::fs::File,
     len: u64,
 ) -> impl futures_util::Stream<Item = std::io::Result<Frame<Bytes>>> + Send {
@@ -426,7 +427,7 @@ fn file_frames(
 }
 
 /// The chunks of an action's reply stream as body frames; an error aborts the response.
-fn stream_frames(
+pub(crate) fn stream_frames(
     stream: Stream,
 ) -> impl futures_util::Stream<Item = std::io::Result<Frame<Bytes>>> + Send {
     futures_util::stream::unfold(stream, |stream| async move {

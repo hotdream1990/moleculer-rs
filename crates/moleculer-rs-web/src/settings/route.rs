@@ -1,7 +1,7 @@
 //! One route of the gateway.
 
 use super::*;
-use crate::PathToRegexpOptions;
+use crate::{Compression, PathToRegexpOptions};
 
 /// Which actions a route exposes without an alias.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +24,8 @@ pub struct RouteConfig {
     /// How the alias paths of this route match, generated ones included (moleculer-web's
     /// `pathToRegexpOptions`). See [`PathToRegexpOptions`].
     pub path_to_regexp_options: PathToRegexpOptions,
+    /// Compression of this route's responses, over [`Settings::compression`].
+    pub compression: Option<Compression>,
     /// Allowed action names, with `*` and `**` wildcards.
     pub whitelist: Option<Vec<Mask>>,
     /// Blocked action names, with `*` and `**` wildcards.
@@ -97,6 +99,7 @@ impl RouteConfig {
             path: path.into(),
             aliases: Vec::new(),
             path_to_regexp_options: PathToRegexpOptions::default(),
+            compression: None,
             whitelist: None,
             blacklist: None,
             mapping_policy: None,
@@ -131,6 +134,12 @@ impl RouteConfig {
     {
         self.middlewares
             .push(Arc::new(move |c| Box::pin(middleware(c))));
+        self
+    }
+
+    /// Sets [`compression`](Self::compression) of this route.
+    pub fn compression(mut self, compression: Compression) -> Self {
+        self.compression = Some(compression);
         self
     }
 

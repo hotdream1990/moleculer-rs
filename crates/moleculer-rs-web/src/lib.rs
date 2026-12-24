@@ -12,6 +12,7 @@ mod auto_aliases;
 mod body;
 mod callback;
 mod camel;
+mod compress;
 mod cors;
 pub mod errors;
 mod etag;
@@ -50,6 +51,7 @@ pub use settings::{
 
 pub use alias::AliasKind;
 pub use alias_spec::AliasSpec;
+pub use compress::Compression;
 pub use query::QsOptions;
 pub use rate_limit::{MemoryStore, RateLimitStore, RateLimiter, StoreFactory, StoreFuture, Usage};
 

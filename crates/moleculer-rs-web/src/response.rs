@@ -1,8 +1,10 @@
 // Ported from moleculer-web `sendResponse` and `sendError`: how a value or error becomes HTTP.
 
 use bytes::Bytes;
+use futures_util::stream::BoxStream;
 use hyper::{
     HeaderMap,
+    body::Frame,
     header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderName, HeaderValue, TRANSFER_ENCODING},
 };
 use moleculer_rs_core::{Error, Map, Stream, Value};
@@ -53,6 +55,8 @@ pub(crate) enum Body {
     Bytes(Bytes),
     File(tokio::fs::File, u64),
     Stream(Stream),
+    /// A file or stream being compressed.
+    Frames(BoxStream<'static, std::io::Result<Frame<Bytes>>>),
 }
 
 /// `responseType` and `responseHeaders` of the action schema.

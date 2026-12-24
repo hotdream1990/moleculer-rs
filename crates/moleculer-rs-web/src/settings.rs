@@ -6,6 +6,7 @@ use hyper::HeaderMap;
 use moleculer_rs_core::{BoxFuture, CallOptions, Context, Error, Map, Result, Value};
 
 use crate::{
+    Compression,
     alias_spec::AliasSpec,
     assets::Assets,
     callback::Callback,
@@ -61,6 +62,9 @@ pub struct Settings {
     pub optimize_order: bool,
     /// Closes a connection idle for this long; `None` is off (the default).
     pub http_server_timeout: Option<Duration>,
+    /// Compresses responses; a route or the static files may set their own. `None`, the
+    /// default, sends them as they are. See [`Compression`].
+    pub compression: Option<Compression>,
     /// Static files, served when no route answers.
     pub assets: Option<Assets>,
     /// Wait before the auto aliases are rebuilt after `$services.changed`. Default: 500 ms.
@@ -112,6 +116,7 @@ impl Default for Settings {
             optimize_order: true,
             http_server_timeout: None,
             assets: None,
+            compression: None,
             debounce_time: Duration::from_millis(500),
             root_call_options: None,
             etag: Etag::Off,

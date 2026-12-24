@@ -36,6 +36,28 @@ through ALPN, or h2c) and `Settings::request_timeout`.
 
 Also: middlewares (`Settings::use_fn`, `RouteConfig::use_fn`; an async `MiddlewareCall -> Flow` that runs after the body parsers, global ones first, and may change the query, body, request and response headers and `ctx.meta`, answer with `reply(..)`, or fail with an `Error`), CORS `origin` as a function (`Cors::origin_fn`), and client certificates for HTTPS (`Https::client_ca`, `client_cert_optional`); encrypted private keys (`passphrase`) are not supported.
 
+Responses are sent as they are unless compression is set, on the gateway, a route or the static files:
+
+```rust
+use moleculer_rs_web::{Compression, RouteConfig, Settings};
+
+let mut settings = Settings::default();
+settings.compression = Some(Compression::default()); // br, gzip or deflate, from 1024 bytes
+settings.routes = vec![RouteConfig::new("/auth").compression(Compression::off())];
+```
+
+It does what Express `compression` does: compressible types only; not for `HEAD`, `206`, `Cache-Control: no-transform` or a response with its own `Content-Encoding`; stream replies are flushed chunk by chunk, so server-sent events are not held back. For static files, `app.js.br` or `app.js.gz` next to `app.js` (not older than it) is sent as it is. A JSON route takes `"compression": true`, `false` or `{ "threshold", "brotliQuality", "gzipLevel" }`. Leave it off behind a proxy that compresses, and on routes whose responses hold a secret next to text the requester chose (BREACH).
+
+As in moleculer-web, the alias `GET health` does not answer `HEAD`. Declare `HEAD health` too where a client or a probe needs it:
+
+```rust
+use moleculer_rs_web::RouteConfig;
+
+let route = RouteConfig::new("/api")
+    .alias("GET health", "health.check")
+    .alias("HEAD health", "health.check");
+```
+
 Alias paths ignore letter case, as in moleculer-web. A route's `pathToRegexpOptions` changes that:
 
 ```rust

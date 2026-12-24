@@ -14,6 +14,8 @@ use moleculer_rs_core::Error;
 use tokio::io::AsyncSeekExt;
 
 use crate::{
+    Compression,
+    compress::{self, Coding},
     mime::content_type,
     query::decode_strict,
     response::{Body, Resp, set_header},
@@ -102,6 +104,10 @@ pub struct AssetsOptions {
     /// On a miss, go on to the 404 answer (default). When false, a method other than GET and
     /// HEAD gets a 405.
     pub fallthrough: bool,
+    /// Compression of the files, over [`Settings::compression`](crate::Settings). When on, a
+    /// `name.br` or `name.gz` file next to `name`, not older than it, is sent to a client that
+    /// accepts it instead of compressing `name` for each request.
+    pub compression: Option<Compression>,
     /// Called for each file before the default headers are added.
     pub set_headers: Option<SetHeaders>,
     /// Called for each file before it is served, and may refuse it. Not in serve-static.
@@ -134,6 +140,13 @@ impl AssetsOptions {
     #[must_use]
     pub fn dotfiles(mut self, dotfiles: Dotfiles) -> Self {
         self.dotfiles = dotfiles;
+        self
+    }
+
+    /// Sets [`compression`](Self::compression). Default: the gateway's.
+    #[must_use]
+    pub fn compression(mut self, compression: Compression) -> Self {
+        self.compression = Some(compression);
         self
     }
 
@@ -239,6 +252,7 @@ impl Default for AssetsOptions {
             accept_ranges: true,
             redirect: true,
             fallthrough: true,
+            compression: None,
             set_headers: None,
             before_serve: None,
         }
@@ -309,6 +323,7 @@ pub(crate) async fn serve(
     parts: &Parts,
     headers: HeaderMap,
     route: Option<&str>,
+    compression: Option<Compression>,
 ) -> Served {
     let opts = &assets.options;
     if parts.method != Method::GET && parts.method != Method::HEAD {
@@ -334,7 +349,8 @@ pub(crate) async fn serve(
                     return Served::Refused(err, headers);
                 }
             }
-            match send(opts, parts, headers, found).await {
+            let sidecars = compression.is_some_and(|c| c.enabled);
+            match send(opts, parts, headers, found, sidecars).await {
                 Ok(resp) => Served::Hit(resp),
                 Err(out) => Served::Miss(out),
             }
@@ -450,10 +466,26 @@ async fn send(
     opts: &AssetsOptions,
     parts: &Parts,
     mut out: HeaderMap,
-    file: Found,
+    mut file: Found,
+    sidecars: bool,
 ) -> Result<Resp, HeaderMap> {
     let req = &parts.headers;
     let get = |name: &str| req.get(name).and_then(|v| v.to_str().ok());
+    // The type is that of the file asked for, also when a compressed copy of it is sent.
+    let ext = file
+        .path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mut encoded = None;
+    if sidecars
+        && req.get("range").is_none()
+        && !out.contains_key("content-encoding")
+        && let Some((copy, coding)) = sidecar(&file, req).await
+    {
+        (file, encoded) = (copy, Some(coding));
+    }
     let len = file.meta.len();
     // Node rounds file times to the nearest millisecond (`fs.Stats.mtime`).
     let nanos = file
@@ -469,7 +501,11 @@ async fn send(
     if let Some(set) = &opts.set_headers {
         (set.0)(&mut out, &file.path, &file.meta);
     }
-    if opts.accept_ranges {
+    if let Some(coding) = encoded {
+        put(&mut out, "Content-Encoding", coding.name());
+        compress::vary(&mut out);
+    }
+    if opts.accept_ranges && encoded.is_none() {
         put_default(&mut out, "Accept-Ranges", "bytes");
     }
     if opts.cache_control {
@@ -487,16 +523,7 @@ async fn send(
     if opts.etag {
         put_default(&mut out, "ETag", &etag);
     }
-    let ext = file
-        .path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default();
-    put_default(
-        &mut out,
-        "Content-Type",
-        content_type(&ext.to_ascii_lowercase()),
-    );
+    put_default(&mut out, "Content-Type", content_type(&ext));
     // The validators are what the response carries, `setHeaders` included.
     let sent = |name: &str| {
         out.get(name)
@@ -559,6 +586,27 @@ async fn send(
         }),
         Err(_) => miss(out),
     }
+}
+
+/// The `.br` or `.gz` copy of a file for a client that accepts it.
+async fn sidecar(file: &Found, req: &HeaderMap) -> Option<(Found, Coding)> {
+    for coding in compress::accepted(req) {
+        let suffix = match coding {
+            Coding::Br => "br",
+            Coding::Gzip => "gz",
+            Coding::Deflate => continue,
+        };
+        let mut name = file.path.clone().into_os_string();
+        name.push(format!(".{suffix}"));
+        let Some(copy) = stat_file(Path::new(&name)).await else {
+            continue;
+        };
+        // An older copy is of an earlier version of the file.
+        if copy.meta.modified().ok()? >= file.meta.modified().ok()? {
+            return Some((copy, coding));
+        }
+    }
+    None
 }
 
 /// Sets a header.
