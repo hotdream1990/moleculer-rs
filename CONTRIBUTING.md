@@ -22,7 +22,7 @@ cargo test --workspace --all-features
 - Code ported from Moleculer starts with `// Ported from moleculerjs/moleculer src/<file>.js`.
 - Never break wire compatibility with Moleculer protocol v5 and v4.
 - Use [Conventional Commits](https://www.conventionalcommits.org): `feat(core): ...`, `fix(nats): ...`.
-- One topic per pull request. Add user-facing changes to `CHANGELOG.md` under `Unreleased`.
+- One topic per pull request. The changelog of each crate is written from the commit subjects at release time, so make a `feat` or `fix` subject say what changes for the user.
 
 ## Where to talk
 

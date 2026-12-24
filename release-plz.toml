@@ -20,11 +20,12 @@
 #   -mail, -storage, -storage-s3, -jobs, -jobs-sqlx) start at 0.1.0. crates.io does not take a
 #   crate that does not exist from a trusted publisher, so the first version of each is
 #   published by hand with a token.
-# * Only the `moleculer-rs` crate has a changelog and a GitHub release, tagged v<version>; the
-#   others get a tag with the crate name.
+# * Every crate has a CHANGELOG.md in its own folder, so it ships in the package; release-plz
+#   writes it in the release PR. Only the `moleculer-rs` crate has a GitHub release, tagged
+#   v<version>; the others get a tag with the crate name.
 
 [workspace]
-changelog_update = false
+changelog_update = true
 git_release_enable = false
 semver_check = true
 release_commits = "^(feat|fix|perf)[(!:]"
@@ -32,8 +33,6 @@ dependencies_update = false
 
 [[package]]
 name = "moleculer-rs"
-changelog_update = true
-changelog_path = "CHANGELOG.md"
 git_release_enable = true
 git_tag_name = "v{{ version }}"
 
