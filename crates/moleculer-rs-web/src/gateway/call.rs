@@ -114,7 +114,7 @@ impl Gateway {
                 req: seen,
                 response_headers: out.clone(),
             };
-            match hooks::run(&alias.hooks, call).await? {
+            match hooks::run(&alias.hooks, call, out).await? {
                 Ended::Answered(resp) => return Ok(resp),
                 Ended::Next(next) => {
                     let next = *next;

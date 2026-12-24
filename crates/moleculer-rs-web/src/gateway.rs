@@ -278,7 +278,7 @@ impl Gateway {
                 body: parsed,
                 response_headers: st.out.clone(),
             };
-            match hooks::run(&route.middlewares, call).await? {
+            match hooks::run(&route.middlewares, call, &mut st.out).await? {
                 Ended::Answered(resp) => return Ok(Some(resp)),
                 Ended::Next(call) => {
                     let call = *call;

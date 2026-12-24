@@ -1,5 +1,6 @@
 // Runs a list of middlewares in order, as moleculer-web's `composeThen`.
 
+use hyper::HeaderMap;
 use moleculer_rs_core::Error;
 
 use crate::{
@@ -15,9 +16,18 @@ pub(crate) enum Ended {
     Answered(Resp),
 }
 
-/// Runs `list`; a failing middleware ends the request with its error.
-pub(crate) async fn run(list: &[Middleware], mut call: MiddlewareCall) -> Result<Ended, Error> {
-    for middleware in list {
+/// Runs `list`; a failing middleware ends the request with its error, and `out` then holds the
+/// response headers that the middlewares before it left.
+pub(crate) async fn run(
+    list: &[Middleware],
+    mut call: MiddlewareCall,
+    out: &mut HeaderMap,
+) -> Result<Ended, Error> {
+    for (i, middleware) in list.iter().enumerate() {
+        // The first one gets the headers that `out` already holds.
+        if i > 0 {
+            out.clone_from(&call.response_headers);
+        }
         match middleware(call).await? {
             Flow::Next(next) => call = next,
             Flow::Reply(last, reply) => {
