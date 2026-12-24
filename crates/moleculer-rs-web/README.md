@@ -78,6 +78,18 @@ Also: alias forms next to the string aliases (`RouteConfig::alias_spec("POST up"
 
 Limits: a request head is at most 64 KiB (Node's default is 16 KiB) and must arrive within 60 s (`headersTimeout`); the header block of a multipart part is at most 256 KiB, and the fields kept in memory 16 MiB. A JSON body with a lone surrogate escape (a cut emoji) is read with U+FFFD in its place.
 
+As in moleculer-web, a route replaces an earlier one with the same `name`, or, when either has no name, with the same path, and the earlier route's aliases go with it (their URLs answer 404). To keep two routes under one path, give each its own name (`route.name = Some("webhooks".into())`). At start the gateway logs a warning for a route of the settings replaced this way; `addRoute` replaces without one.
+
+A `stream:` alias gets only what the body parsers of its route leave. A parser that matches the `Content-Type` reads the whole body first (the JSON parser is on by default), and the stream is then empty. For an action that needs the body as sent, such as a webhook signed over its raw bytes, turn the parsers of that route off:
+
+```rust,ignore
+let mut hooks = RouteConfig::new("/hooks").alias("POST payment", "stream:payments.notify");
+hooks.name = Some("hooks".into());
+hooks.body_parsers = BodyParsers::none();
+```
+
+Move large files as streams, in both directions: send them with `ctx.reply_stream` and receive them with a `stream:` alias. A Node.js Buffer in JSON (`{"type": "Buffer", "data": [...]}`, as an action may return it, or as the raw parser puts it in the params) holds one `Value` for each byte, which costs many times the size of the file in memory.
+
 Differences from moleculer-web that make the gateway safer:
 - A gateway with no routes serves `/` but never the internal `$` actions (`$node.health` and the like).
 - No `OPTIONS` request on a route calls an action or runs its authentication, authorization or call hooks: it is answered with 204, with the CORS headers when CORS is set. This differs from moleculer-web, which calls the action of the `GET` alias for an `OPTIONS` without `Access-Control-Request-Method`. Route middlewares (`use_fn`) still run. CORS origins are compared whole: a string may list several, comma separated, and `*` globs work; `example.com` no longer matches `https://example.com`. `Vary` is appended to. A request with an `Origin` that is not listed is answered 403, as Moleculer Web does; browsers send `Origin` on same-origin `POST`s too, so list the site's own address, or set no CORS when the page and the API share it.

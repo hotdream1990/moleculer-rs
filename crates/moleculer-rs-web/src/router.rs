@@ -114,6 +114,10 @@ impl Router {
             };
             let idx = match routes.iter().position(same) {
                 Some(i) => {
+                    // At start this is a mistake in the settings; `addRoute` replaces on purpose.
+                    if register == Register::All {
+                        tracing::warn!("{}", replaced_message(&routes[i], &route));
+                    }
                     aliases.retain(|a| a.route != i);
                     routes[i] = route;
                     i
@@ -190,6 +194,16 @@ impl Router {
         }
         Ok(None)
     }
+}
+
+fn replaced_message(old: &Route, new: &Route) -> String {
+    let same = match (&old.name, &new.name) {
+        (Some(_), Some(name)) => format!("name '{name}'"),
+        _ => format!("path '{}'", new.path),
+    };
+    format!(
+        "A route replaces an earlier one with the same {same}: the aliases of the earlier route are dropped. To keep both, give each its own `name`."
+    )
 }
 
 fn compile(cfg: &RouteConfig, settings: &Settings, path: &str) -> Route {
