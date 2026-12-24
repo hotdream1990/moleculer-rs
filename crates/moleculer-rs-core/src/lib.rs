@@ -71,7 +71,7 @@ pub use serde_json::{self, Map, Value, json};
 pub use serializer::Serializer;
 pub use service::{Service, Version};
 pub use strategy::{CpuUsageOptions, CustomStrategy, LatencyOptions, ShardOptions, Strategy};
-pub use stream::{Chunk, Stream, StreamSender};
+pub use stream::{Chunk, Stream, StreamSender, TrySendError};
 pub use tracer::{
     ConsoleExporter, EventExporter, EventExporterOptions, Exporter, Fields, HandlerTracing,
     Sampling, Span, SpanConverter, SpanData, SpanLog, SpanOptions, SpanService, TagFields, Tracer,
