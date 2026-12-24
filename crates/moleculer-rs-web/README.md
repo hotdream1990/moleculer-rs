@@ -36,6 +36,22 @@ through ALPN, or h2c) and `Settings::request_timeout`.
 
 Also: middlewares (`Settings::use_fn`, `RouteConfig::use_fn`; an async `MiddlewareCall -> Flow` that runs after the body parsers, global ones first, and may change the query, body, request and response headers and `ctx.meta`, answer with `reply(..)`, or fail with an `Error`), CORS `origin` as a function (`Cors::origin_fn`), and client certificates for HTTPS (`Https::client_ca`, `client_cert_optional`); encrypted private keys (`passphrase`) are not supported.
 
+Alias paths ignore letter case, as in moleculer-web. A route's `pathToRegexpOptions` changes that:
+
+```rust
+use moleculer_rs_web::{PathToRegexpOptions, RouteConfig};
+
+// `/api/V1/Health` answers 404.
+let route = RouteConfig::new("/api")
+    .alias("GET v1/health", "health.check")
+    .path_to_regexp_options(PathToRegexpOptions {
+        sensitive: true,
+        ..Default::default()
+    });
+```
+
+The options are `sensitive` (default false) and `trailing` (default true), the names of path-to-regexp 8; the `strict` of moleculer-web 0.10 is not read. As in moleculer-web, one trailing slash of a request URL is removed before matching, so `/api/v1/health/` reaches the alias either way and `trailing: false` only refuses `/api/v1/health//`. A JSON route (`addRoute`) takes the same object under `pathToRegexpOptions`.
+
 Also: alias forms next to the string aliases (`RouteConfig::alias_spec("POST up", AliasSpec::action("file.save").kind(AliasKind::Multipart).busboy_config(cfg))`, `AliasSpec::rest("users").only(["list", "get"])`, and `AliasSpec::action("svc.secret").hook(mw)` for the array form: hooks run in order after authorization, each may continue, answer or fail); `ApiGateway::handle()` for `add_route(route, to_bottom)` and `remove_route(name_or_path)` while the gateway runs (the `addRoute` action reads every plain-data option of a JSON route and fails on any other key); the params, body, alias and custom action props in `Request` for `on_before_call`, authentication, authorization, `on_after_call`, function aliases and alias hooks; `verify` on the body parsers; `RateLimit::store` for shared counters (`RateLimitStore`, `MemoryStore` is the default); `Settings::qs_options`; and the error constants and constructors of moleculer-web in `errors`. An unknown or unpublished action answers 404 (503 behind a defined alias) before any hook runs. Paths path-to-regexp 8 rejects (`?`, `+`, `(`, `[`, `!` and so on) fail the start of the broker with its error text, or `add_route`. A raw body is a Node.js Buffer: `{"type":"Buffer","data":[..]}` as the `body` param with `merge_params` off, spread as `"0"`, `"1"`, ... with it on.
 
 Limits: a request head is at most 64 KiB (Node's default is 16 KiB) and must arrive within 60 s (`headersTimeout`); the header block of a multipart part is at most 256 KiB, and the fields kept in memory 16 MiB. A JSON body with a lone surrogate escape (a cut emoji) is read with U+FFFD in its place.
