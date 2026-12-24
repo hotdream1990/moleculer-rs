@@ -4,6 +4,16 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [1.2.3](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-web-v1.2.2...moleculer-rs-web-v1.2.3) - 2026-12-24
+
+### Fixed
+
+- *(web)* close open connections after shutdown_timeout on stop
+
+### Other
+
+- how a producer learns that a stream is not read
+
 ## [1.2.2](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-web-v1.2.1...moleculer-rs-web-v1.2.2) - 2026-12-24
 
 ### Fixed
