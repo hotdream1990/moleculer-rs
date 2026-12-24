@@ -149,7 +149,58 @@ impl Stream {
     }
 }
 
+/// Why [`StreamSender::try_send`] did not take a chunk; the chunk is handed back.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TrySendError {
+    /// The reader is behind and the buffer is full; a later try may work.
+    Full(Chunk),
+    /// The reader is gone; nothing can be sent any more.
+    Closed(Chunk),
+}
+
+impl fmt::Display for TrySendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Full(_) => "Stream buffer is full",
+            Self::Closed(_) => "Stream reader is gone",
+        })
+    }
+}
+
+impl std::error::Error for TrySendError {}
+
+impl From<TrySendError> for Error {
+    fn from(err: TrySendError) -> Self {
+        Error::server(err.to_string())
+    }
+}
+
 /// Writes into a [`Stream`] made by [`Stream::channel`]. Dropping it ends the stream.
+///
+/// From code that cannot wait, such as a callback, use [`try_send`](Self::try_send). To stop
+/// producing as soon as nobody reads, also while there is nothing to send, wait on
+/// [`closed`](Self::closed):
+///
+/// ```
+/// # use moleculer_rs_core::{Stream, TrySendError};
+/// # async fn run(mut events: tokio::sync::mpsc::Receiver<String>) {
+/// let (tx, stream) = Stream::channel(16, false);
+/// tokio::spawn(async move {
+///     loop {
+///         tokio::select! {
+///             _ = tx.closed() => break,
+///             event = events.recv() => {
+///                 let Some(event) = event else { break };
+///                 if let Err(TrySendError::Closed(_)) = tx.try_send(event.as_str()) {
+///                     break;
+///                 }
+///             }
+///         }
+///     }
+/// });
+/// # drop(stream);
+/// # }
+/// ```
 #[derive(Debug, Clone)]
 pub struct StreamSender(mpsc::Sender<Result<Chunk>>);
 
@@ -160,6 +211,28 @@ impl StreamSender {
             .send(Ok(chunk.into()))
             .await
             .map_err(|_| Error::server("Stream reader is gone"))
+    }
+
+    /// Sends a chunk without waiting. It fails when the buffer of [`Stream::channel`] is full
+    /// or the reader is gone, and gives the chunk back.
+    pub fn try_send(&self, chunk: impl Into<Chunk>) -> std::result::Result<(), TrySendError> {
+        // Only chunks are sent this way, so the item handed back is always `Ok`.
+        let chunk_of = |item: Result<Chunk>| item.unwrap_or_else(|_| Chunk::Bytes(Vec::new()));
+        self.0.try_send(Ok(chunk.into())).map_err(|err| match err {
+            mpsc::error::TrySendError::Full(item) => TrySendError::Full(chunk_of(item)),
+            mpsc::error::TrySendError::Closed(item) => TrySendError::Closed(chunk_of(item)),
+        })
+    }
+
+    /// Waits until the reader is gone: every clone of the [`Stream`] was dropped, as when the
+    /// HTTP client of a gateway on this node disconnects.
+    ///
+    /// Only for a reader in this process. A stream that crosses nodes is read here by the
+    /// broker, which sends it on: the protocol has no packet to cancel a stream, so dropping
+    /// it on the other node does not complete this, and the chunks are still sent until the
+    /// stream ends. End such a stream yourself, for example after a time limit.
+    pub async fn closed(&self) {
+        self.0.closed().await;
     }
 
     /// Ends the stream with an error.
