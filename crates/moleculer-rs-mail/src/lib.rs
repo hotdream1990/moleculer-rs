@@ -24,7 +24,8 @@
 //! [`Mail`] (it is `Serialize` and `Deserialize`) in an outbox and send it from the handler of
 //! the worker; see the docs of the `moleculer-rs-outbox-sqlx` crate.
 //!
-//! A [`Mail`] can also have [`cc`](Mail::cc) and [`bcc`](Mail::bcc) addresses, extra
+//! A [`Mail`] can also have [more recipients](Mail::also_to), a [sender](Mail::from) of its
+//! own, [`cc`](Mail::cc) and [`bcc`](Mail::bcc) addresses, extra
 //! [headers](Mail::header) and [files](Mail::attach), attached or shown inside the HTML:
 //!
 //! ```

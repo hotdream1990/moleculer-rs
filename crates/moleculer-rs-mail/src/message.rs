@@ -53,10 +53,17 @@ impl Body {
 }
 
 pub(crate) fn build(from: &Mailbox, reply_to: Option<&Mailbox>, mail: &Mail) -> Result<Message> {
+    let from = match mail.from.as_deref() {
+        Some(address) => named_mailbox(address)?,
+        None => from.clone(),
+    };
     let mut builder = Message::builder()
-        .from(from.clone())
+        .from(from)
         .to(mailbox(mail.to_name.as_deref(), &mail.to)?)
         .subject(mail.subject.replace(['\r', '\n'], " "));
+    for address in &mail.also_to {
+        builder = builder.to(named_mailbox(address)?);
+    }
     for address in &mail.cc {
         builder = builder.cc(named_mailbox(address)?);
     }
