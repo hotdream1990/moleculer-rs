@@ -46,6 +46,14 @@ pub struct JobError {
     pub message: String,
 }
 
+impl std::fmt::Display for JobError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for JobError {}
+
 /// A job as the store has it.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
