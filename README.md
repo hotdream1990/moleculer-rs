@@ -13,7 +13,7 @@ A fast, lightweight microservices framework for Rust that speaks the [Moleculer]
 
 ## Relationship to Moleculer
 
-moleculer-rs is an independent Rust implementation of the Moleculer microservices framework. It speaks the protocol of Moleculer 0.15 and 0.14 (v5 and v4) and follows Moleculer's behaviour for balancing, fault tolerance, caching and discovery. The API is written for Rust (traits, macros, typed params), not translated line by line. Parts of the code are derived from Moleculer (MIT). It is a community project and is not affiliated with MoleculerJS.
+moleculer-rs is an independent Rust implementation of the Moleculer microservices framework. It speaks the protocol of Moleculer 0.15 and 0.14 (v5 and v4) and follows Moleculer's behaviour for balancing, fault tolerance, caching and discovery. The API is written for Rust (traits, macros, typed params), not translated line by line. Parts of the code are derived from Moleculer (MIT). It is a community project.
 
 ## Goals
 
