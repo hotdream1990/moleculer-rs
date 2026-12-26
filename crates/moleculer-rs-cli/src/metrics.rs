@@ -32,12 +32,14 @@ pub async fn run(broker: &ServiceBroker, args: &MetricsArgs) -> Result<(), Strin
         return Err("no other node is online".into());
     }
     let includes: Vec<&String> = args.filter.iter().collect();
+    let mut answered = false;
     for id in nodes {
         let opts = CallOptions::default().node_id(id.clone());
-        match broker
+        let reply = broker
             .call_with("$node.metrics", json!({ "includes": includes }), opts)
-            .await
-        {
+            .await;
+        answered |= reply.is_ok();
+        match reply {
             Ok(list) if args.json => {
                 println!("{}", pretty(&json!({ "node": id, "metrics": list })))
             }
@@ -45,7 +47,10 @@ pub async fn run(broker: &ServiceBroker, args: &MetricsArgs) -> Result<(), Strin
             Err(e) => eprintln!("Node {}: {}", clean(&id), clean(&e.message)),
         }
     }
-    Ok(())
+    match answered {
+        true => Ok(()),
+        false => Err(String::new()),
+    }
 }
 
 async fn remote_nodes(broker: &ServiceBroker) -> Result<Vec<String>, String> {

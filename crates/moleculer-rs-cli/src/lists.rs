@@ -209,6 +209,11 @@ fn services(items: &[Value], details: bool) -> Table {
     )
 }
 
+/// Moleculer JS publishes `cache: false` or `{ enabled: false }` for an action it does not cache.
+fn cached(cache: &Value) -> bool {
+    !matches!(cache, Value::Null | Value::Bool(false)) && cache["enabled"] != false
+}
+
 fn endpoints(items: &[Value], title: &'static str, extra: &'static str, details: bool) -> Table {
     let events = title == "Event";
     let rows = items
@@ -222,7 +227,7 @@ fn endpoints(items: &[Value], title: &'static str, extra: &'static str, details:
             }
             let extra = match events {
                 true => text(&a["group"]),
-                false => if def["cache"].is_null() { "no" } else { "yes" }.to_owned(),
+                false => if cached(&def["cache"]) { "yes" } else { "no" }.to_owned(),
             };
             let params = keys(&def["params"]);
             let row = |e: &Value| {

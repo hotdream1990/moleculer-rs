@@ -1,5 +1,9 @@
 //! `mol`: a REPL and one-shot commands for a Moleculer cluster, and `mol init`.
 
+// First, so that its macros reach the other modules.
+#[macro_use]
+mod output;
+
 mod bench;
 mod calls;
 mod commands;
@@ -39,6 +43,7 @@ async fn main() {
         }
     };
     let cli = Cli::parse_from(connect::hoist_options(args));
+    output::init_logging();
     if let Err(message) = run(cli).await {
         if !message.is_empty() {
             eprintln!("error: {}", sanitize::printable(&message));

@@ -3,11 +3,15 @@
 use std::time::Duration;
 
 use clap::{Args, ValueEnum};
-use moleculer_rs::{BrokerBuilder, BrokerOptions, Serializer, ServiceBroker, tcp::TcpOptions};
+use moleculer_rs::{
+    BrokerOptions, ProtocolVersion, Serializer, ServiceBroker, transporter_from_url,
+};
 
-use crate::sanitize::redact;
+use crate::sanitize::{printable, redact};
 
 const DEFAULT_TRANSPORTER: &str = "nats://127.0.0.1:4222";
+/// Longest wait for the transporter to connect.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Serializer names, as in Moleculer.
 #[derive(Clone, Copy, ValueEnum)]
@@ -54,9 +58,19 @@ pub struct ConnectOpts {
         global = true,
         env = "SERIALIZER",
         value_enum,
+        ignore_case = true,
         default_value = "json"
     )]
     pub serializer: SerializerName,
+    /// Protocol of the cluster: 5 for Moleculer 0.15, 4 for Moleculer 0.14.
+    #[arg(
+        long,
+        global = true,
+        env = "TRANSIT_PROTOCOLVERSION",
+        value_parser = ["4", "5"],
+        default_value = "5"
+    )]
+    pub protocol_version: String,
     /// Node ID of the CLI node [default: cli-HOSTNAME-PID].
     #[arg(long, global = true, env = "NODEID")]
     pub node_id: Option<String>,
@@ -95,73 +109,110 @@ impl ConnectOpts {
     }
 }
 
-/// Moves the connection options to the front of the arguments, so `mol call x --a 1
-/// --transporter NATS` works although the words after `call` belong to the params.
+/// The connection options that take a value.
+const WITH_VALUE: [&str; 7] = [
+    "--transporter",
+    "-t",
+    "--namespace",
+    "--serializer",
+    "--protocol-version",
+    "--node-id",
+    "--wait",
+];
+
+fn option_name(arg: &str) -> &str {
+    arg.split_once('=').map_or(arg, |(name, _)| name)
+}
+
+/// Prepares the arguments for clap, so `mol call x --a 1 --transporter NATS` works although
+/// the words after the action belong to the params. For `call`, `dcall`, `emit` and
+/// `broadcast` only the connection options that end the line are taken out of the params;
+/// for the other commands they may be anywhere.
 pub fn hoist_options(args: impl IntoIterator<Item = String>) -> Vec<String> {
-    const WITH_VALUE: [&str; 6] = [
-        "--transporter",
-        "-t",
-        "--namespace",
-        "--serializer",
-        "--node-id",
-        "--wait",
-    ];
     let mut args = args.into_iter();
-    let mut out: Vec<String> = args.next().into_iter().collect();
-    let (mut hoisted, mut rest) = (Vec::new(), Vec::new());
-    while let Some(arg) = args.next() {
-        let name = arg.split_once('=').map_or(arg.as_str(), |(n, _)| n);
-        if !WITH_VALUE.contains(&name) {
-            rest.push(arg);
-        } else if arg.contains('=') {
-            hoisted.push(arg);
+    let program: Vec<String> = args.next().into_iter().collect();
+    let (mut options, mut words) = (Vec::new(), Vec::new());
+    // Words before the params: the command, then the action, after the node for `dcall`.
+    let mut head = 1;
+    while words.len() < head {
+        let Some(arg) = args.next() else { break };
+        if WITH_VALUE.contains(&option_name(&arg)) {
+            let value = (!arg.contains('=')).then(|| args.next()).flatten();
+            options.push(arg);
+            options.extend(value);
         } else {
-            hoisted.push(arg);
-            hoisted.extend(args.next());
+            if words.is_empty() {
+                head = match arg.as_str() {
+                    "call" | "emit" | "broadcast" => 2,
+                    "dcall" => 3,
+                    _ => 1,
+                };
+            }
+            words.push(arg);
         }
     }
-    out.extend(hoisted);
-    out.extend(rest);
-    out
-}
-
-fn with_transporter(builder: BrokerBuilder, url: &str) -> Result<BrokerBuilder, String> {
-    let scheme = url.split_once("://").map_or("", |(s, _)| s);
-    Ok(match scheme {
-        "nats" => builder.transporter(moleculer_rs::nats::Nats::new(url)),
-        "redis" | "rediss" => builder.transporter(moleculer_rs::redis::Redis::new(url)),
-        "mqtt" | "mqtts" => builder.transporter(moleculer_rs_transporter_mqtt::Mqtt::new(url)),
-        "amqp" | "amqps" => builder.transporter(moleculer_rs_transporter_amqp::Amqp::new(url)),
-        "amqp10" | "amqp10s" => {
-            builder.transporter(moleculer_rs_transporter_amqp10::Amqp10::new(url))
+    let mut params: Vec<String> = args.collect();
+    if head == 1 {
+        let mut rest = params.into_iter();
+        while let Some(arg) = rest.next() {
+            if !WITH_VALUE.contains(&option_name(&arg)) {
+                words.push(arg);
+                continue;
+            }
+            let value = (!arg.contains('=')).then(|| rest.next()).flatten();
+            options.push(arg);
+            options.extend(value);
         }
-        "kafka" | "kafkas" => builder.transporter(moleculer_rs_transporter_kafka::Kafka::new(url)),
-        "tcp" => builder.transporter(moleculer_rs::tcp::Tcp::new(tcp_options(url))),
-        _ => return Err(format!("unsupported transporter: {}", redact(url))),
-    })
+        return [program, options, words].concat();
+    }
+    // A `--` of the user keeps every word after it for the params.
+    let literal = params.first().is_some_and(|w| w == "--");
+    let mut end = params.len();
+    while !literal && end > 0 {
+        let is = |i: usize| WITH_VALUE.contains(&option_name(&params[i]));
+        if end > 1 && is(end - 2) && !params[end - 2].contains('=') {
+            end -= 2;
+        } else if is(end - 1) && params[end - 1].contains('=') {
+            end -= 1;
+        } else {
+            break;
+        }
+    }
+    let trailing = params.split_off(end);
+    if let Some(first) = trailing.first().filter(|_| !params.is_empty()) {
+        let name = option_name(first);
+        eprintln!("note: {name} is read as an option of mol; --@name sends a param");
+    }
+    // Without `--`, clap would take an option of mol in the middle of the params.
+    let help = params.first().is_some_and(|w| w == "-h" || w == "--help");
+    if !params.is_empty() && !literal && !help {
+        params.insert(0, "--".into());
+    }
+    [program, options, trailing, words, params].concat()
 }
 
-/// `tcp://` uses UDP discovery; `tcp://host:port/nodeID,...` lists the nodes instead.
-fn tcp_options(url: &str) -> TcpOptions {
-    let urls: Vec<String> = url
-        .trim_start_matches("tcp://")
-        .split(',')
-        .filter(|u| !u.is_empty())
-        .map(str::to_owned)
-        .collect();
-    TcpOptions::default()
-        .udp_discovery(urls.is_empty())
-        .urls(urls)
-}
-
-/// Starts the CLI node and gives the cluster time to answer.
+/// Starts the CLI node and gives the cluster time to answer. Unlike a service, it fails at
+/// once when the transporter cannot connect.
 pub async fn connect(opts: &ConnectOpts) -> Result<ServiceBroker, String> {
-    let builder = ServiceBroker::builder()
+    let url = opts.transporter_url();
+    let protocol = match opts.protocol_version.as_str() {
+        "4" => ProtocolVersion::V4,
+        _ => ProtocolVersion::V5,
+    };
+    let transporter = transporter_from_url(&url).map_err(|e| e.message.clone())?;
+    let broker = ServiceBroker::builder()
         .node_id(opts.node_id())
         .namespace(&opts.namespace)
-        .serializer(opts.serializer.serializer());
-    let broker = with_transporter(builder, &opts.transporter_url())?.build();
-    broker.start().await.map_err(|e| e.to_string())?;
+        .serializer(opts.serializer.serializer())
+        .protocol_version(protocol)
+        .disable_reconnect(true)
+        .transporter(transporter)
+        .build();
+    let failed = |why: &str| printable(&format!("cannot connect to {}: {why}", redact(&url)));
+    match tokio::time::timeout(CONNECT_TIMEOUT, broker.start()).await {
+        Ok(started) => started.map_err(|e| failed(&e.message))?,
+        Err(_) => return Err(failed("timed out")),
+    }
     tokio::time::sleep(Duration::from_millis(opts.wait)).await;
     Ok(broker)
 }

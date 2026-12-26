@@ -13,31 +13,29 @@ pub fn clean(text: &str) -> Cow<'_, str> {
     Cow::Owned(text.chars().filter(|c| !c.is_control()).collect())
 }
 
-/// `text` with the user and password of every `scheme://user:pass@host` masked.
+/// `text` with the user and password of every `scheme://user:pass@host` masked, also in a
+/// comma separated list of URLs and with a password that has `/`, `?` or `#`.
 pub fn redact(text: &str) -> Cow<'_, str> {
     if !text.contains("://") {
         return Cow::Borrowed(text);
     }
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find("://") {
-        let (head, tail) = rest.split_at(at + 3);
-        out.push_str(head);
-        // The authority ends at the first `/`, `?`, `#`, quote or space.
-        let end =
-            tail.find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '\'' | '"'));
-        let (authority, after) = tail.split_at(end.unwrap_or(tail.len()));
-        match authority.rfind('@') {
-            Some(i) => {
-                out.push_str(MASK);
-                out.push_str(&authority[i..]);
+    let quoted = |c: char| c.is_whitespace() || matches!(c, '\'' | '"');
+    let word = |word: &str| {
+        let mut pieces = word.split("://");
+        let mut out = pieces.next().unwrap_or_default().to_owned();
+        for piece in pieces {
+            out.push_str("://");
+            match piece.rfind('@') {
+                Some(i) => {
+                    out.push_str(MASK);
+                    out.push_str(&piece[i..]);
+                }
+                None => out.push_str(piece),
             }
-            None => out.push_str(authority),
         }
-        rest = after;
-    }
-    out.push_str(rest);
-    Cow::Owned(out)
+        out
+    };
+    Cow::Owned(text.split_inclusive(quoted).map(word).collect())
 }
 
 /// A message for the terminal: no credentials, no control characters.

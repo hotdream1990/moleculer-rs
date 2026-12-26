@@ -29,4 +29,6 @@ The lists take `-a/--all` (offline ones too), `-d/--details`, `-f/--filter <patt
 
 In the prompt, `listener add <event> [--group g]`, `listener remove <event>` and `listener list` print the events this node receives; `cls`, `env`, `help [command]` and `exit`, `quit`, `q` work as in moleculer-repl. For history and line editing, run it under `rlwrap mol`.
 
-Global options (before the command, or last): `--transporter` / `-t` (a URL, or a type name: NATS, Redis, MQTT, AMQP, AMQP10, Kafka, TCP; default `nats://127.0.0.1:4222`; env `TRANSPORTER`), `--namespace` (env `NAMESPACE`), `--serializer json|jsonext|msgpack|notepack|cbor` (env `SERIALIZER`), `--node-id` (env `NODEID`), `--wait <ms>` (discovery time, default 1000).
+Global options (before the command, or last): `--transporter` / `-t` (a URL, or a type name: NATS, Redis, MQTT, AMQP, AMQP10, Kafka, TCP; default `nats://127.0.0.1:4222`; env `TRANSPORTER`), `--namespace` (env `NAMESPACE`), `--serializer json|jsonext|msgpack|notepack|cbor` (env `SERIALIZER`), `--protocol-version 4|5` (4 for a Moleculer 0.14 cluster; env `TRANSIT_PROTOCOLVERSION`), `--node-id` (env `NODEID`), `--wait <ms>` (discovery time, default 1000).
+
+In `call`, `dcall`, `emit` and `broadcast`, the words after the action are params; a global option is read there only when it ends the line, so write `--@namespace x` for a param of that name. `mol` exits with 1 when it cannot connect, when a ping gets no answer and when every call of a bench fails.

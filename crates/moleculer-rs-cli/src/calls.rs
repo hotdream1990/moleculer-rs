@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use moleculer_rs::{CallOptions, EventOptions, ServiceBroker, Value};
+use moleculer_rs::{CallOptions, EventOptions, ServiceBroker, Value, json};
 
 use crate::{
     flags::{self, Parsed},
@@ -13,10 +13,21 @@ const DEFAULT_CALL_WAIT: Duration = Duration::from_secs(5);
 
 /// Waits until the action's service is known, so a call right after start does not miss it.
 pub async fn wait_for_action(broker: &ServiceBroker, action: &str, timeout: Duration) {
-    if let Some((service, _)) = action.rsplit_once('.') {
+    // An action with a dot in its name has a shorter service name than it looks.
+    if let Some((service, _)) = action.rsplit_once('.')
+        && !is_known(broker, action).await
+    {
         // A missing service is reported by the call itself.
         let _ = broker.wait_for_services(&[service], timeout).await;
     }
+}
+
+async fn is_known(broker: &ServiceBroker, action: &str) -> bool {
+    let params = json!({ "onlyAvailable": true });
+    let list = broker.call("$node.actions", params).await;
+    let list = list.unwrap_or_default();
+    let mut actions = list.as_array().into_iter().flatten();
+    actions.any(|a| a["name"] == action)
 }
 
 /// Calls an action with the JSON and flags of the command line; `node` is the `dcall` target.
@@ -27,6 +38,10 @@ pub async fn call(
     words: &[String],
 ) -> Result<(), String> {
     let mut p = flags::parse(words)?;
+    refuse(
+        "call",
+        &[("group", !p.groups.is_empty()), ("broadcast", p.broadcast)],
+    )?;
     if let Some(file) = &p.load {
         p.params = merge(load_params(action, file)?, p.params)?;
     }
@@ -59,12 +74,28 @@ pub async fn emit(
     broadcast: bool,
 ) -> Result<(), String> {
     let Parsed {
-        params,
+        mut params,
         meta,
+        node,
+        timeout,
+        retries,
         groups,
         broadcast: flagged,
-        ..
+        save,
+        load,
     } = flags::parse(words)?;
+    refuse(
+        "emit",
+        &[
+            ("node", node.is_some()),
+            ("timeout", timeout.is_some()),
+            ("retries", retries.is_some()),
+            ("save", save.is_some()),
+        ],
+    )?;
+    if let Some(file) = &load {
+        params = merge(load_params(event, file)?, params)?;
+    }
     let mut opts = EventOptions::default().groups(groups);
     opts.meta = Some(meta).filter(|m| !m.is_empty());
     let sent = match broadcast || flagged {
@@ -72,6 +103,14 @@ pub async fn emit(
         false => broker.emit_with(event, params, opts).await,
     };
     sent.map_err(|e| e.to_string())
+}
+
+/// Fails on the first flag that is set, as `command` would ignore it.
+fn refuse(command: &str, flags: &[(&str, bool)]) -> Result<(), String> {
+    match flags.iter().find(|(_, set)| *set) {
+        Some((name, _)) => Err(format!("--{name} does not apply to {command}")),
+        None => Ok(()),
+    }
 }
 
 /// `base` with the keys of `over` on top.
