@@ -12,19 +12,19 @@ use std::{
     fmt,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
-use consumers::{consume, establish, watch};
+use consumers::{Consumed, consume_balanced, establish, watch};
 use lapin::{
     BasicProperties, Channel, Connection, options::BasicPublishOptions, types::FieldTable,
 };
 use moleculer_rs_core::{
     BalancedSubscription, BoxFuture, Cluster, Error, Incoming, Result, Subscription, Transporter,
 };
-use queues::{QueueConfig, declare_balanced_queue, targeted};
+use queues::{QueueConfig, targeted};
 use tokio::task::JoinHandle;
 
 const DEFAULT_MAX_PACKET_SIZE: usize = 16 * 1024 * 1024;
@@ -32,7 +32,8 @@ const DEFAULT_MAX_PACKET_SIZE: usize = 16 * 1024 * 1024;
 /// AMQP transporter, wire-compatible with the Moleculer JS `AmqpTransporter`.
 ///
 /// Targeted packets go to a queue named like the topic, broadcasts to a fanout exchange
-/// with one queue per node. Requests are acknowledged.
+/// with one queue per node. A request is acknowledged once it is handed to the broker, before
+/// its handler finishes, so it is not redelivered if the node stops while handling it.
 ///
 /// The queues are declared with the JS defaults, so Moleculer JS and moleculer-rs nodes can
 /// share them; `event_time_to_live`, `heartbeat_time_to_live` and `auto_delete_queues` change
@@ -48,6 +49,22 @@ pub struct Amqp {
     state: Arc<Mutex<Option<State>>>,
     cluster: Arc<Mutex<Option<Cluster>>>,
     watcher: Arc<Mutex<Option<JoinHandle<()>>>>,
+    balanced: Arc<Balanced>,
+}
+
+/// The `disable_balancer` queues to consume, kept apart from the connection that consumes them.
+#[derive(Default)]
+struct Balanced {
+    /// The latest list the broker asked for, applied again after a reconnect.
+    wanted: Mutex<Vec<BalancedSubscription>>,
+    /// Held while consumers of the list are started or cancelled.
+    apply: tokio::sync::Mutex<()>,
+}
+
+impl Balanced {
+    fn wanted(&self) -> MutexGuard<'_, Vec<BalancedSubscription>> {
+        self.wanted.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 struct State {
@@ -57,11 +74,12 @@ struct State {
     incoming: Incoming,
     /// `(queue, exchange)` pairs to unbind on disconnect.
     bindings: Vec<(String, String)>,
-    /// Consumer tags of the `disable_balancer` queues.
-    balanced: Vec<String>,
+    /// Consumers of the `disable_balancer` queues.
+    balanced: Vec<Consumed>,
+    /// Set when a consumer ended on its own.
+    lost: Arc<AtomicBool>,
     /// What to consume again after a reconnect.
     subscriptions: Vec<Subscription>,
-    balanced_subs: Vec<BalancedSubscription>,
 }
 
 /// Where to connect.
@@ -113,6 +131,7 @@ impl Amqp {
             state: Arc::default(),
             cluster: Arc::default(),
             watcher: Arc::default(),
+            balanced: Arc::default(),
         }
     }
 
@@ -141,7 +160,9 @@ impl Amqp {
         self
     }
 
-    /// Messages a node handles at once (JS `prefetch`, default 1; 0: no limit).
+    /// Unacknowledged deliveries in flight per consumer (JS `prefetch`, default 1; 0: no limit).
+    /// It does not bound the handlers running, as a request is acknowledged before its handler
+    /// finishes.
     #[must_use]
     pub fn prefetch(mut self, prefetch: u16) -> Self {
         self.prefetch = prefetch;
@@ -224,11 +245,18 @@ impl Transporter for Amqp {
         let watcher = self.watcher.clone();
         let current = cluster.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let target = self.target(current.as_ref());
+        let balanced = self.balanced.clone();
         Box::pin(async move {
-            let state = establish(&target, subscriptions, Vec::new(), incoming).await?;
+            let state = establish(&target, subscriptions, incoming)
+                .await
+                .inspect_err(|err| {
+                    if let Some(cluster) = &current {
+                        cluster.transporter_error_of("failedConnection", err);
+                    }
+                })?;
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
             // lapin never reconnects: watch the connection and rebuild it, as JS does.
-            let task = tokio::spawn(watch(target, slot, cluster));
+            let task = tokio::spawn(watch(target, slot, cluster, balanced));
             *watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
             Ok(())
         })
@@ -245,31 +273,40 @@ impl Transporter for Amqp {
         subscriptions: Vec<BalancedSubscription>,
     ) -> BoxFuture<Result<()>> {
         let slot = self.state.clone();
-        let queues = self.queues;
-        let max = self.max_packet_size;
-        let current = self.state().as_mut().map(|s| {
-            let old = std::mem::take(&mut s.balanced);
-            (s.channel.clone(), s.incoming.clone(), old)
-        });
+        let balanced = self.balanced.clone();
+        let cluster = self
+            .cluster
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let target = self.target(cluster.as_ref());
+        *balanced.wanted() = subscriptions;
         Box::pin(async move {
-            let Some((channel, incoming, old)) = current else {
+            let _apply = balanced.apply.lock().await;
+            let current = slot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_mut()
+                .map(|s| {
+                    let old = std::mem::take(&mut s.balanced);
+                    (s.channel.clone(), s.incoming.clone(), s.lost.clone(), old)
+                });
+            let Some((channel, incoming, lost, old)) = current else {
                 return Ok(());
             };
-            for tag in old {
+            for Consumed { tag, cancelled } in old {
+                cancelled.store(true, Ordering::Release);
                 let _ = channel
                     .basic_cancel(tag.as_str().into(), Default::default())
                     .await;
             }
-            let mut tags = Vec::with_capacity(subscriptions.len());
-            for BalancedSubscription { topic, kind, .. } in subscriptions.clone() {
-                declare_balanced_queue(&channel, &topic, kind, &queues).await?;
-                tags.push(consume(&channel, &topic, kind, true, max, incoming.clone()).await?);
-            }
-            if let Some(state) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                state.balanced = tags;
-                state.balanced_subs = subscriptions;
-            }
-            Ok(())
+            let wanted = balanced.wanted().clone();
+            consume_balanced(&channel, &target, &wanted, &incoming, &lost, |consumer| {
+                if let Some(state) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                    state.balanced.push(consumer);
+                }
+            })
+            .await
         })
     }
 
