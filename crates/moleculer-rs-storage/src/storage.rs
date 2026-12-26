@@ -84,7 +84,8 @@ pub trait Storage: Send + Sync {
 
     /// Moves the object to a new key, with the `options` it is stored with there (those it had
     /// are replaced when any is set). Here it is a copy and a delete; the source is gone only
-    /// when the copy is done, so a failed move leaves it where it was.
+    /// when the copy is done, so a failed move leaves it where it was. Moving a key to itself
+    /// keeps the object, and replaces its options when any is set.
     fn rename<'a>(
         &'a self,
         from: &'a str,
@@ -92,8 +93,18 @@ pub trait Storage: Send + Sync {
         options: &'a ObjectOptions,
     ) -> StorageFuture<'a, ()> {
         Box::pin(async move {
-            self.copy(from, to, options).await?;
-            self.delete(from).await
+            if from != to {
+                self.copy(from, to, options).await?;
+                return self.delete(from).await;
+            }
+            // There is nothing to delete, and a server may refuse a copy that changes nothing.
+            if options != &ObjectOptions::default() {
+                return self.copy(from, to, options).await;
+            }
+            match self.head(from, 0).await? {
+                Some(_) => Ok(()),
+                None => Err(not_found(from)),
+            }
         })
     }
 
