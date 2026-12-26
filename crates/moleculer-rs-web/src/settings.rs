@@ -231,6 +231,12 @@ impl Settings {
         self
     }
 
+    /// Sets [`compression`](Self::compression) of the responses.
+    pub fn compression(mut self, compression: Compression) -> Self {
+        self.compression = Some(compression);
+        self
+    }
+
     /// Serves static files from a folder.
     pub fn assets(mut self, assets: Assets) -> Self {
         self.assets = Some(assets);

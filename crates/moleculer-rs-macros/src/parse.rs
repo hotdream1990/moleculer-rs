@@ -1,7 +1,10 @@
 use proc_macro2::TokenStream as Tokens;
 use quote::quote;
+use serde_json::json;
 use syn::{
-    Attribute, Expr, FnArg, ImplItemFn, Lit, LitBool, LitInt, LitStr, Token, Type, bracketed,
+    Attribute, Expr, FnArg, ImplItemFn, Lit, LitBool, LitInt, LitStr, Pat, PatType, Token, Type,
+    bracketed,
+    ext::IdentExt,
     parse::{ParseStream, Parser},
     punctuated::Punctuated,
 };
@@ -382,8 +385,23 @@ fn event_args(input: ParseStream) -> syn::Result<Kind> {
     })
 }
 
-/// Checks `async fn(&self, first[, typed])` and returns the type of the optional typed arg.
-pub fn handler_shape(method: &ImplItemFn) -> syn::Result<Option<Type>> {
+/// The arguments of a handler after `&self`.
+pub struct Shape {
+    /// The first one is the `Context`.
+    pub ctx: bool,
+    pub args: Args,
+}
+
+pub enum Args {
+    None,
+    /// One argument of a type that is read from all the params.
+    Whole(Box<Type>),
+    /// Each argument is the param of its name.
+    Named(Vec<(String, Type)>),
+}
+
+/// Checks `async fn(&self[, ctx][, params])` and tells what the arguments after `ctx` read.
+pub fn handler_shape(method: &ImplItemFn) -> syn::Result<Shape> {
     let sig = &method.sig;
     if sig.asyncness.is_none() {
         return Err(syn::Error::new_spanned(
@@ -399,13 +417,118 @@ pub fn handler_shape(method: &ImplItemFn) -> syn::Result<Option<Type>> {
             "first argument must be `&self`",
         ));
     }
-    let typed: Vec<_> = inputs.collect();
-    match typed.as_slice() {
-        [_] => Ok(None),
-        [_, FnArg::Typed(arg)] => Ok(Some((*arg.ty).clone())),
-        _ => Err(syn::Error::new_spanned(
-            &sig.inputs,
-            "expected `(&self, ctx)` or `(&self, ctx, params)`",
-        )),
+    let mut args: Vec<_> = inputs
+        .filter_map(|arg| match arg {
+            FnArg::Typed(arg) => Some(arg),
+            FnArg::Receiver(_) => None,
+        })
+        .collect();
+    let ctx = args.first().is_some_and(|arg| is_context(arg));
+    if ctx {
+        args.remove(0);
     }
+    if let Some(arg) = args.iter().find(|a| matches!(*a.ty, Type::Reference(_))) {
+        let message = "a param is an owned value: take `String` for `&str`, `Vec<T>` for `&[T]`";
+        return Err(syn::Error::new_spanned(&arg.ty, message));
+    }
+    let args = match args.as_slice() {
+        [] => Args::None,
+        [arg] if plain_rule(&arg.ty).is_none() => Args::Whole(arg.ty.clone()),
+        [arg] if name_of(&arg.pat).is_none() => Args::Whole(arg.ty.clone()),
+        args => Args::Named(
+            args.iter()
+                .map(|arg| match name_of(&arg.pat) {
+                    Some(name) => Ok((name, (*arg.ty).clone())),
+                    None => Err(syn::Error::new_spanned(
+                        &arg.pat,
+                        "with several params each argument needs the name of its param",
+                    )),
+                })
+                .collect::<syn::Result<_>>()?,
+        ),
+    };
+    Ok(Shape { ctx, args })
+}
+
+fn name_of(pat: &Pat) -> Option<String> {
+    match pat {
+        Pat::Ident(pat) => Some(pat.ident.unraw().to_string()),
+        _ => None,
+    }
+}
+
+/// Whether the argument is the `Context`: by its type, or by its name when the type is imported
+/// under another one.
+fn is_context(arg: &PatType) -> bool {
+    let named = match &*arg.pat {
+        Pat::Wild(_) => plain_rule(&arg.ty).is_none(),
+        pat => name_of(pat).is_some_and(|n| n == "ctx" || n == "_ctx"),
+    };
+    let typed = matches!(&*arg.ty, Type::Path(path)
+        if path.path.segments.last().is_some_and(|s| s.ident == "Context" || s.ident == "Ctx"));
+    named || typed
+}
+
+/// The rule, in Moleculer's validator format, of a type that never reads an object: a number, a
+/// boolean, text, or an `Option` or a `Vec`. An argument of such a type is one param, not all.
+fn plain_rule(ty: &Type) -> Option<serde_json::Value> {
+    let Type::Path(path) = ty else {
+        return None;
+    };
+    let last = path.path.segments.last()?;
+    let inner = || match &last.arguments {
+        syn::PathArguments::AngleBracketed(args) => match args.args.first() {
+            Some(syn::GenericArgument::Type(ty)) => Some(ty),
+            _ => None,
+        },
+        _ => None,
+    };
+    let number = |integer: bool| match integer {
+        true => json!({ "type": "number", "integer": true, "convert": true }),
+        false => json!({ "type": "number", "convert": true }),
+    };
+    Some(match last.ident.to_string().as_str() {
+        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => number(true),
+        "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => {
+            let mut rule = number(true);
+            rule["min"] = 0.into();
+            rule
+        }
+        "f32" | "f64" => number(false),
+        "bool" => json!({ "type": "boolean", "convert": true }),
+        "String" | "char" => json!({ "type": "string" }),
+        "Vec" => json!({ "type": "array", "items": rule(inner()?) }),
+        // `Option<Params>` reads all the params, as `Params` does.
+        "Option" => {
+            let mut rule = plain_rule(inner()?)?;
+            rule["optional"] = true.into();
+            rule
+        }
+        _ => return None,
+    })
+}
+
+fn rule(ty: &Type) -> serde_json::Value {
+    plain_rule(ty).unwrap_or_else(|| json!({ "type": "any" }))
+}
+
+/// The schema that the named arguments make, published so that other nodes, OpenAPI and the
+/// project page can show the params. The arguments check themselves: it is not run.
+pub fn schema_of(args: &[(String, Type)]) -> String {
+    let rules: serde_json::Map<_, _> = (args.iter())
+        .map(|(name, ty)| {
+            let mut rule = rule(ty);
+            // `Option` and `Value` take a missing param.
+            if is_optional(ty) {
+                rule["optional"] = true.into();
+            }
+            (name.clone(), rule)
+        })
+        .collect();
+    serde_json::Value::Object(rules).to_string()
+}
+
+fn is_optional(ty: &Type) -> bool {
+    matches!(ty, Type::Path(path)
+        if path.path.segments.last().is_some_and(|s| s.ident == "Option" || s.ident == "Value"))
 }

@@ -47,6 +47,11 @@ impl All {
         Ok(json!(1))
     }
 
+    #[action]
+    async fn named(&self, ctx: Context, id: u64, tags: Option<Vec<String>>) -> Result<Value> {
+        Ok(json!([id, tags, ctx.level]))
+    }
+
     async fn down(&self, _ctx: Context, _err: Error) -> Result<Value> {
         Ok(json!(0))
     }

@@ -105,6 +105,8 @@ pub mod prelude {
         Service, ServiceBroker, Value, json,
     };
 
+    #[cfg(feature = "logging")]
+    pub use crate::init_logging;
     #[cfg(feature = "macros")]
     pub use moleculer_rs_macros::service;
 }

@@ -5,12 +5,39 @@ HTTP API gateway for [moleculer-rs](https://github.com/hotdream1990/moleculer-rs
 feature of the `moleculer-rs` crate.
 
 ```rust,ignore
-use moleculer_rs::web::{ApiGateway, RouteConfig, Settings};
+use moleculer_rs::{prelude::*, web::{ApiGateway, Assets, RouteConfig, Settings}};
 
-let route = RouteConfig::new("/api").alias("GET /hello/:name", "greeter.hello").alias("REST users", "users");
-let settings = Settings::default().port(3000).route(route);
-broker.add_service(ApiGateway::new(settings)).await?;
+struct Greeter;
+
+#[service(name = "greeter")]
+impl Greeter {
+    #[action(rest = "GET /welcome/:name")] // GET /api/greeter/welcome/Ann
+    async fn welcome(&self, name: String) -> Result<String> {
+        Ok(format!("Welcome, {name}!"))
+    }
+}
+
+let gateway = ApiGateway::new(
+    Settings::default() // port 3000, or `PORT`
+        .route(RouteConfig::new("/api").auto_aliases(true)) // every action with a `rest`
+        .assets(Assets::new("public")),
+);
+BrokerBuilder::from_env()?.service(Greeter).service(gateway).run().await
 ```
+
+`mol init` writes this project, with a page that shows it. Without `rest`, name the paths on the route: `.alias("GET hello/:name", "greeter.hello")`, `.alias("REST users", "users")`.
+
+| To | Use on `RouteConfig` |
+|---|---|
+| let only some actions through | `.whitelist(["users.*"])`, `.mapping_policy(MappingPolicy::Restrict)` |
+| ask who is calling | `.authentication(..)`, `.authorization(..)`, [below](#who-may-call) |
+| allow other origins | `.cors(Cors::new().origin("https://example.com"))` |
+| limit requests | `.rate_limit(RateLimit::default().limit(100))` |
+| take uploads | `.alias("POST upload", "multipart:files.save")`, `.busboy_config(..)` |
+| compress | `.compression(Compression::default())`, [below](#compression) |
+| look at the project while developing | `RouteConfig::node_info("/~node")`, only for `localhost` |
+
+## All the features
 
 The options types (`RateLimit`, `JsonOptions`, `UrlencodedOptions`, `RawOptions`, `TextOptions`, `BodyParsers`, `QsOptions`, `BusboyConfig`, `BusboyLimits`, `Cors`, `Https`, `Assets`, `AssetsOptions`, `ErrorReply`) are `#[non_exhaustive]`, so a field added later does not break your code. Build them with `Type::default()` (or `new()`) and the setters, or assign a public field on a value. A struct literal, or `..Default::default()`, does not compile outside the crate.
 
@@ -18,9 +45,9 @@ The options types (`RateLimit`, `JsonOptions`, `UrlencodedOptions`, `RawOptions`
 use std::time::Duration;
 use moleculer_rs::web::{BusboyConfig, BusboyLimits, RateLimit, RouteConfig};
 
-let mut route = RouteConfig::new("/api");
-route.rate_limit = Some(RateLimit::default().window(Duration::from_secs(10)).limit(100));
-route.busboy_config = BusboyConfig::default().limits(BusboyLimits::default().files(3));
+let route = RouteConfig::new("/api")
+    .rate_limit(RateLimit::default().window(Duration::from_secs(10)).limit(100))
+    .busboy_config(BusboyConfig::default().limits(BusboyLimits::default().files(3)));
 ```
 
 Supported: routes, aliases (`REST`, `:param`), whitelist and blacklist, mapping policy, merged
@@ -35,6 +62,8 @@ request bodies, HTTPS (`Settings::https(Https::new(cert, key))`), HTTP/2 (`Setti
 through ALPN, or h2c) and `Settings::request_timeout`.
 
 Also: middlewares (`Settings::use_fn`, `RouteConfig::use_fn`; an async `MiddlewareCall -> Flow` that runs after the body parsers, global ones first, and may change the query, body, request and response headers and `ctx.meta`, answer with `reply(..)`, or fail with an `Error`; the error response keeps the response headers of the middlewares before it, not those that the failing one set; every response carries `X-Request-ID`, and a `use_fn` that removes it from `response_headers` leaves it out), CORS `origin` as a function (`Cors::origin_fn`), and client certificates for HTTPS (`Https::client_ca`, `client_cert_optional`); encrypted private keys (`passphrase`) are not supported.
+
+## Who may call
 
 Who may call a route is decided by two hooks. `authentication` finds the user, who lands in `ctx.meta.user`; `authorization` refuses the request with an error:
 
@@ -63,13 +92,14 @@ let route = RouteConfig::new("/api")
 `authentication` and `authorization` are set on a route, not on an alias. To leave a few aliases public, give them a route of their own, with names that tell the two apart:
 
 ```rust,ignore
-let mut public = RouteConfig::new("/api").alias("POST login", "auth.login");
-public.name = Some("public".into());
-let mut private = RouteConfig::new("/api")
+let public = RouteConfig::new("/api").name("public").alias("POST login", "auth.login");
+let private = RouteConfig::new("/api")
+    .name("private")
     .alias("REST users", "users")
     .authentication(|ctx, req| async move { check_token(&ctx, &req).await });
-private.name = Some("private".into());
 ```
+
+## Middlewares
 
 As in moleculer-web, `use` middlewares run only for requests that a route takes. A route at `/` takes all the others, so with one, `Settings::use_fn` also covers static files and 404 answers, for example to add security headers or check the host:
 
@@ -77,8 +107,7 @@ As in moleculer-web, `use` middlewares run only for requests that a route takes.
 use moleculer_rs::web::{MappingPolicy, RouteConfig, Settings, errors};
 
 // Takes what no other route does, and exposes no action.
-let mut rest = RouteConfig::new("/");
-rest.mapping_policy = Some(MappingPolicy::Restrict);
+let rest = RouteConfig::new("/").mapping_policy(MappingPolicy::Restrict);
 
 let settings = Settings::default()
     .use_fn(|mut call| async move {
@@ -99,19 +128,25 @@ let settings = Settings::default()
 
 Middlewares run after the body parsers: a request whose body is refused (a 400 or 413) does not reach them. A global `Settings::path` moves the `/` route below it too, so requests outside that path are not covered. An HTTP/2 client sends the host as `:authority`, not as a `host` header, so the host check above is for HTTP/1.1.
 
+## Stopping
+
 Stopping the broker stops accepting connections and waits for the open ones to finish their requests. A reply stream that never ends, such as a server-sent event stream, keeps the stop waiting. With the broker's `tracking` on, the connections still open after `shutdown_timeout` (or after the `$shutdownTimeout` setting of the gateway service) are closed, on HTTP/1 and HTTP/2, and the gateway logs a warning.
+
+## Compression
 
 Responses are sent as they are unless compression is set, on the gateway, a route or the static files:
 
 ```rust,ignore
 use moleculer_rs::web::{Compression, RouteConfig, Settings};
 
-let mut settings = Settings::default();
-settings.compression = Some(Compression::default()); // br, gzip or deflate, from 1024 bytes
-settings.routes = vec![RouteConfig::new("/auth").compression(Compression::off())];
+let settings = Settings::default()
+    .compression(Compression::default()) // br, gzip or deflate, from 1024 bytes
+    .route(RouteConfig::new("/auth").compression(Compression::off()));
 ```
 
 It does what Express `compression` does: compressible types only; not for `HEAD`, `206`, `Cache-Control: no-transform` or a response with its own `Content-Encoding`; stream replies are flushed chunk by chunk, so server-sent events are not held back. For static files, `app.js.br` or `app.js.gz` next to `app.js` (not older than it) is sent as it is. A JSON route takes `"compression": true`, `false` or `{ "threshold", "brotliQuality", "gzipLevel" }`. Leave it off behind a proxy that compresses, and on routes whose responses hold a secret next to text the requester chose (BREACH).
+
+## Alias paths
 
 As in moleculer-web, the alias `GET health` does not answer `HEAD`. Declare `HEAD health` too where a client or a probe needs it:
 

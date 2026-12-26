@@ -2,28 +2,34 @@
 
 ## Params and results as types
 
-A handler can take its params as a struct and return one. Params that do not fit are refused with a 422
-`ValidationError` before the handler runs. Add `serde` with the `derive` feature.
+An argument of an action is the param of its name. One that is missing or does not fit is refused with a
+422 `ValidationError` before the handler runs; `Option` is for a param that may be missing. The text of a
+path or a query is read as the number or boolean that the argument needs.
+
+```rust,ignore
+#[action(rest = "GET /:id")]
+async fn get(&self, id: u64, lang: Option<String>) -> Result<User> { /* .. */ }
+```
+
+The names and types are published as the `params` of the action, for OpenAPI and other nodes. Put `ctx: Context`
+first when the handler needs it. For many params, or names in camel case, take one struct that derives
+`Deserialize` (add `serde` with the `derive` feature); it is read from all the params. In a handler that
+takes only `ctx`, `ctx.param::<u64>("id")?` reads one.
 
 ```rust,ignore
 #[derive(Deserialize)]
-struct GetUser { id: u64 }
-
-#[derive(Serialize, Deserialize)]
-struct User { id: u64, name: String }
+#[serde(rename_all = "camelCase")]
+struct NewUser { first_name: String, last_name: String }
 
 #[action]
-async fn get(&self, ctx: Context, p: GetUser) -> Result<User> { /* .. */ }
+async fn create(&self, ctx: Context, user: NewUser) -> Result<User> { /* .. */ }
 ```
 
-The calling side works on JSON (`Value`): build the params with `json!` and decode the result yourself.
+`call_as` gives the reply as a type, `call` as JSON (`Value`):
 
 ```rust,ignore
-use moleculer_rs::serde_json;
-
+let user: User = ctx.call_as("users.get", json!({ "id": 1 })).await?;
 let res = ctx.call("users.get", json!({ "id": 1 })).await?;
-let user: User = serde_json::from_value(res)?;
-ctx.emit("user.seen", serde_json::to_value(&user)?).await?;
 ```
 
 Inside a handler use `ctx.call`, not `ctx.broker.call`: only `ctx.call` passes meta, the request ID, the

@@ -3,21 +3,14 @@
 //! Run with `cargo run --example hello`.
 
 use moleculer_rs::prelude::*;
-use serde::Deserialize;
-
-#[derive(Deserialize)]
-struct AddParams {
-    a: i64,
-    b: i64,
-}
 
 struct Math;
 
 #[service(name = "math")]
 impl Math {
     #[action(timeout = 1000)]
-    async fn add(&self, _ctx: Context, p: AddParams) -> Result<i64> {
-        Ok(p.a + p.b)
+    async fn add(&self, a: i64, b: i64) -> Result<i64> {
+        Ok(a + b)
     }
 
     #[event("math.added")]

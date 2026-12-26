@@ -125,6 +125,36 @@ impl RouteConfig {
         }
     }
 
+    /// A route for the project page of `mol init` while developing: `GET options`, `nodes`,
+    /// `services` and `actions` answer as the `$node` actions do.
+    ///
+    /// They list the nodes, addresses, settings and actions of the whole cluster, so the route
+    /// answers only a browser or a tool on this machine that asks for `localhost`, `127.0.0.1` or
+    /// `[::1]`, and 403 to any other: another address, another host name (a page of another site
+    /// that points its name here), and what a proxy forwards. A proxy on this machine that
+    /// hides both cannot be told apart, so add the route in debug builds only:
+    ///
+    /// ```
+    /// # use moleculer_rs_web::{RouteConfig, Settings};
+    /// let mut settings = Settings::default().route(RouteConfig::new("/api").auto_aliases(true));
+    /// if cfg!(debug_assertions) {
+    ///     settings = settings.route(RouteConfig::node_info("/~node"));
+    /// }
+    /// ```
+    pub fn node_info(path: impl Into<String>) -> Self {
+        Self::new(path)
+            .alias("GET options", "$node.options")
+            .alias("GET nodes", "$node.list")
+            .alias("GET services", "$node.services")
+            .alias("GET actions", "$node.actions")
+            .use_fn(|call| async move {
+                match crate::request::is_local(&call.req) {
+                    true => Ok(call.next()),
+                    false => Err(crate::errors::forbidden(Some("LOCAL_ONLY"), None)),
+                }
+            })
+    }
+
     /// Adds a middleware (the route's `use`), run after the global ones, before the CORS check and
     /// the call.
     pub fn use_fn<F, Fut>(mut self, middleware: F) -> Self
@@ -134,6 +164,73 @@ impl RouteConfig {
     {
         self.middlewares
             .push(Arc::new(move |c| Box::pin(middleware(c))));
+        self
+    }
+
+    /// Sets [`name`](Self::name), which tells two routes under one path apart.
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Sets [`auto_aliases`](Self::auto_aliases): the route serves every action that has a `rest`
+    /// property, `#[action(rest = "GET /hello")]`.
+    pub fn auto_aliases(mut self, on: bool) -> Self {
+        self.auto_aliases = on;
+        self
+    }
+
+    /// Sets [`mapping_policy`](Self::mapping_policy) of this route.
+    pub fn mapping_policy(mut self, policy: MappingPolicy) -> Self {
+        self.mapping_policy = Some(policy);
+        self
+    }
+
+    /// Sets [`whitelist`](Self::whitelist): `["users.*", "auth.login"]`.
+    pub fn whitelist<M: Into<Mask>>(mut self, masks: impl IntoIterator<Item = M>) -> Self {
+        self.whitelist = Some(masks.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Sets [`blacklist`](Self::blacklist) of this route.
+    pub fn blacklist<M: Into<Mask>>(mut self, masks: impl IntoIterator<Item = M>) -> Self {
+        self.blacklist = Some(masks.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Sets [`merge_params`](Self::merge_params) of this route.
+    pub fn merge_params(mut self, on: bool) -> Self {
+        self.merge_params = on;
+        self
+    }
+
+    /// Sets the body parsers of this route.
+    pub fn body_parsers(mut self, parsers: BodyParsers) -> Self {
+        self.body_parsers = parsers;
+        self
+    }
+
+    /// Sets the options of the action calls of this route.
+    pub fn call_options(mut self, options: CallOptions) -> Self {
+        self.call_options = Some(options);
+        self
+    }
+
+    /// Sets the CORS options of this route, over the global ones.
+    pub fn cors(mut self, cors: Cors) -> Self {
+        self.cors = Some(cors);
+        self
+    }
+
+    /// Sets the rate limit of this route, over the global one.
+    pub fn rate_limit(mut self, limit: RateLimit) -> Self {
+        self.rate_limit = Some(limit);
+        self
+    }
+
+    /// Sets the limits of the `multipart:` aliases of this route.
+    pub fn busboy_config(mut self, config: BusboyConfig) -> Self {
+        self.busboy_config = config;
         self
     }
 

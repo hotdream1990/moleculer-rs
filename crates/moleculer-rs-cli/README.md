@@ -10,8 +10,10 @@ mol call math.add '{"a":1,"b":2}'
 mol emit user.created '{"id":1}' --group mail
 mol bench math.add '{"a":1,"b":2}' --num 5000
 mol                      # interactive prompt: mol $
-mol init my-service      # new Cargo project with a sample service
+mol init my-service      # new project: a greeter service, an HTTP gateway and a page
 ```
+
+`mol init` needs no server to run: `cargo run`, then <http://localhost:3000> shows the configuration, nodes and services of the project and calls its actions. The information comes from `/~node`, which answers only the same machine, in debug builds.
 
 Commands: `call`, `dcall`, `emit`, `broadcast`, `nodes`, `services`, `actions`, `events`, `metrics`, `info`, `ping`, `bench`, `repl`, `init`.
 
