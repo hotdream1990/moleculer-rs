@@ -1,16 +1,16 @@
 name: CI
 
+# On main, release.yml calls it: nothing is published from a commit that fails.
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -19,6 +19,7 @@ env:
 jobs:
   lint:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,6 +36,7 @@ jobs:
 
   test:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,6 +48,7 @@ jobs:
 
   postgres:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16
@@ -75,6 +78,7 @@ jobs:
 
   msrv:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -92,9 +96,31 @@ jobs:
       - run: >-
           cargo +1.94 check --all-features -p moleculer-rs-sqlx -p moleculer-rs-cron-sqlx
           -p moleculer-rs-outbox-sqlx -p moleculer-rs-jobs-sqlx -p moleculer-rs-rate-limit-sqlx
+      - run: rustup toolchain install 1.94.1 --profile minimal
+      - run: cargo +1.94.1 check --all-features -p moleculer-rs-storage-s3
+
+  # Only compiles: the tests and the interop runs are on Linux.
+  platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Without the etcd discoverer (protoc) and the Kafka and S3 crates (their C code takes long).
+      - run: >-
+          cargo check -p moleculer-rs --features
+          web,msgpack,cbor,nats,redis,tcp,mqtt,amqp,prometheus,logging
 
   interop:
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     services:
       nats:
         image: nats:2
@@ -108,6 +134,12 @@ jobs:
       kafka:
         image: apache/kafka:3.9.1
         ports: ["9092:9092"]
+      etcd:
+        image: quay.io/coreos/etcd:v3.6.6
+        env:
+          ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+          ETCD_ADVERTISE_CLIENT_URLS: http://127.0.0.1:2379
+        ports: ["2379:2379"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -128,9 +160,20 @@ jobs:
           MQTT_URL: mqtt://127.0.0.1:1883
           AMQP_URL: amqp://guest:guest@127.0.0.1:5672
           KAFKA_URL: kafka://127.0.0.1:9092
+          ETCD_URL: etcd3://127.0.0.1:2379
+      # Protocol version 4, against the last Moleculer 0.14.
+      - run: >-
+          npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/moleculer-0.14"
+          moleculer@0.14.36 nats@2 ioredis@5 fastest-validator@1 notepack.io@3 msgpack5@6 cbor-x@1
+      - run: ./interop/run.sh
+        env:
+          JS_MOLECULER: ${{ runner.temp }}/moleculer-0.14
+          NATS_URL: nats://127.0.0.1:4222
+          REDIS_URL: redis://127.0.0.1:6379
 
   deny:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

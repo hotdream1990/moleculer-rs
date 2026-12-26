@@ -8,6 +8,9 @@ permissions:
   contents: read
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   # Opens or updates the release PR (version bump and changelog).
   release-pr:
     if: github.repository_owner == 'hotdream1990'
@@ -31,8 +34,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # Publishes to crates.io with Trusted Publishing once the release PR is merged.
+  # Publishes to crates.io with Trusted Publishing once the release PR is merged and the CI of
+  # that commit passes.
   release:
+    needs: ci
     if: github.repository_owner == 'hotdream1990'
     runs-on: ubuntu-24.04
     environment: crates-io

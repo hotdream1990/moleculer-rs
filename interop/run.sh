@@ -35,7 +35,7 @@ fi
 sleep 0.5
 
 # JS_MOLECULER=<dir> runs the Node.js side on the Moleculer 0.14 installed in <dir>/node_modules
-# (moleculer, nats, ioredis, fastest-validator, notepack.io, msgpack5, cbor) and the Rust side on
+# (moleculer, nats, ioredis, fastest-validator, notepack.io, msgpack5, cbor-x) and the Rust side on
 # protocol version 4. Only the JS side differs: JSONExt, headers and the gateway are 0.15 only.
 # DISABLE_VERSION_CHECK=1 keeps the Rust side on version 5 and turns the version check off on both sides.
 if [ -n "${JS_MOLECULER:-}" ]; then
@@ -86,8 +86,9 @@ if [ -z "${ONLY_14:-}" ] && wanted "gateway"; then
 	node gateway.js "$nats_url" 3100 3101
 	js=$?
 	wait $gw
-	echo "node.js exit: $js, rust exit: $?"
-	[ "$js" -eq 0 ] || failed=1
+	rs=$?
+	echo "node.js exit: $js, rust exit: $rs"
+	[ "$js" -eq 0 ] && [ "$rs" -eq 0 ] || failed=1
 fi
 optional() { # transporter url-variable-name url
 	if [ -n "$3" ]; then
