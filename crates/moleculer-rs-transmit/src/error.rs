@@ -38,3 +38,9 @@ impl fmt::Display for CodecError {
 }
 
 impl std::error::Error for CodecError {}
+
+impl From<CodecError> for moleculer_rs_core::Error {
+    fn from(err: CodecError) -> Self {
+        Self::new(err.to_string(), 500, "TRANSMIT_CODEC_ERROR")
+    }
+}
