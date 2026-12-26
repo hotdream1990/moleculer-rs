@@ -5,10 +5,14 @@
 //! Depends on the OpenTelemetry API only. Install your own SDK and exporter, then register
 //! [`OtelExporter`] with [`Tracing::exporter`](moleculer_rs_core::Tracing::exporter).
 //!
-//! Parent links inside this process are exact. A span continued from another node gets its
-//! trace and parent IDs derived from the Moleculer IDs, the way Moleculer's Zipkin exporter does,
-//! because the API cannot set span IDs. Every span also carries the attributes
-//! `moleculer.span_id`, `moleculer.trace_id` and `moleculer.parent_id` to join traces across nodes.
+//! Every node puts a request in the same trace: the trace ID comes from the Moleculer trace ID.
+//! Parent links inside this process are exact. Links between nodes are not, because the API
+//! cannot set span IDs: a span continued from another node points to an ID derived from the
+//! Moleculer parent ID, the way Moleculer's Zipkin exporter does. To get the trace ID, the first
+//! span of a trace points to such an ID too, one that no span has, so backends show its parent
+//! as missing, and the SDK's sampler sees a sampled remote parent instead of a new trace (a
+//! `ParentBased` sampler keeps it, so sample with Moleculer's own setting). Every span carries
+//! the attributes `moleculer.span_id`, `moleculer.trace_id` and `moleculer.parent_id`.
 
 use std::{
     collections::HashMap,
@@ -61,16 +65,16 @@ where
     }
 
     fn start(&self, data: &SpanData) -> Live<T::Span> {
-        let parent = match data.parent_id.as_deref() {
-            None => Context::new(),
-            Some(id) => {
-                let known = self.live().get(id).map(|p| p.context.clone());
-                Context::new().with_remote_span_context(known.unwrap_or_else(|| {
-                    let (trace, span) = (trace_id(&data.trace_id), span_id(id));
-                    SpanContext::new(trace, span, TraceFlags::SAMPLED, true, TraceState::NONE)
-                }))
-            }
-        };
+        let known = data
+            .parent_id
+            .as_deref()
+            .and_then(|id| self.live().get(id).map(|p| p.context.clone()));
+        let parent = Context::new().with_remote_span_context(known.unwrap_or_else(|| {
+            // A first span has no parent, but a parent is the only way to choose its trace ID.
+            let id = data.parent_id.as_deref().unwrap_or(&data.trace_id);
+            let (trace, span) = (trace_id(&data.trace_id), span_id(id));
+            SpanContext::new(trace, span, TraceFlags::SAMPLED, true, TraceState::NONE)
+        }));
         let remote = data.tags.get("remoteCall").is_some_and(|v| v == true);
         let kind = match (data.kind.as_str(), remote) {
             ("action", true) => SpanKind::Server,
