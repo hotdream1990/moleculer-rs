@@ -21,6 +21,12 @@ pub struct NewRelicExporter {
     default_tags: Map<String, Value>,
 }
 
+impl std::fmt::Debug for NewRelicExporter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewRelicExporter").finish_non_exhaustive()
+    }
+}
+
 impl Default for NewRelicExporter {
     /// The base URL comes from `NEW_RELIC_TRACE_API_URL`, else `https://trace-api.newrelic.com`.
     fn default() -> Self {

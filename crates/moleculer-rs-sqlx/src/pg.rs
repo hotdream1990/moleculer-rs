@@ -284,6 +284,12 @@ pub struct Pg {
     shared: Arc<Shared>,
 }
 
+impl std::fmt::Debug for Pg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pg").finish_non_exhaustive()
+    }
+}
+
 struct Shared {
     options: PgOptions,
     pool: RwLock<Option<Pool>>,

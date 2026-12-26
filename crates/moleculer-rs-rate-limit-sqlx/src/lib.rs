@@ -60,6 +60,17 @@ pub struct PgRateLimit {
     timeout: Duration,
 }
 
+impl std::fmt::Debug for PgRateLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgRateLimit")
+            .field("prefix", &self.prefix)
+            .field("table", &self.table)
+            .field("fail_open", &self.fail_open)
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
+}
+
 impl PgRateLimit {
     /// Counters in the database of `pg`. A failing database lets the request through.
     pub fn new(pg: Pg) -> Self {

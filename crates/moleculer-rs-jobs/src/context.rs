@@ -26,6 +26,14 @@ pub struct JobContext {
     pub(crate) stop: watch::Receiver<Option<StopReason>>,
 }
 
+impl std::fmt::Debug for JobContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobContext")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
 impl JobContext {
     /// The id of the job.
     pub fn id(&self) -> &str {

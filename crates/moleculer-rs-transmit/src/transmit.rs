@@ -22,6 +22,14 @@ pub struct Transmit<T, C> {
     pub(crate) codec: Arc<C>,
 }
 
+impl<T: std::fmt::Debug, C> std::fmt::Debug for Transmit<T, C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Transmit")
+            .field("inner", &self.inner)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<T, C> Transmit<T, C> {
     /// Wraps a transporter so that every packet goes through `codec`, e.g. a [`Codec`] of
     /// your own.

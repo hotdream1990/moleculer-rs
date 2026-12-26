@@ -56,6 +56,15 @@ pub struct RedisCacher {
     ping_interval: Option<Duration>,
 }
 
+impl std::fmt::Debug for RedisCacher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RedisCacher")
+            .field("prefix", &self.custom_prefix)
+            .field("ttl", &self.ttl)
+            .finish_non_exhaustive()
+    }
+}
+
 impl RedisCacher {
     /// Connects to Redis, e.g. `redis://127.0.0.1:6379`. Reconnects by itself later.
     pub async fn connect(url: &str) -> Result<Self> {

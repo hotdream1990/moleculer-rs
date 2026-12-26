@@ -19,6 +19,12 @@ pub struct EncryptionCodec {
     iv: [u8; 16],
 }
 
+impl std::fmt::Debug for EncryptionCodec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EncryptionCodec").finish_non_exhaustive()
+    }
+}
+
 /// Encrypts packets like the JS `Encryption` middleware.
 pub type Encryption<T> = Transmit<T, EncryptionCodec>;
 

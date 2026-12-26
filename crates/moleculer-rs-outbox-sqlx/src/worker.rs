@@ -53,6 +53,18 @@ pub struct Worker {
     unhandled_checked: Arc<AtomicU64>,
 }
 
+impl std::fmt::Debug for Worker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Worker")
+            .field("name", &self.name)
+            .field("outbox", &self.outbox)
+            .field("kinds", &self.handlers.keys())
+            .field("poll", &self.poll)
+            .field("batch", &self.batch)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Worker {
     pub(crate) fn new(outbox: Outbox) -> Self {
         Self {

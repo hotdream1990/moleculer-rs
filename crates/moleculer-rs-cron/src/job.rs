@@ -18,6 +18,14 @@ pub(crate) type Run = Arc<dyn Fn(ServiceBroker, Shutdown) -> BoxFuture<Result<()
 #[derive(Clone)]
 pub struct Shutdown(pub(crate) watch::Receiver<bool>);
 
+impl std::fmt::Debug for Shutdown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shutdown")
+            .field("requested", &*self.0.borrow())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Shutdown {
     /// True once the service has started to stop.
     pub fn is_stopping(&self) -> bool {
@@ -43,6 +51,15 @@ pub struct Job {
     pub(crate) schedule: Schedule,
     pub(crate) handler: Run,
     pub(crate) run_on_start: bool,
+}
+
+impl std::fmt::Debug for Job {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Job")
+            .field("name", &self.name)
+            .field("run_on_start", &self.run_on_start)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Job {

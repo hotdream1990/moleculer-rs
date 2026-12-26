@@ -47,6 +47,15 @@ pub struct CsvReporter {
     ticker: Ticker,
 }
 
+impl std::fmt::Debug for CsvReporter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CsvReporter")
+            .field("folder", &self.folder)
+            .field("interval", &self.interval)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for CsvReporter {
     fn default() -> Self {
         Self {

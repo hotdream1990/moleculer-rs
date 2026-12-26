@@ -37,6 +37,15 @@ pub struct EtcdDiscoverer<T> {
     task: Arc<Mutex<Option<Running>>>,
 }
 
+impl<T: std::fmt::Debug> std::fmt::Debug for EtcdDiscoverer<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EtcdDiscoverer")
+            .field("inner", &self.inner)
+            .field("full_check", &self.full_check)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The discovery task and its etcd client, for `disconnect`.
 type Running = (JoinHandle<()>, Client);
 

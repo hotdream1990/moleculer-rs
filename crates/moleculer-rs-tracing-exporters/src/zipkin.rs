@@ -20,6 +20,12 @@ pub struct ZipkinExporter {
     default_tags: Map<String, Value>,
 }
 
+impl std::fmt::Debug for ZipkinExporter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ZipkinExporter").finish_non_exhaustive()
+    }
+}
+
 impl Default for ZipkinExporter {
     /// The base URL comes from `ZIPKIN_URL`, else `http://localhost:9411`.
     fn default() -> Self {
