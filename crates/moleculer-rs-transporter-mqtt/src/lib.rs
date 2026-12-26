@@ -15,7 +15,7 @@ use std::{
 };
 
 use moleculer_rs_core::{BoxFuture, Cluster, Error, Incoming, Result, Subscription, Transporter};
-use rumqttc::{AsyncClient, Event, EventLoop, MqttOptions, Packet, QoS};
+use rumqttc::{AsyncClient, Event, EventLoop, MqttOptions, Packet, QoS, SubscribeReasonCode};
 use tokio::task::JoinHandle;
 
 /// The largest packet MQTT can carry (its remaining length field has 4 bytes of 7 bits).
@@ -128,6 +128,8 @@ impl Mqtt {
     }
 
     /// QoS of publishes and subscriptions: 0, 1 or 2 (JS `qos`, default 0).
+    /// With 1 or 2, publishes not yet acknowledged when the connection drops are not sent
+    /// again after the reconnect (the session is clean).
     #[must_use]
     pub fn qos(mut self, qos: u8) -> Self {
         self.qos = qos;
@@ -268,8 +270,14 @@ impl Transporter for Mqtt {
                 // The subscriptions are confirmed by the broker before the first DISCOVER.
                 wait_for(&mut events, |p| matches!(p, Packet::ConnAck(_))).await?;
                 subscribe_all(&client, &subscriptions, qos).await?;
-                for _ in &subscriptions {
-                    wait_for(&mut events, |p| matches!(p, Packet::SubAck(_))).await?;
+                // The broker acknowledges in the order of the subscribes.
+                for Subscription { topic, .. } in &subscriptions {
+                    let ack = wait_for(&mut events, |p| matches!(p, Packet::SubAck(_))).await?;
+                    if refused(&ack) {
+                        return Err(mqtt_error(format!(
+                            "the broker refused to subscribe {topic}"
+                        )));
+                    }
                 }
                 let kinds: HashMap<_, _> = subscriptions
                     .iter()
@@ -368,6 +376,13 @@ async fn run(
                     }
                 }
             }
+            Ok(Event::Incoming(ack @ Packet::SubAck(_))) if refused(&ack) => {
+                let err = mqtt_error("the broker refused a subscription after the reconnect");
+                tracing::warn!(%err, "MQTT resubscribe failed");
+                if let Some(cluster) = &cluster {
+                    cluster.transporter_error(&err);
+                }
+            }
             Ok(Event::Outgoing(rumqttc::Outgoing::Disconnect)) => return,
             Ok(_) => {}
             Err(err) => {
@@ -398,12 +413,18 @@ async fn subscribe_all(
     Ok(())
 }
 
-async fn wait_for(events: &mut EventLoop, want: impl Fn(&Packet) -> bool) -> Result<()> {
+/// Whether a SUBACK carries the failure code (0x80), as for a topic the ACL forbids.
+fn refused(packet: &Packet) -> bool {
+    matches!(packet, Packet::SubAck(ack)
+        if ack.return_codes.contains(&SubscribeReasonCode::Failure))
+}
+
+async fn wait_for(events: &mut EventLoop, want: impl Fn(&Packet) -> bool) -> Result<Packet> {
     loop {
         if let Event::Incoming(packet) = events.poll().await.map_err(mqtt_error)?
             && want(&packet)
         {
-            return Ok(());
+            return Ok(packet);
         }
     }
 }
