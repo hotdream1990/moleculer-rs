@@ -2,7 +2,7 @@
 
 use serde_json::json;
 
-use super::{lock, spawn_logged};
+use super::{lock, spawn_logged, streams::Routed};
 use crate::{
     Error, ServiceBroker,
     packets::{Loose, Packet, PacketType},
@@ -73,11 +73,11 @@ impl ServiceBroker {
         }
         let broker = self.clone();
         match packet {
-            Packet::Request(p) => {
-                if let Some((p, stream)) = transit.request_stream(p) {
-                    broker.handle_request(p, stream);
-                }
-            }
+            Packet::Request(p) => match transit.request_stream(p) {
+                Routed::Run(p, stream) => broker.handle_request(p, stream),
+                Routed::Refused(p, err) => broker.refuse_request(p, err),
+                Routed::Taken => {}
+            },
             Packet::Response(p) => transit.resolve(p),
             Packet::Event(p) => spawn_logged(broker.handle_event(p)),
             Packet::Discover(h) => {

@@ -34,6 +34,20 @@ pub(super) enum Admit {
     Defer(Duration),
 }
 
+/// Forgets the longest offline node when the table holds `max` of them or more, so nodes that
+/// left cannot grow it without end. False when none could go; zero is no limit.
+pub(super) fn make_room(nodes: &mut HashMap<Arc<str>, Node>, max: usize) -> bool {
+    if max == 0 || nodes.len() < max {
+        return true;
+    }
+    let oldest = nodes
+        .iter()
+        .filter(|(_, n)| !n.available)
+        .min_by_key(|(_, n)| n.offline_since)
+        .map(|(id, _)| id.clone());
+    oldest.is_some_and(|id| nodes.remove(&id).is_some())
+}
+
 /// A remote node.
 pub(crate) struct Node {
     pub instance_id: String,
@@ -74,6 +88,8 @@ impl ServiceBroker {
             return Admit::Drop("too many nodes");
         }
         let Some(node) = nodes.get_mut(&info.sender) else {
+            // Available nodes are below the limit here, so an offline one can go.
+            make_room(nodes, max);
             return Admit::Apply;
         };
         let changes = joins || info.seq.max(1) > node.seq || info.instance_id != node.instance_id;
@@ -144,6 +160,7 @@ impl ServiceBroker {
         let Some(transit) = self.transit() else {
             return;
         };
+        let _catalog = lock(&transit.catalog);
         let was_available = lock(&transit.nodes)
             .get_mut(node_id)
             // An INFO held back from before it left must not bring it back.
@@ -160,12 +177,14 @@ impl ServiceBroker {
         let Some(node) = was_available else {
             return;
         };
+        let host = node["hostname"].as_str().unwrap_or_default();
+        transit.forget_latency(host);
         self.registry().remove_node(node_id);
         transit.reject_pending(node_id);
         transit.close_streams(node_id);
         let event = json!({ "node": node, "unexpected": unexpected });
-        self.spawn_internal("$node.disconnected", event);
-        self.spawn_internal("$services.changed", json!({ "localService": false }));
+        self.announce("$node.disconnected", event);
+        self.announce("$services.changed", json!({ "localService": false }));
         if unexpected {
             tracing::warn!(node = node_id, "node disconnected unexpectedly");
         } else {

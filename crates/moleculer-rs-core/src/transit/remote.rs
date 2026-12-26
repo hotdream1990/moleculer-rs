@@ -11,9 +11,9 @@ use std::{
 };
 
 use serde_json::{Map, Value, json};
-use tokio::{sync::oneshot, task::AbortHandle};
+use tokio::sync::oneshot;
 
-use super::{Pending, Transit, lock, streams};
+use super::{Pending, Transit, lock, spawn_logged, streams};
 use crate::{
     ActionHandler, BoxFuture, Context, Error, Meta, Result, ServiceBroker, Visibility,
     dispatch::{CatchPanic, panicked},
@@ -37,15 +37,15 @@ pub(crate) fn remote_handler() -> ActionHandler {
 struct PendingGuard {
     broker: ServiceBroker,
     id: Arc<str>,
-    /// Sends the request stream. A call that ends before its answer (timeout, a node that left)
-    /// stops it, so a call that gave up does not go on sending.
-    pump: Option<AbortHandle>,
+    /// Stops the task sending the request stream. A call that ends before a successful answer
+    /// (timeout, error, dropped) does, so it does not go on sending.
+    pump: Option<oneshot::Sender<()>>,
 }
 
 impl Drop for PendingGuard {
     fn drop(&mut self) {
-        if let Some(pump) = self.pump.take() {
-            pump.abort();
+        if let Some(cancel) = self.pump.take() {
+            let _ = cancel.send(());
         }
         if let Some(transit) = self.broker.transit() {
             lock(&transit.pending).remove(&self.id);
@@ -157,7 +157,8 @@ impl ServiceBroker {
             )?,
             node => transit.send(PacketType::Request, Some(node), &packet)?,
         };
-        let pump: Option<BoxFuture<()>> = ctx.stream.map(|out| {
+        let pump: Option<(BoxFuture<()>, oneshot::Sender<()>)> = ctx.stream.map(|out| {
+            let (cancel, cancelled) = oneshot::channel();
             let chunk = streams::request_chunk(&packet, transit.v4);
             let pump = streams::pump(
                 self.clone(),
@@ -165,8 +166,9 @@ impl ServiceBroker {
                 node_id.clone(),
                 out,
                 chunk,
+                Some(cancelled),
             );
-            Box::pin(pump) as BoxFuture<()>
+            (Box::pin(pump) as BoxFuture<()>, cancel)
         });
         let (tx, rx) = oneshot::channel();
         let pending = Pending {
@@ -195,6 +197,11 @@ impl ServiceBroker {
             lock(&transit.pending).remove(&ctx.id);
             return Err(Error::request_rejected(&action, &node_id));
         }
+        // Likewise for a disconnect, which drops the waiting requests.
+        if !transit.connected.load(Ordering::Acquire) {
+            lock(&transit.pending).remove(&ctx.id);
+            return Err(Error::broker_disconnected());
+        }
         let guard = PendingGuard {
             broker: self,
             id: ctx.id,
@@ -203,12 +210,18 @@ impl ServiceBroker {
         Ok(async move {
             let mut guard = guard;
             sent.await?;
-            guard.pump = pump.map(|pump| tokio::spawn(pump).abort_handle());
+            guard.pump = pump.map(|(pump, cancel)| {
+                tokio::spawn(pump);
+                cancel
+            });
             let (res, stream) = rx
                 .await
                 .map_err(|_| Error::request_rejected(&action, &node_id))?;
-            // Answered; the handler may still read the stream, so it goes on.
-            guard.pump = None;
+            // Answered; the handler may still read the stream, so it goes on. After an error
+            // nothing reads it, and dropping the guard stops it.
+            if res.success {
+                guard.pump = None;
+            }
             if let Some(stream) = stream {
                 meta.set_reply(stream);
             }
@@ -312,6 +325,14 @@ impl ServiceBroker {
         });
     }
 
+    /// Answers a request with an error without running it.
+    pub(super) fn refuse_request(&self, p: RequestPacket, err: Error) {
+        let answer = self
+            .clone()
+            .respond(p.id, p.sender, Meta::default(), Err(err));
+        spawn_logged(answer);
+    }
+
     /// Sends the `RES` of a request, or a streamed answer.
     async fn respond(
         self,
@@ -359,7 +380,7 @@ impl ServiceBroker {
         (packet.stream, packet.seq) = streams::open(marks, &out);
         let opening = transit.send(PacketType::Response, Some(&sender), &packet)?;
         let chunk = streams::response_chunk(&packet);
-        let pump = streams::pump(self.clone(), PacketType::Response, sender, out, chunk);
+        let pump = streams::pump(self.clone(), PacketType::Response, sender, out, chunk, None);
         Box::pin(async move {
             opening.await?;
             pump.await;

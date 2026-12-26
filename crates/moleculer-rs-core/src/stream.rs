@@ -72,6 +72,12 @@ impl Chunk {
 /// Pass one to a call with [`CallOptions::stream`](crate::CallOptions::stream); read the
 /// incoming one from [`Context::stream`](crate::Context::stream); answer with one through
 /// [`Context::reply_stream`](crate::Context::reply_stream).
+///
+/// A node holds up to 1024 incoming request streams and as many response streams; a call that
+/// would open one more fails with a retryable `TOO_MANY_STREAMS`. A quiet stream stays open,
+/// unless it was silent for 5 minutes when room is needed. A call that ends before its answer
+/// ends its request stream with an error on the other node, and `stop` ends the streams still
+/// coming in.
 #[derive(Clone)]
 pub struct Stream {
     inner: Arc<AsyncMutex<BoxStream<'static, Result<Chunk>>>>,

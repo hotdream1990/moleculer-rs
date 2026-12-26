@@ -2,13 +2,14 @@
 
 use std::{
     collections::{BTreeMap, HashMap, hash_map::Entry},
-    sync::Arc,
+    pin::pin,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use serde::Serialize;
 use serde_json::{Map, Value};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 use super::{Transit, lock};
 use crate::{
@@ -26,7 +27,8 @@ const MAX_OPEN_STREAMS: usize = 1024;
 const MAX_POOLED_CHUNKS: usize = 256;
 /// Most estimated bytes of those chunks.
 const MAX_POOLED_BYTES: usize = 16 * 1024 * 1024;
-/// A stream that got no packet for this long is closed, as its sender is gone or stuck.
+/// With [`MAX_OPEN_STREAMS`] open, one that got no packet for this long is closed to make room,
+/// as its sender is gone or stuck.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Where a packet carries the markers of a stream: `headers`, or `meta` in protocol version 4.
@@ -74,6 +76,16 @@ impl<T> Inbound<T> {
             pool: BTreeMap::new(),
             pooled: 0,
             last: Instant::now(),
+        }
+    }
+
+    /// Takes the object mode of the opening packet: a chunk that came before it may not carry
+    /// the marker (protocol version 4 sends `meta` once). Nothing was read yet.
+    fn opening(&mut self, headers: &Map<String, Value>) {
+        let object_mode = headers.get(OBJECT_MODE) == Some(&Value::Bool(true));
+        if object_mode != self.object_mode && self.stream.is_some() {
+            let (tx, stream) = Stream::unbounded(object_mode);
+            (self.tx, self.stream, self.object_mode) = (tx, Some(stream), object_mode);
         }
     }
 
@@ -149,8 +161,8 @@ fn weight(value: &Value) -> usize {
     }
 }
 
-/// Closes the streams that got no packet for [`IDLE_TIMEOUT`]. Runs when a stream opens, so no
-/// timer or task is needed.
+/// Closes the streams that got no packet for [`IDLE_TIMEOUT`]. Runs when a stream opens with no
+/// room left, so a quiet stream that still lives is not closed before that.
 fn sweep<T>(streams: &mut HashMap<Arc<str>, Inbound<T>>) {
     let now = Instant::now();
     let idle = |s: &Inbound<T>| now.duration_since(s.last) >= IDLE_TIMEOUT;
@@ -167,50 +179,77 @@ fn sweep<T>(streams: &mut HashMap<Arc<str>, Inbound<T>>) {
     }
 }
 
-/// The stream a packet belongs to, opened when `may_open` and there is room. `None` drops the
-/// packet: its stream is not open (never was, or was closed), it comes from another node than
-/// the one that opened the stream, or there are too many streams.
+enum Admitted<'a, T> {
+    Open(&'a mut Inbound<T>),
+    /// The stream would open, but [`MAX_OPEN_STREAMS`] are open.
+    Full,
+    Dropped,
+}
+
+/// The stream a packet belongs to, opened when `may_open` and there is room. A packet is dropped
+/// when its stream is not open (never was, or was closed) or it comes from another node than the
+/// one that opened the stream.
 fn admit<'a, T>(
     streams: &'a mut HashMap<Arc<str>, Inbound<T>>,
     id: &Arc<str>,
     sender: &Arc<str>,
     may_open: bool,
     headers: &Map<String, Value>,
-) -> Option<&'a mut Inbound<T>> {
-    if may_open && !streams.contains_key(id) {
+) -> Admitted<'a, T> {
+    if may_open && streams.len() >= MAX_OPEN_STREAMS && !streams.contains_key(id) {
         sweep(streams);
     }
     let open = streams.len();
     match streams.entry(id.clone()) {
-        Entry::Occupied(entry) if entry.get().sender == *sender => Some(entry.into_mut()),
+        Entry::Occupied(entry) if entry.get().sender == *sender => Admitted::Open(entry.into_mut()),
         Entry::Occupied(_) => {
             tracing::debug!(node = %sender, %id, "stream packet dropped, it is from another node");
-            None
+            Admitted::Dropped
         }
-        Entry::Vacant(_) if !may_open => None,
+        Entry::Vacant(_) if !may_open => Admitted::Dropped,
         Entry::Vacant(_) if open >= MAX_OPEN_STREAMS => {
             tracing::warn!(node = %sender, "stream refused, too many streams are open");
-            None
+            Admitted::Full
         }
-        Entry::Vacant(slot) => Some(slot.insert(Inbound::new(sender.clone(), headers))),
+        Entry::Vacant(slot) => Admitted::Open(slot.insert(Inbound::new(sender.clone(), headers))),
     }
 }
 
+/// Error for a stream there is no room for; another try, or another node, may take it.
+fn too_many_streams() -> Error {
+    Error::new("Too many streams are open", 429, "TOO_MANY_STREAMS").retryable()
+}
+
+/// What to do with a `REQ`.
+pub(super) enum Routed {
+    Run(RequestPacket, Option<Stream>),
+    /// Answered with the error instead of run.
+    Refused(RequestPacket, Error),
+    /// Part of a stream, or dropped.
+    Taken,
+}
+
 impl Transit {
-    /// Routes a stream `REQ`. Returns the request to run, with its stream when it opens one.
-    pub(super) fn request_stream(
-        &self,
-        p: RequestPacket,
-    ) -> Option<(RequestPacket, Option<Stream>)> {
+    /// Routes a `REQ`: the request to run, with its stream when it opens one.
+    pub(super) fn request_stream(&self, p: RequestPacket) -> Routed {
         let mut streams = lock(&self.req_streams);
         let seq = p.seq.unwrap_or(0);
         if p.stream != Some(true) && seq == 0 && !streams.contains_key(&p.id) {
-            return Some((p, None));
+            return Routed::Run(p, None);
         }
         let id = p.id.clone();
-        // Only the opening packet makes a stream: a chunk of one that is not open is dropped.
+        // The opening packet makes a stream, and so does a chunk that overtook it, if it is
+        // close enough to be kept.
+        let may_open = seq == 0 || (p.stream == Some(true) && seq <= MAX_POOLED_CHUNKS as u64);
         let headers = markers(self.v4, &p.meta, &p.headers);
-        let entry = admit(&mut streams, &id, &p.sender, seq == 0, headers)?;
+        let entry = match admit(&mut streams, &id, &p.sender, may_open, headers) {
+            Admitted::Open(entry) => entry,
+            Admitted::Full if seq == 0 => return Routed::Refused(p, too_many_streams()),
+            _ => return Routed::Taken,
+        };
+        if seq == 0 {
+            entry.opening(headers);
+        }
         let piece = match (seq, p.stream) {
             (0, _) => Piece::Start(p),
             (_, Some(true)) => Piece::Chunk(p.params),
@@ -223,10 +262,14 @@ impl Transit {
         if done {
             streams.remove(&id);
         }
-        started.map(|(p, stream)| (p, Some(stream)))
+        match started {
+            Some((p, stream)) => Routed::Run(p, Some(stream)),
+            None => Routed::Taken,
+        }
     }
 
-    /// Routes a stream `RES`. Returns the response that answers the call, with its stream.
+    /// Routes a stream `RES`. Returns the response that answers the call, with its stream; an
+    /// error response of this node when the stream cannot be taken.
     pub(super) fn response_stream(
         &self,
         p: ResponsePacket,
@@ -242,8 +285,28 @@ impl Transit {
         let awaited = lock(&self.pending)
             .get(&id)
             .is_some_and(|waiting| waiting.expects(&p.sender));
+        let (ver, sender) = (p.ver.clone(), p.sender.clone());
+        let refused = |error| {
+            let packet = ResponsePacket {
+                ver,
+                sender,
+                id: id.clone(),
+                success: false,
+                data: Value::Null,
+                error: Some(error),
+                meta: Map::new(),
+                headers: Map::new(),
+                stream: None,
+                seq: None,
+            };
+            Some((packet, None))
+        };
         let headers = markers(self.v4, &p.meta, &p.headers);
-        let entry = admit(&mut streams, &id, &p.sender, awaited, headers)?;
+        let entry = match admit(&mut streams, &id, &p.sender, awaited, headers) {
+            Admitted::Open(entry) => entry,
+            Admitted::Full => return refused(too_many_streams()),
+            Admitted::Dropped => return None,
+        };
         let piece = match (seq, p.stream) {
             (0, _) => Piece::Start(p),
             (_, Some(true)) => Piece::Chunk(p.data),
@@ -254,7 +317,12 @@ impl Transit {
         };
         let (started, done) = entry.push(seq, piece);
         if done {
+            // Ended before its opening packet: the call would never be answered.
+            let unopened = entry.stream.is_some();
             streams.remove(&id);
+            if unopened && awaited {
+                return refused(Error::server("Stream chunks arrived out of order"));
+            }
         }
         started.map(|(p, stream)| (p, Some(stream)))
     }
@@ -262,25 +330,33 @@ impl Transit {
     /// Ends the streams coming from a node that left.
     pub(super) fn close_streams(&self, node_id: &str) {
         let reason = || Error::server(format!("Stream closed by '{node_id}'"));
-        let mut reqs = lock(&self.req_streams);
-        let gone: Vec<_> = reqs
-            .iter()
-            .filter(|(_, s)| &*s.sender == node_id)
-            .map(|(id, _)| id.clone())
-            .collect();
-        gone.into_iter()
-            .filter_map(|id| reqs.remove(&id))
-            .for_each(|s| s.close(reason()));
-        let mut ress = lock(&self.res_streams);
-        let gone: Vec<_> = ress
-            .iter()
-            .filter(|(_, s)| &*s.sender == node_id)
-            .map(|(id, _)| id.clone())
-            .collect();
-        gone.into_iter()
-            .filter_map(|id| ress.remove(&id))
-            .for_each(|s| s.close(reason()));
+        close(&self.req_streams, |sender| sender == node_id, reason);
+        close(&self.res_streams, |sender| sender == node_id, reason);
     }
+
+    /// Ends all incoming streams: no more packets come once the transporter is closed.
+    pub(super) fn close_all_streams(&self) {
+        let reason = || Error::server("Stream closed, the broker disconnected");
+        close(&self.req_streams, |_| true, reason);
+        close(&self.res_streams, |_| true, reason);
+    }
+}
+
+/// Ends the streams of the senders `of` picks.
+fn close<T>(
+    streams: &Mutex<HashMap<Arc<str>, Inbound<T>>>,
+    of: impl Fn(&str) -> bool,
+    reason: impl Fn() -> Error,
+) {
+    let mut streams = lock(streams);
+    let gone: Vec<_> = streams
+        .iter()
+        .filter(|(_, s)| of(&s.sender))
+        .map(|(id, _)| id.clone())
+        .collect();
+    gone.into_iter()
+        .filter_map(|id| streams.remove(&id))
+        .for_each(|s| s.close(reason()));
 }
 
 /// An outgoing stream packet after the opening one.
@@ -290,21 +366,48 @@ pub(super) enum Out {
     Fail(Error),
 }
 
-/// Sends `stream` as packets numbered from 1, built by `packet`, then the closing one.
+/// Sends `stream` as packets numbered from 1, built by `packet`, then the closing one. A message
+/// on `cancel` ends it early with an error; dropping the sender of `cancel` does not.
 pub(super) async fn pump<T: Serialize>(
     broker: ServiceBroker,
     kind: PacketType,
     target: Arc<str>,
     stream: Stream,
     packet: impl Fn(u64, Out) -> T,
+    cancel: Option<oneshot::Receiver<()>>,
 ) {
     let Some(transit) = broker.transit() else {
         return;
     };
     let max = broker.options().max_chunk_size;
     let mut seq: u64 = 0;
+    let mut cancelled = pin!(async move {
+        if let Some(cancel) = cancel
+            && cancel.await.is_ok()
+        {
+            return;
+        }
+        std::future::pending::<()>().await
+    });
     loop {
-        let (outs, last) = match stream.next().await {
+        let next = tokio::select! {
+            biased;
+            () = &mut cancelled => {
+                // The other side still waits for the stream to end.
+                let gave_up = Error::new(
+                    "Stream cancelled, the call ended before it",
+                    500,
+                    "STREAM_CANCELLED",
+                );
+                let end = packet(seq.saturating_add(1), Out::Fail(gave_up));
+                if let Err(err) = transit.publish(kind, Some(&target), &end).await {
+                    tracing::debug!(%err, "unable to send the stream error");
+                }
+                return;
+            }
+            next = stream.next() => next,
+        };
+        let (outs, last) = match next {
             Some(Ok(Chunk::Bytes(bytes))) if max > 0 && bytes.len() > max => {
                 let parts = bytes.chunks(max);
                 (

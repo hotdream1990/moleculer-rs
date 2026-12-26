@@ -7,7 +7,10 @@ use std::{
 
 use serde_json::{Map, Value};
 
-use super::{lock, nodes::Node};
+use super::{
+    lock,
+    nodes::{Node, make_room},
+};
 use crate::{
     Result, ServiceBroker,
     broker::Inner,
@@ -195,14 +198,16 @@ impl Cluster {
         let Some(transit) = broker.transit() else {
             return;
         };
-        lock(&transit.nodes).entry(id.into()).or_insert_with(|| {
-            let mut node = Node::new();
-            node.hostname = address.to_owned();
-            node.ip_list = vec![address.to_owned()];
-            node.port = Some(port);
-            node.offline_since = Some(Instant::now());
-            node
-        });
+        let mut nodes = lock(&transit.nodes);
+        if nodes.contains_key(id) || !make_room(&mut nodes, broker.options().max_nodes) {
+            return;
+        }
+        let mut node = Node::new();
+        node.hostname = address.to_owned();
+        node.ip_list = vec![address.to_owned()];
+        node.port = Some(port);
+        node.offline_since = Some(Instant::now());
+        nodes.insert(id.into(), node);
     }
 
     /// Sets host name and port, and puts the address first in the IP list.
