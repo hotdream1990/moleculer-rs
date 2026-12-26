@@ -97,6 +97,12 @@ impl Regex {
                 return true;
             }
             if run.spent {
+                // the length only: the text is user input
+                tracing::warn!(
+                    pattern = %self.literal,
+                    length = n,
+                    "pattern gave up after too much backtracking, the value does not match"
+                );
                 return false;
             }
         }
