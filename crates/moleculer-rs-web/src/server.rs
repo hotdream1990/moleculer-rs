@@ -8,7 +8,7 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -39,6 +39,7 @@ use tokio_rustls::TlsAcceptor;
 use crate::{
     auto_aliases,
     body::Deadline,
+    errors::service_unavailable,
     gateway::Gateway,
     response::{Body, Resp, error_response, to_json},
     settings::{RouteConfig, Settings},
@@ -268,13 +269,19 @@ async fn accept(
                 // As Node's HTTP server: a small response is not held back waiting for an ACK.
                 let _ = stream.set_nodelay(true);
                 let conn = Conn { server: server.clone(), broker: broker.clone(), peer };
-                let (acceptor, stop) = (acceptor.clone(), stop.clone());
+                let (acceptor, mut stop) = (acceptor.clone(), stop.clone());
                 conns.spawn(async move {
                     match acceptor {
                         None => serve(TokioIo::new(stream), conn, stop).await,
                         Some(acceptor) => {
                             let shake = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream));
-                            if let Ok(Ok(tls)) = shake.await {
+                            // A connection with no TLS session yet has no request to finish.
+                            let shaken = tokio::select! {
+                                biased;
+                                _ = stop.changed() => return,
+                                shaken = shake => shaken,
+                            };
+                            if let Ok(Ok(tls)) = shaken {
                                 serve(TokioIo::new(tls), conn, stop).await;
                             }
                         }
@@ -311,7 +318,15 @@ where
     .flatten()
     .min()
     .unwrap_or(Duration::ZERO);
-    let svc = service_fn(move |req| handle(conn.clone(), req));
+    // HTTP/2 has no timer for a request head: hyper would keep a silent connection for ever.
+    let asked = Arc::new(AtomicBool::new(false));
+    let seen = asked.clone();
+    let svc = service_fn(move |req| {
+        if http2 {
+            seen.store(true, Ordering::Relaxed);
+        }
+        handle(conn.clone(), req)
+    });
     // Both connection types stop the same way: finish the open requests, take no new ones.
     macro_rules! drive {
         ($conn:expr) => {{
@@ -327,7 +342,21 @@ where
         }};
     }
     if http2 {
-        drive!(http2::Builder::new(TokioExecutor::new()).serve_connection(io, svc));
+        let mut builder = http2::Builder::new(TokioExecutor::new());
+        // A peer that stops answering pings is gone.
+        builder
+            .timer(TokioTimer::new())
+            .keep_alive_interval(timeout);
+        let silent = async {
+            tokio::time::sleep(timeout).await;
+            if asked.load(Ordering::Relaxed) {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            _ = async { drive!(builder.serve_connection(io, svc)) } => {}
+            _ = silent => {}
+        }
     } else {
         let mut builder = http1::Builder::new();
         // Closes the connection when the request head is not complete in time.
@@ -354,7 +383,7 @@ async fn handle(
     }
     let correlation: Option<std::sync::Arc<str>> = request_id(&parts.headers).map(Into::into);
     let id = server.next_id();
-    let (reply, wait) = oneshot::channel();
+    let (reply, mut wait) = oneshot::channel();
     // A client that goes away drops this future: the job must not stay behind.
     let _waiting = Waiting(&server, id);
     server
@@ -378,9 +407,9 @@ async fn handle(
         .call_with(&server.action, json!({ "id": id }), opts)
         .await
     {
-        Ok(_) => wait
-            .await
-            .map_err(|_| Error::server("The request was dropped")),
+        // `rest` replies before it returns. No reply means that something else answered the
+        // call, such as the `fallback` of the root options: waiting could take for ever.
+        Ok(_) => wait.try_recv().map_err(|_| service_unavailable()),
         Err(err) => {
             server.take(id);
             Err(err)
