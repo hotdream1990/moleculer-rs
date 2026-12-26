@@ -8,7 +8,7 @@ use super::{Path, Rule, check, check_at, fail, js};
 
 pub(super) struct Tuple {
     empty_false: bool,
-    items: Option<Vec<Rule>>,
+    pub(super) items: Option<Vec<Rule>>,
 }
 
 impl Tuple {
