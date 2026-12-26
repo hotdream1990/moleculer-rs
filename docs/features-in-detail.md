@@ -250,8 +250,8 @@ The crate `moleculer-rs-mail` sends over SMTP with `lettre`: `Smtp::new(SmtpOpti
 }})
 ```
 
-- Errors say whether to retry: `MAIL_INVALID` (400), `MAIL_REJECTED` (502, a 5xx from the server) and `MAIL_TLS` (502, the connection cannot be secured: the `Security` does not match the port, the server has no STARTTLS, the certificate is refused) are not retryable; `MAIL_UNAVAILABLE` (503, connection, timeout or 4xx) is.
-- `cc(..)` and `bcc(..)` add one address each (`Ann <ann@example.org>` works), `header(name, value)` adds a header such as `List-Unsubscribe` (one that the mail or the SMTP options set, like `To` or `Content-Type`, is refused with `MAIL_INVALID`), and `attach(Attachment::new("invoice.pdf", bytes).content_type("application/pdf"))` adds a file; `.inline("logo")` makes it part of the HTML (`<img src="cid:logo">`). Attachments are serialized in base64, so they are part of an outbox payload.
+- Errors say whether to retry: `MAIL_INVALID` (400), `MAIL_REJECTED` (502, a 5xx from the server) and `MAIL_TLS` (502, the connection cannot be secured: the `Security` does not match the port, the server has no STARTTLS, the certificate is refused) are not retryable; `MAIL_UNAVAILABLE` (503, connection, timeout or 4xx) and `MAIL_AUTH` (502, the server does not accept the user or password) are, so mail that waits is not given up while a password is being fixed.
+- `also_to(..)`, `cc(..)` and `bcc(..)` add one address each (`Ann <ann@example.org>` works), `from(..)` replaces the sender of `SmtpOptions` for one message, `header(name, value)` adds a header such as `List-Unsubscribe` (one that the mail or the SMTP options set, like `To` or `Content-Type`, is refused with `MAIL_INVALID`), and `attach(Attachment::new("invoice.pdf", bytes).content_type("application/pdf"))` adds a file; `.inline("logo")` makes it part of the HTML (`<img src="cid:logo">`). Attachments are serialized in base64, so they are part of an outbox payload.
 - `timeout` (30 s) limits a whole send. STARTTLS is required unless you choose `Security::None`. Subject and names cannot inject headers.
 - For a server that a user typed in, resolve the name yourself, refuse private addresses, and pass the address that passed to `connect_to(..)`; the TLS handshake still checks the certificate against `host`.
 
@@ -321,7 +321,7 @@ let reader = storage.get_reader("library/a.png").await?;                        
 - `url(key)` percent-encodes the key: pass it as it is. `sign_get(key, ttl)` gives a temporary download address for a bucket that is not public; a directory fails with `STORAGE_UNSUPPORTED` (501).
 - `copy(from, to, options)` keeps the source (a client can finish an upload again after a failure further on); `rename` is a copy and a delete on S3. `put_file(key, &path, options)` uploads a file as a stream, so a large file is not in memory.
 - `sign_put(key, content_type, ttl)` gives a request that a browser can send to upload straight to the bucket, or `None` when the storage cannot (a directory).
-- `S3Storage` adds multipart uploads for large files: `create_multipart`, `sign_part` (the browser uploads each part and keeps its `ETag`), `complete_multipart`, `abort_multipart`. `S3Options::new(endpoint, bucket, key_id, secret).region("auto").public_url(..)`; checksums are only sent when required, which R2 and other servers than AWS expect.
+- `S3Storage` adds multipart uploads for large files: `create_multipart`, `sign_part` (the browser uploads each part and keeps its `ETag`), `complete_multipart`, `abort_multipart`. `S3Options::new(endpoint, bucket, key_id, secret).region("auto").public_url(..)` takes an access key; for an IAM role or a session token, build an AWS client and give it to `S3Storage::from_client(client, bucket)`; checksums are only sent when required, which R2 and other servers than AWS expect.
 - `storage-s3` needs Rust 1.94.1 (the AWS SDK does), newer than the 1.91 of the rest.
 
 ## Observability
