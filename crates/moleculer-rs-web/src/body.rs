@@ -119,7 +119,7 @@ pub(crate) async fn parse(
     let raw_limit = if identity {
         limit
     } else {
-        limit + limit / 16 + 1024
+        limit.saturating_add(limit / 16 + 1024)
     };
     let raw = collect(incoming, raw_limit, deadline).await?;
     let raw = if identity {
@@ -482,6 +482,9 @@ fn v8_message(chars: &[char], err: &moleculer_rs_core::serde_json::Error) -> Str
         })
     }
     .unwrap_or(chars.len());
+    if err.to_string().starts_with("recursion limit exceeded") {
+        return "JSON is nested too deeply (at most 127 levels)".into();
+    }
     if err.is_eof() || pos >= chars.len() {
         return "Unexpected end of JSON input".into();
     }

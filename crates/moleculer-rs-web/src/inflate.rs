@@ -5,6 +5,10 @@ use std::io::{ErrorKind, Read};
 
 use flate2::read::{MultiGzDecoder, ZlibDecoder};
 use moleculer_rs_core::Error;
+use ruzstd::decoding::{
+    FrameDecoder, StreamingDecoder,
+    errors::{FrameDecoderError, ReadFrameHeaderError},
+};
 
 use crate::errors::{body_error, zlib_error};
 
@@ -69,14 +73,38 @@ fn brotli(data: &[u8], limit: usize) -> std::io::Result<Vec<u8>> {
     Ok(out)
 }
 
-fn zstd(data: &[u8], limit: usize) -> std::io::Result<Vec<u8>> {
+/// Every frame of `data`, as zlib on Node reads them.
+fn zstd(mut data: &[u8], limit: usize) -> std::io::Result<Vec<u8>> {
+    let invalid = |e: String| std::io::Error::new(ErrorKind::InvalidData, e);
+    // A decoder buffers a whole window before it gives anything back, past any `limit`.
+    let mut decoder = FrameDecoder::new();
+    decoder.set_max_window_size(max_read(limit).max(ZSTD_WINDOW));
     let mut out = Vec::new();
-    ruzstd::decoding::StreamingDecoder::new(data)
-        .map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e.to_string()))?
-        .take(max_read(limit))
-        .read_to_end(&mut out)?;
-    Ok(out)
+    loop {
+        match StreamingDecoder::new_with_decoder(&mut data, &mut decoder) {
+            Ok(frame) => {
+                let left = max_read(limit).saturating_sub(out.len() as u64);
+                frame.take(left).read_to_end(&mut out)?;
+            }
+            Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame {
+                length,
+                ..
+            })) => {
+                data = usize::try_from(length)
+                    .ok()
+                    .and_then(|n| data.get(n..))
+                    .ok_or_else(|| invalid("Truncated skippable frame".into()))?;
+            }
+            Err(e) => return Err(invalid(e.to_string())),
+        }
+        if data.is_empty() || out.len() > limit {
+            return Ok(out);
+        }
+    }
 }
+
+/// The window every zstd encoder level up to 19 stays within.
+const ZSTD_WINDOW: u64 = 8 * 1024 * 1024;
 
 /// One byte past `limit`, to tell a body at the limit from one over it.
 fn max_read(limit: usize) -> u64 {
