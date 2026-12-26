@@ -13,7 +13,7 @@ repository.workspace = true
 
 [dependencies]
 fastrand.workspace = true
-if-addrs = "0.15"
+if-addrs = "0.16"
 moleculer-rs-core.workspace = true
 serde_json.workspace = true
 socket2.workspace = true
