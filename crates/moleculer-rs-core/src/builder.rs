@@ -459,6 +459,18 @@ impl BrokerBuilder {
         broker.run_created();
         broker
     }
+
+    // Used by the facade to change single fields of options already set.
+
+    #[doc(hidden)]
+    pub fn options_mut(&mut self) -> &mut BrokerOptions {
+        &mut self.options
+    }
+
+    #[doc(hidden)]
+    pub fn tracing_mut(&mut self) -> &mut Option<Tracing> {
+        &mut self.tracing
+    }
 }
 
 fn warn_shared_names(services: &[Arc<Prepared>]) {
