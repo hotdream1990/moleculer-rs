@@ -37,6 +37,8 @@ pub(crate) struct Prepared {
     /// [`ServiceBroker::call_local`]: crate::ServiceBroker::call_local
     pub private: Vec<Arc<ActionEndpoint>>,
     pub dependencies: Vec<String>,
+    /// A `params` schema that does not compile: the service must not start.
+    pub invalid: Option<crate::Error>,
     /// Set by `remove_service`, which ends a start still waiting.
     pub removed: watch::Sender<bool>,
     /// One more than the stop count of the start that started it; `0` before.
@@ -91,6 +93,7 @@ pub(crate) fn prepare_with(
     let dependency_timeout = millis("$dependencyTimeout");
     let dependency_interval = millis("$dependencyInterval");
     let shutdown_timeout = millis("$shutdownTimeout");
+    let mut invalid = None;
     let endpoints = svc.actions.into_iter().map(|action| {
         let declared = declared([
             ("bulkhead", action.bulkhead.map(BulkheadOptions::to_info)),
@@ -124,7 +127,7 @@ pub(crate) fn prepare_with(
             .fold(action.handler, |h, mw| mw.local_action(h, &def));
         let handler = hooks::wrap(handler, &action.name, &service_hooks, &action.hooks);
         let handler = match options.validator {
-            true => validator::wrap(handler, &def),
+            true => validator::wrap(handler, &def, &mut invalid),
             false => handler,
         };
         let handler = wrap_outer(handler, outer, &def, action.fallback.as_ref());
@@ -157,7 +160,7 @@ pub(crate) fn prepare_with(
             .iter()
             .fold(event.handler, |h, mw| mw.local_event(h, &def));
         let handler = match options.validator {
-            true => validator::wrap_event(handler, &def),
+            true => validator::wrap_event(handler, &def, &mut invalid),
             false => handler,
         };
         let mut handler = outer.iter().fold(handler, |h, mw| mw.local_event(h, &def));
@@ -193,17 +196,21 @@ pub(crate) fn prepare_with(
             .map(|d| Value::from(d.as_str()))
             .collect(),
     };
-    for hook in &svc.created {
-        hook(&service_def);
-    }
-    for mw in middlewares {
-        mw.service_created(&service_def);
+    // Moleculer's `createService` throws before these.
+    if invalid.is_none() {
+        for hook in &svc.created {
+            hook(&service_def);
+        }
+        for mw in middlewares {
+            mw.service_created(&service_def);
+        }
     }
     Prepared {
         entry,
         def: service_def,
         private,
         dependencies: svc.dependencies,
+        invalid,
         removed: watch::Sender::new(false),
         up: AtomicU64::new(0),
         started: svc.started,

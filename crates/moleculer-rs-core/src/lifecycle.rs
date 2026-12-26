@@ -42,6 +42,9 @@ impl ServiceBroker {
     /// before `start` has finished makes it end with an error. A `start` called while another
     /// one runs waits for it.
     ///
+    /// A `params` schema that does not compile fails `start` with a `ServiceSchemaError`
+    /// before anything is connected or started, unless the validator is off.
+    ///
     /// When a service does not start, `start` waits for the `started` hooks already running,
     /// gives up on the services still waiting for dependencies and returns the first error.
     /// What has started keeps running: call [`stop`](Self::stop) to release it. Calling
@@ -65,6 +68,9 @@ impl ServiceBroker {
     }
 
     async fn start_all(&self, stops: u64) -> Result<()> {
+        if let Some(err) = self.local_services().iter().find_map(|s| s.invalid.clone()) {
+            return Err(err);
+        }
         tracing::info!(node_id = self.node_id(), "starting broker");
         *self.0.fatal.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.0.stopped.send_replace(false);
