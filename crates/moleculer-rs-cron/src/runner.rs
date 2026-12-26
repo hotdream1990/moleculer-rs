@@ -185,9 +185,12 @@ async fn run(
                     due = due.max(Instant::now());
                 }
                 let wait = due.saturating_duration_since(Instant::now());
-                // The window in which the run happens, not the one in which it is planned.
-                let slot =
-                    (epoch_ms() + wait.as_millis() as u64) / (period.as_millis() as u64).max(1);
+                // Counted from the window in which the run happens, not the one in which it is
+                // planned. One less, so that nodes of earlier versions, which counted at planning
+                // time, one period before, share the slot.
+                let slot = ((epoch_ms() + wait.as_millis() as u64)
+                    / (period.as_millis() as u64).max(1))
+                .saturating_sub(1);
                 (wait, slot)
             }
             Schedule::At(expression, zone) => {
