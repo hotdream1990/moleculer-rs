@@ -15,7 +15,7 @@ use tokio::{sync::Notify, task::JoinHandle};
 
 use crate::{
     open_client,
-    publisher::{Conn, Publisher, Source},
+    publisher::{Conn, Publisher, Source, manager},
     redis_error,
 };
 
@@ -31,6 +31,9 @@ const CLEAN_TIMEOUT: Duration = Duration::from_secs(3);
 /// INFO and HEARTBEAT packets, as Moleculer's `registry.discoverer: "Redis"`. Requests and
 /// events still go through the wrapped transporter. Every node of the cluster must use it,
 /// with the same Redis.
+///
+/// The discovery Redis is one server (or a proxy in front of several): Redis Cluster is not
+/// supported here, unlike the `cluster` option of Moleculer's discoverer.
 pub struct RedisDiscoverer<T> {
     inner: T,
     url: String,
@@ -138,9 +141,7 @@ impl<T: Transporter> Transporter for RedisDiscoverer<T> {
             // Before the transporter: a failed attempt is tried again, and the wrapped
             // transporter must not be connected twice.
             let client = client?;
-            let conn = ConnectionManager::new(client.clone())
-                .await
-                .map_err(redis_error)?;
+            let conn = manager(client.clone()).await.map_err(redis_error)?;
             inner.await?;
             let link = Publisher::new(Conn::Single(conn.clone()));
             let keys = Keys::new(&cluster);
@@ -155,7 +156,9 @@ impl<T: Transporter> Transporter for RedisDiscoverer<T> {
                 timeout,
                 state: State::default(),
             };
-            let keeping = link.clone().keep_alive(Source::Single(Box::new(client)));
+            let keeping = link
+                .clone()
+                .keep_alive(Source::Single(Box::new(client)), || {});
             let task = tokio::spawn(async move {
                 tokio::select! {
                     () = round.run(wake, every) => {}
