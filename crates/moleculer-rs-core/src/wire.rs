@@ -227,14 +227,16 @@ impl<'de> Visitor<'de> for AnyVisitor {
     }
 }
 
+/// JS's `Number.MAX_SAFE_INTEGER`.
+#[cfg(feature = "cbor")]
+const SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
 /// A CBOR value as the JSON the packets are read from. cbor-x writes integers above 32 bits
 /// as floats, so integral floats become integers; bytes become `Buffer.toJSON()`, as with
 /// MessagePack.
 #[cfg(feature = "cbor")]
 pub(crate) fn cbor_to_json(value: ciborium::Value) -> Value {
     use ciborium::Value as Cbor;
-    /// Integral floats up to here become integers, so they keep their exact value.
-    const SAFE: f64 = 9_007_199_254_740_991.0;
     match value {
         Cbor::Integer(i) => {
             let n = i128::from(i);
@@ -243,7 +245,10 @@ pub(crate) fn cbor_to_json(value: ciborium::Value) -> Value {
                 .or_else(|_| u64::try_from(n).map(Value::from))
                 .unwrap_or(Value::Null)
         }
-        Cbor::Float(f) if f.fract() == 0.0 && f.abs() <= SAFE => Value::from(f as i64),
+        // Integral floats up to here become integers, so they keep their exact value.
+        Cbor::Float(f) if f.fract() == 0.0 && f.abs() <= SAFE_INTEGER as f64 => {
+            Value::from(f as i64)
+        }
         Cbor::Float(f) => Number::from_f64(f).map_or(Value::Null, Value::Number),
         Cbor::Bytes(bytes) => json!({ "type": "Buffer", "data": bytes }),
         Cbor::Text(text) => Value::String(text),
@@ -278,14 +283,16 @@ pub(crate) fn cbor_to_json(value: ciborium::Value) -> Value {
 }
 
 /// Writes integers beyond 32 bits as floats, as cbor-x does: it reads 64-bit integers as
-/// `BigInt`, which Moleculer cannot mix with numbers (PING times, for one).
+/// `BigInt`, which Moleculer cannot mix with numbers (PING times, for one). Past 2^53 - 1 a
+/// float would change the value, so those stay integers and a JS node reads a `BigInt`.
 #[cfg(feature = "cbor")]
 pub(crate) fn cbor_for_js(value: ciborium::Value) -> ciborium::Value {
     use ciborium::Value as Cbor;
     match value {
         Cbor::Integer(i) => {
             let n = i128::from(i);
-            match i32::try_from(n).is_ok() || u32::try_from(n).is_ok() {
+            let small = i32::try_from(n).is_ok() || u32::try_from(n).is_ok();
+            match small || n.unsigned_abs() > SAFE_INTEGER as u128 {
                 true => Cbor::Integer(i),
                 false => Cbor::Float(n as f64),
             }
