@@ -7,6 +7,12 @@
 //! dependencies, next to `moleculer-rs`, and `use moleculer_rs_storage_s3`. It needs Rust 1.94.1,
 //! as the AWS SDK does.
 //!
+//! [`put_file`](moleculer_rs_storage::Storage::put_file),
+//! [`copy`](moleculer_rs_storage::Storage::copy) and
+//! [`rename`](moleculer_rs_storage::Storage::rename) are one request each, and S3 takes at most
+//! 5 GB that way: a larger object, sent with a multipart upload, cannot be copied or renamed by
+//! this crate, so upload it to the key it is to keep.
+//!
 //! ```no_run
 //! use std::{sync::Arc, time::Duration};
 //! use moleculer_rs_storage::Storage;

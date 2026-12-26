@@ -1,5 +1,7 @@
-/// Where the bucket is and how to get in.
-#[derive(Debug, Clone)]
+use std::fmt;
+
+/// Where the bucket is and how to get in. Its `Debug` leaves the secret key out.
+#[derive(Clone)]
 pub struct S3Options {
     pub(crate) endpoint: String,
     pub(crate) bucket: String,
@@ -8,6 +10,20 @@ pub struct S3Options {
     pub(crate) region: String,
     pub(crate) public_url: Option<String>,
     pub(crate) path_style: bool,
+}
+
+impl fmt::Debug for S3Options {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("S3Options")
+            .field("endpoint", &self.endpoint)
+            .field("bucket", &self.bucket)
+            .field("access_key_id", &self.access_key_id)
+            .field("secret_access_key", &"***")
+            .field("region", &self.region)
+            .field("public_url", &self.public_url)
+            .field("path_style", &self.path_style)
+            .finish()
+    }
 }
 
 impl S3Options {

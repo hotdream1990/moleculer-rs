@@ -153,7 +153,7 @@ impl S3Storage {
         Ok(signed(&request))
     }
 
-    /// Joins the parts into the object.
+    /// Joins the parts into the object; `parts` can be in any order.
     pub async fn complete_multipart(
         &self,
         key: &str,
@@ -161,8 +161,11 @@ impl S3Storage {
         parts: &[CompletedPart],
     ) -> Result<()> {
         check_key(key)?;
+        // The server wants them by number; parts sent side by side end in any order.
+        let mut parts: Vec<&CompletedPart> = parts.iter().collect();
+        parts.sort_by_key(|part| part.number);
         let parts = parts
-            .iter()
+            .into_iter()
             .map(|part| {
                 let number = i32::try_from(part.number).map_err(|_| {
                     Error::new("A part number is too large", 400, "STORAGE_INVALID_PART")
@@ -207,6 +210,19 @@ impl S3Storage {
                 err if err.kind == "STORAGE_NOT_FOUND" => Ok(()),
                 err => Err(err),
             },
+        }
+    }
+}
+
+/// Removes a download that did not end. Only a plain file, never a device or a link.
+struct Partial<'a>(Option<&'a Path>);
+
+impl Drop for Partial<'_> {
+    fn drop(&mut self) {
+        if let Some(path) = self.0
+            && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+        {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -316,10 +332,12 @@ impl Storage for S3Storage {
                 storage_error(format!("Cannot write '{}': {err}", dest.display()))
             };
             let mut file = tokio::fs::File::create(dest).await.map_err(io)?;
+            let mut partial = Partial(Some(dest));
             let mut body = object.body.into_async_read();
             tokio::io::copy(&mut body, &mut file).await.map_err(|err| {
                 moleculer_rs_storage::unavailable(format!("Cannot download '{key}': {err}"))
             })?;
+            partial.0 = None;
             Ok(())
         })
     }
