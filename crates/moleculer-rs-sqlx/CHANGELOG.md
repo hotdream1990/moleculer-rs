@@ -19,3 +19,11 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - *(sqlx)* the pool is not a sqlx PgPool, and drop unpublished measurements
 - document every feature on docs.rs
 - a changelog in every crate
+
+## [0.6.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-sqlx-v0.5.0...moleculer-rs-sqlx-v0.6.0) - 2026-12-22
+
+How to change your code: [Migrating to 1.x](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/migrating-to-1.md).
+
+### Changed
+
+- [**breaking**] `PgOptions` is `#[non_exhaustive]`: `PgOptions::new(url).max_connections(20)` in place of a struct literal

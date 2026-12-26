@@ -18,3 +18,17 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 ### Other
 
 - a changelog in every crate
+
+## [0.3.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-storage-v0.2.0...moleculer-rs-storage-v0.3.0) - 2026-12-22
+
+How to change your code: [Migrating to 1.x](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/migrating-to-1.md).
+
+### Added
+
+- list, ranged and streamed reads, signed GET
+
+### Changed
+
+- [**breaking**] `LocalStorage` keeps `.upload` and `.part` keys below `.staging/` only when `staging_suffixes` says so
+- [**breaking**] `Storage::url` percent-encodes the key: pass it as it is
+- [**breaking**] `ObjectOptions` and `ObjectHead` are `#[non_exhaustive]`: use their constructors and setters
