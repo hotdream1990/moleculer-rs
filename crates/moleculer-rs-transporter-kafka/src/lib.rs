@@ -49,6 +49,14 @@ pub struct Kafka {
     failed: Arc<Notify>,
 }
 
+impl std::fmt::Debug for Kafka {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Kafka")
+            .field("max_packet_size", &self.max_packet_size)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Kafka {
     /// Creates a transporter for bootstrap `brokers`: `host:port`, comma separated,
     /// with an optional `kafka://` prefix.

@@ -33,6 +33,15 @@ pub struct LocalStorage {
     counter: AtomicU64,
 }
 
+impl std::fmt::Debug for LocalStorage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalStorage")
+            .field("root", &self.root)
+            .field("base_url", &self.base_url)
+            .finish_non_exhaustive()
+    }
+}
+
 impl LocalStorage {
     /// Files below `root`, served at `base_url`. The directory is created when the first file is
     /// stored.

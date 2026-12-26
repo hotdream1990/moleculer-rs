@@ -46,6 +46,14 @@ pub struct Nats {
     closing: Mutex<Arc<AtomicBool>>,
 }
 
+impl std::fmt::Debug for Nats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Nats")
+            .field("max_packet_size", &self.max_packet_size)
+            .finish_non_exhaustive()
+    }
+}
+
 struct State {
     /// Shared, so a publish takes one reference instead of cloning the client.
     client: Arc<async_nats::Client>,

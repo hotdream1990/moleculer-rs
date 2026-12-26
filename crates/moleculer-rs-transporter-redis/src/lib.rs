@@ -37,6 +37,14 @@ pub struct Redis {
     state: Arc<Mutex<Option<State>>>,
 }
 
+impl std::fmt::Debug for Redis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Redis")
+            .field("max_packet_size", &self.max_packet_size)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone)]
 enum Target {
     Single(String),

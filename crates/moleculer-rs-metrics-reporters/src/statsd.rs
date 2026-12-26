@@ -36,6 +36,16 @@ pub struct StatsDReporter {
     last: Mutex<Option<Flush>>,
 }
 
+impl std::fmt::Debug for StatsDReporter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StatsDReporter")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("interval", &self.interval)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What each series had when it was sent: the value, or the count of a histogram.
 type Sent = Arc<Mutex<HashMap<String, Value>>>;
 

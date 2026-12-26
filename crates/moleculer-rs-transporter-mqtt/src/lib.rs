@@ -40,6 +40,15 @@ pub struct Mqtt {
     cluster: Arc<Mutex<Option<Cluster>>>,
 }
 
+impl std::fmt::Debug for Mqtt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Mqtt")
+            .field("qos", &self.qos)
+            .field("max_packet_size", &self.max_packet_size)
+            .finish_non_exhaustive()
+    }
+}
+
 struct State {
     client: AsyncClient,
     task: JoinHandle<()>,

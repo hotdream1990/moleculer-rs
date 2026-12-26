@@ -27,6 +27,14 @@ pub struct Outbox {
     pub(crate) cols: Columns,
 }
 
+impl std::fmt::Debug for Outbox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Outbox")
+            .field("table", &self.table)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Outbox {
     /// An outbox in the table `outbox` of the database of `pg`.
     pub fn new(pg: Pg) -> Self {

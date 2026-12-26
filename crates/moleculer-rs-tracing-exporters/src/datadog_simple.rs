@@ -15,6 +15,13 @@ pub struct DatadogSimpleExporter {
     default_tags: Map<String, Value>,
 }
 
+impl std::fmt::Debug for DatadogSimpleExporter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DatadogSimpleExporter")
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for DatadogSimpleExporter {
     /// The agent URL comes from `DD_AGENT_URL`, else `http://localhost:8126/v0.4/traces`.
     fn default() -> Self {

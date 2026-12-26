@@ -44,6 +44,14 @@ pub struct PgJobStore {
     swept: AtomicU64,
 }
 
+impl std::fmt::Debug for PgJobStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgJobStore")
+            .field("table", &self.table)
+            .finish_non_exhaustive()
+    }
+}
+
 impl PgJobStore {
     /// Jobs in the table `jobs` of the database of `pg`.
     pub fn new(pg: Pg) -> Self {

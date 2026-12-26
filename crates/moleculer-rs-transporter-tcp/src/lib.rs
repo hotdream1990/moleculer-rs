@@ -34,6 +34,14 @@ pub struct Tcp {
     running: Arc<Mutex<Option<Running>>>,
 }
 
+impl std::fmt::Debug for Tcp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tcp")
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
+}
+
 struct Running {
     writer: Arc<Writer>,
     prefix: String,

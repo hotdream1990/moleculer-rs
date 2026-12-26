@@ -66,6 +66,15 @@ pub struct Jobs {
     pub(crate) inner: Arc<Inner>,
 }
 
+impl std::fmt::Debug for Jobs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Jobs")
+            .field("ttl", &self.inner.ttl)
+            .field("stop_timeout", &self.inner.stop_timeout)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Lists a job as running here until it is dropped.
 struct Running(Arc<Inner>, String);
 

@@ -40,6 +40,15 @@ pub struct PgCronLock {
     retention: Duration,
 }
 
+impl std::fmt::Debug for PgCronLock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgCronLock")
+            .field("table", &self.table)
+            .field("retention", &self.retention)
+            .finish_non_exhaustive()
+    }
+}
+
 impl PgCronLock {
     /// Claims in the database of `pg`.
     pub fn new(pg: Pg) -> Self {
