@@ -16,6 +16,10 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../template/public/main.css"),
     ),
     ("public/main.js", include_str!("../template/public/main.js")),
+    (
+        "public/logo.svg",
+        include_str!("../template/public/logo.svg"),
+    ),
     (".gitignore", "/target\n"),
 ];
 

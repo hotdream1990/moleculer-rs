@@ -14,13 +14,6 @@ function el(tag, props, ...children) {
   return node;
 }
 
-function svg(tag, attrs, ...children) {
-  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
-  node.append(...children);
-  return node;
-}
-
 const section = (...children) => el("section", {}, el("div", { className: "wrap" }, ...children));
 
 async function info(name) {
@@ -86,22 +79,21 @@ async function home() {
     el("div", {}, el("dt", {}, name), el("dd", { className: state }, value), el("code", {}, variable));
   const next = [
     ["Add an action", "Write a method in ", "src/main.rs", " and restart. It shows up here."],
-    ["Change this page", "It is three files in ", "public", ". Edit or delete them."],
+    ["Change this page", "Its files are in ", "public", ". Edit or delete them."],
     ["Run it as a cluster", "Start it twice with the same ", "TRANSPORTER", " and another PORT."],
   ];
   return [
     el("div", { className: "hero" }, el("div", { className: "wrap" },
-      el("div", {},
+      el("div", { className: "intro" },
         el("h1", {}, "Your project is running"),
         el("p", {}, `${count(list.length, "service")} and ${count(actions.length, "action")} on ${count(everyNode.filter((n) => n.available).length, "node")}.`),
         hello(list)),
-      el("div", {}, molecule(o.nodeID, list),
-        list.length > DRAWN ? el("p", { className: "more" }, el("a", { href: "#Services" }, `${list.length - DRAWN} more`)) : null))),
+      cluster(o, list, everyNode))),
     section(
       el("p", { className: "lead" }, "To change a setting, start the project with the variable under its name, for example ", el("code", {}, "LOGLEVEL=debug cargo run"), "."),
       el("div", { className: "groups" }, ...Object.entries(groups).map(([name, rows]) =>
-        el("div", {}, el("h2", {}, name), el("dl", {}, ...rows.map(row))))),
-      el("details", { className: "all" }, el("summary", {}, "All the options as JSON"),
+        el("div", { className: "card" }, el("h2", {}, name), el("dl", {}, ...rows.map(row))))),
+      el("details", { className: "card all" }, el("summary", {}, "All the options as JSON"),
         el("div", { className: "inside" }, el("pre", {}, JSON.stringify(o, null, 2))))),
     el("section", { className: "next" }, el("div", { className: "wrap groups" }, ...next.map(([title, before, code, after]) =>
       el("div", {}, el("h2", {}, title), el("p", {}, before, el("code", {}, code), after))))),
@@ -129,42 +121,43 @@ function hello(list) {
   return el("div", {}, el("form", { className: "hello", onsubmit: send }, input, el("button", {}, "Call greeter")), said);
 }
 
-// How many services the drawing has room for.
-const DRAWN = 6;
+// What a node runs: the class of its dot, its Moleculer and its language.
+const RUNTIMES = {
+  rust: ["rust", "moleculer-rs", "Rust"],
+  nodejs: ["js", "Moleculer JS", "Node.js"],
+  python: ["python", "Moleculer for Python", "Python"],
+};
 
-// The node with its services around it: hollow when only another node has it. The actions of each
-// are dots, which a drawing with many services has no room for.
-function molecule(nodeID, list) {
-  const [cx, cy] = [0, 0];
-  const shown = list.slice(0, DRAWN);
-  // The corners of the drawing, so that it fills its place however few services there are.
-  const box = [-60, -60, 60, 60];
-  const reach = (x, y, r) => [x - r, y - r, x + r, y + r].forEach((v, i) => { box[i] = i < 2 ? Math.min(box[i], v) : Math.max(box[i], v); });
-  const bonds = [];
-  const atoms = [];
-  const line = (x1, y1, x2, y2, name) => bonds.push(svg("line", { x1, y1, x2, y2, class: name }));
-  shown.forEach((service, i) => {
-    const angle = -0.6 + (i * 2 * Math.PI) / shown.length;
-    const [x, y] = [cx + 142 * Math.cos(angle), cy + 104 * Math.sin(angle)];
-    const far = service.nodes.includes(nodeID) ? "" : " far";
-    line(cx, cy, x, y, "bond");
-    reach(x, y, 48);
-    const actions = shown.length > 4 ? [] : Object.keys(service.actions).slice(0, 7);
-    actions.forEach((name, k) => {
-      const at = angle + (k - (actions.length - 1) / 2) * 0.62;
-      const [ax, ay] = [x + 74 * Math.cos(at), y + 74 * Math.sin(at)];
-      line(x, y, ax, ay, "bond thin");
-      reach(ax, ay, 12);
-      atoms.push(svg("circle", { cx: ax, cy: ay, r: 9, class: "dot" }, svg("title", {}, name)));
-    });
-    const label = service.fullName.length > 10 ? `${service.fullName.slice(0, 9)}…` : service.fullName;
-    atoms.push(svg("circle", { cx: x, cy: y, r: 44, class: `atom${far}` }, svg("title", {}, service.fullName)),
-      svg("text", { x, y, class: `name${far}` }, label));
-  });
-  const text = `This node and its services: ${shown.map((s) => s.fullName).join(", ")}`;
-  const [left, top, right, bottom] = box;
-  return svg("svg", { viewBox: [left, top, right - left, bottom - top].join(" "), role: "img", "aria-label": text }, ...bonds, ...atoms,
-    svg("circle", { cx, cy, r: 50, class: "core" }, svg("title", {}, nodeID)), svg("text", { x: cx, y: cy, class: "name" }, "this node"));
+function runtime({ client }) {
+  const { type = "", version = "", langVersion = "", core } = client || {};
+  const [kind, name, lang] = RUNTIMES[type] || ["", type || "Unknown", ""];
+  // A Rust node that does not send `core` gives the version of an internal crate, which nobody
+  // installs: it is left out.
+  const known = type === "rust" && !core ? "" : version;
+  return { kind, lang: lang || type || "Unknown", name: `${name} ${known}`.trim(), about: `${lang} ${langVersion.replace(/^v/, "")}`.trim() };
+}
+
+const byNode = (a, b) => Number(b.local) - Number(a.local) || Number(b.available) - Number(a.available) || a.id.localeCompare(b.id);
+
+// The first `most` of a list, then how many are left out.
+const some = (list, most, draw) => [...list.slice(0, most).map(draw), list.length > most ? el("span", { className: "chip" }, `${list.length - most} more`) : null];
+
+// The cluster as it is now: the transporter, and each node with its services.
+function cluster(o, list, everyNode) {
+  const online = everyNode.filter((n) => n.available).sort(byNode);
+  const most = 6;
+  const node = (n) => {
+    const { kind, lang } = runtime(n);
+    const own = list.filter((s) => s.nodes.includes(n.id));
+    return el("div", { className: `node${n.local ? " here" : ""}` },
+      el("b", {}, n.id),
+      el("span", { className: `runs ${kind}` }, n.local ? `${lang}, this node` : lang),
+      el("div", { className: "chips" }, ...some(own, online.length > 1 ? 4 : 12, (s) => el("span", { className: "chip" }, s.fullName))));
+  };
+  return el("div", { className: "cluster" },
+    el("div", { className: "bus" }, el("b", {}, o.transporter || "No transporter"), el("span", {}, o.transporter ? `${count(online.length, "node")} connected` : "One process")),
+    el("div", { className: "node-grid" }, ...online.slice(0, most).map(node)),
+    online.length > most ? el("a", { href: "#Nodes" }, `All ${online.length} nodes`) : null);
 }
 
 // `"GET /users/:id"`, `"/users"`, `{ method, path }` or a list of them, as Moleculer writes `rest`.
@@ -193,7 +186,7 @@ async function api() {
     return [section(el("h1", {}, "REST API"), el("p", {}, "No action has a rest property yet: ", el("code", {}, '#[action(rest = "GET /hello")]')))];
   }
   return [section(el("h1", {}, "REST API"), ...blocks.map(([s, list]) =>
-    el("div", { className: "block" }, el("h2", {}, s.fullName), ...list.map(operation))))];
+    el("div", { className: "card block" }, el("h2", {}, s.fullName), ...list.map(operation))))];
 }
 
 function operation({ method, path, action }) {
@@ -253,54 +246,79 @@ function pretty(text) {
   try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; }
 }
 
+// A row is its cells, or `{ group, cells }` for the heading of the rows under it. On a phone each
+// row is a block, and a cell shows the name of its column.
 function table(head, rows) {
-  return el("div", { className: "scroll" }, el("table", {},
+  const line = (row) => el("tr", { className: row.group ? "group" : "" }, ...(row.cells || row).map((cell, i) => {
+    const td = el("td", {}, ...(cell === null ? [] : [cell]));
+    td.dataset.label = head[i];
+    return td;
+  }));
+  return el("div", { className: "card table" }, el("table", {},
     el("thead", {}, el("tr", {}, ...head.map((h) => el("th", {}, h)))),
-    el("tbody", {}, ...rows.map((row) => el("tr", {}, ...row.map((cell) => el("td", {}, cell ?? "")))))));
+    el("tbody", {}, ...rows.map(line))));
 }
 
-const status = (up) => el("span", { className: up ? "good" : "bad" }, up ? "Online" : "Offline");
+const status = (up) => el("span", { className: `status${up ? "" : " down"}` }, up ? "Online" : "Offline");
+const two = (first, second) => el("div", {}, first, second ? el("div", { className: "soft" }, second) : null);
 
-// What a node runs. A Rust node that does not send `core` gives the version of an internal crate,
-// which nobody installs: it is left out.
-function runtime({ client, protocolVersion }) {
-  const { type = "", version = "", langVersion = "", core } = client || {};
-  const [kind, name, lang] = { rust: ["rust", `moleculer-rs ${core ? version : ""}`, "Rust "], nodejs: ["js", `Moleculer JS ${version}`, "Node.js "] }[type]
-    || ["other", `${type || "Unknown"} ${version}`, ""];
-  const about = [langVersion && lang + langVersion.replace(/^v/, ""), protocolVersion && `protocol v${protocolVersion}`];
-  return { kind, name: name.trim(), about: about.filter(Boolean).join(", ") };
+function cpu(value) {
+  if (value === undefined || value === null) return el("span", { className: "soft" }, "Not sent");
+  const percent = Math.round(value);
+  return el("div", { className: "cpu" }, el("meter", { min: 0, max: 100, low: 60, high: 85, optimum: 0, value: percent, ariaLabel: "CPU" }), `${percent}%`);
 }
 
 async function nodes() {
   const [list, running] = await Promise.all([info("nodes"), allServices()]);
-  list.sort((a, b) => Number(b.local) - Number(a.local) || a.id.localeCompare(b.id));
-  const rows = list.map((n) => {
+  // A node on macOS or Windows does not measure its CPU: no column when nobody sends it.
+  const measured = list.some((n) => typeof n.cpu === "number");
+  const rows = list.sort(byNode).map((n) => {
     const { kind, name, about } = runtime(n);
-    const own = running.filter((s) => s.nodes.includes(n.id)).map((s) => s.fullName);
     return [
-      el("div", {}, n.id, n.local ? el("div", { className: "soft" }, "this node") : null),
-      el("div", {}, el("span", { className: `kind ${kind}` }, name), el("div", { className: "soft" }, about)),
-      own.join(", ") || "None",
-      el("div", {}, n.hostname || "", el("div", { className: "soft" }, n.ipList?.[0] || "")),
-      n.cpu == null ? "Not reported" : `${Math.round(n.cpu)}%`,
+      two(el("b", {}, n.id), n.local ? "this node" : ""),
+      two(el("span", { className: `runs ${kind}` }, name), about),
+      n.protocolVersion ? el("span", { className: "chip" }, `v${n.protocolVersion}`) : null,
+      two(n.ipList?.[0] || "", n.hostname),
+      String(running.filter((s) => s.nodes.includes(n.id)).length),
+      ...(measured ? [cpu(n.cpu)] : []),
       status(n.available),
     ];
   });
-  return [section(el("h1", {}, "Nodes"),
-    el("p", { className: "lead" }, "Every Moleculer node on the same transporter and namespace is here, in Rust or in Node.js, and they call each other's actions."),
-    table(["Node", "Runs on", "Services", "Host", "CPU", "Status"], rows))];
+  const up = list.filter((n) => n.available).length;
+  return [section(
+    el("div", { className: "title" }, el("h1", {}, "Nodes"), el("p", {}, `${up} of ${list.length} online`)),
+    table(["Node", "Runs on", "Protocol", "Address", "Services", ...(measured ? ["CPU"] : []), "Status"], rows),
+    el("p", { className: "soft note" }, "Every Moleculer node on the same transporter and namespace is here, in any language, and they call each other's actions."))];
 }
 
 async function services() {
-  return [section(el("h1", {}, "Services"), ...(await allServices()).map((s) => el("div", { className: "block" },
-    el("h2", {}, s.fullName),
-    table(["Action", "Params", "REST", "Cached"], Object.values(s.actions).map((a) => [
-      a.name,
-      Object.keys(a.params || {}).filter((k) => !k.startsWith("$")).join(", ") || "None",
-      endpoints(s, a).map((e) => `${e.method} ${e.path}`).join(", ") || "None",
-      a.cache ? "Yes" : "No",
-    ])),
-    el("p", { className: "soft" }, `On ${s.nodes.join(", ")}`))))];
+  const list = await allServices();
+  const shown = el("div", {});
+  const draw = (words) => {
+    const rows = list.flatMap((s) => {
+      const named = s.fullName.toLowerCase().includes(words);
+      const actions = Object.values(s.actions).map((a) => [a, endpoints(s, a)])
+        .filter(([a, rest]) => named || a.name.toLowerCase().includes(words) || rest.some((e) => e.path.toLowerCase().includes(words)));
+      if (!named && !actions.length) return [];
+      return [
+        { group: true, cells: [s.fullName, null, null, el("div", { className: "chips" }, ...some(s.nodes, 3, (id) => el("span", { className: "chip" }, id))), status(s.nodes.length > 0)] },
+        ...actions.map(([a, rest]) => [
+          el("div", {}, a.name, a.cache ? el("span", { className: "chip" }, "cached") : null),
+          rest.length ? el("div", {}, ...rest.map((e) => el("div", { className: "rest" }, el("span", { className: `method ${e.method}` }, e.method), el("code", {}, e.path)))) : null,
+          Object.keys(a.params || {}).filter((k) => !k.startsWith("$")).join(", ") || null,
+          null,
+          null,
+        ]),
+      ];
+    });
+    shown.replaceChildren(rows.length ? table(["Service and action", "REST", "Params", "Runs on", "Status"], rows) : el("p", {}, "No service, action or path has these letters."));
+  };
+  const search = el("input", { type: "search", placeholder: "Find a service or action", ariaLabel: "Find a service or action", oninput: () => draw(search.value.trim().toLowerCase()) });
+  draw("");
+  const actions = list.reduce((n, s) => n + Object.keys(s.actions).length, 0);
+  return [section(
+    el("div", { className: "title" }, el("h1", {}, "Services"), el("p", {}, `${count(list.length, "service")}, ${count(actions, "action")}`), search),
+    shown)];
 }
 
 function current() {
