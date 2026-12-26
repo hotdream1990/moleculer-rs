@@ -6,6 +6,6 @@ Plugin crate of [moleculer-rs](https://github.com/hotdream1990/moleculer-rs): ad
 
 TLS: enable the `tls` feature and use `mqtts://` or `ssl://`. `Mqtt::tls_ca_file(path)` trusts a custom PEM CA.
 
-Note: rumqttc 0.25 brings rustls 0.22 and rustls-webpki 0.102, which have open RustSec advisories; they apply only with the `tls` feature.
+Note: with the `tls` feature, rumqttc 0.25 still depends on rustls-webpki 0.102, which has open RustSec advisories. It uses it only in an error type; certificates are checked by rustls 0.23 with rustls-webpki 0.103.
 
 Options: `qos(0..=2)`, `topic_separator(".")` (JS `qos`, `topicSeparator`), and `credentials(user, pass)` or `mqtt://user:pass@host`.
