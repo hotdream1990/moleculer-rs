@@ -23,5 +23,8 @@ flate2 = { workspace = true, optional = true }
 moleculer-rs-core.workspace = true
 tracing.workspace = true
 
+[package.metadata.docs.rs]
+all-features = true
+
 [lints]
 workspace = true

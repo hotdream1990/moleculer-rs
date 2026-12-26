@@ -25,5 +25,8 @@ rskafka.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
 
+[package.metadata.docs.rs]
+all-features = true
+
 [lints]
 workspace = true

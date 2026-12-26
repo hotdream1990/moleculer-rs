@@ -44,5 +44,8 @@ sonic-rs = { workspace = true, optional = true }
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
+[package.metadata.docs.rs]
+all-features = true
+
 [lints]
 workspace = true
