@@ -235,11 +235,8 @@ async fn run(
         }
         if let Some(lock) = &cron.lock {
             match lock.claim(&job.name, slot).await {
-                // The stop may have come while the claim was waiting for its answer.
-                Ok(true) if *stop.borrow() => {
-                    tracing::info!("job '{}' drops a claimed run, it is stopping", job.name);
-                    return;
-                }
+                // Also when the stop came while waiting for the answer: no other node can take
+                // this run any more.
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(err) => {

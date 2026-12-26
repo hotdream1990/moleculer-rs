@@ -28,7 +28,8 @@
 //!
 //! A job never overlaps itself: the next run waits for the one that is running. A run that fails
 //! or panics is logged and the job goes on. When the broker stops, running jobs are let finish
-//! (up to [`Cron::stop_timeout`]) and no new run starts. A run that can be long takes a
+//! (up to [`Cron::stop_timeout`]) and no new run starts, except one that a [`CronLock`] was being
+//! asked for at that moment. A run that can be long takes a
 //! [`Shutdown`] ([`Job::every_with_shutdown`], [`Job::at_with_shutdown`]) and ends early when the
 //! service stops.
 //!
