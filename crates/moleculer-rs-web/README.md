@@ -36,6 +36,45 @@ through ALPN, or h2c) and `Settings::request_timeout`.
 
 Also: middlewares (`Settings::use_fn`, `RouteConfig::use_fn`; an async `MiddlewareCall -> Flow` that runs after the body parsers, global ones first, and may change the query, body, request and response headers and `ctx.meta`, answer with `reply(..)`, or fail with an `Error`; the error response keeps the response headers of the middlewares before it, not those that the failing one set; every response carries `X-Request-ID`, and a `use_fn` that removes it from `response_headers` leaves it out), CORS `origin` as a function (`Cors::origin_fn`), and client certificates for HTTPS (`Https::client_ca`, `client_cert_optional`); encrypted private keys (`passphrase`) are not supported.
 
+`authentication` and `authorization` are set on a route, not on an alias. To leave a few aliases public, give them a route of their own, with names that tell the two apart:
+
+```rust,ignore
+let mut public = RouteConfig::new("/api").alias("POST login", "auth.login");
+public.name = Some("public".into());
+let mut private = RouteConfig::new("/api")
+    .alias("REST users", "users")
+    .authentication(|ctx, req| async move { check_token(&ctx, &req).await });
+private.name = Some("private".into());
+```
+
+As in moleculer-web, `use` middlewares run only for requests that a route takes. A route at `/` takes all the others, so with one, `Settings::use_fn` also covers static files and 404 answers, for example to add security headers or check the host:
+
+```rust,ignore
+use moleculer_rs_web::{MappingPolicy, RouteConfig, Settings, errors};
+
+// Takes what no other route does, and exposes no action.
+let mut rest = RouteConfig::new("/");
+rest.mapping_policy = Some(MappingPolicy::Restrict);
+
+let settings = Settings::default()
+    .use_fn(|mut call| async move {
+        let nosniff = "nosniff".parse().expect("header value");
+        call.response_headers.insert("x-content-type-options", nosniff);
+        Ok(call.next())
+    })
+    // A second one, so that its error keeps the headers of the first.
+    .use_fn(|call| async move {
+        match call.req.headers.get("host").is_some_and(|h| h == "example.com") {
+            true => Ok(call.next()),
+            false => Err(errors::forbidden(None, None)),
+        }
+    })
+    .route(RouteConfig::new("/api").alias("GET health", "health.check"))
+    .route(rest);
+```
+
+Middlewares run after the body parsers: a request whose body is refused (a 400 or 413) does not reach them. A global `Settings::path` moves the `/` route below it too, so requests outside that path are not covered. An HTTP/2 client sends the host as `:authority`, not as a `host` header, so the host check above is for HTTP/1.1.
+
 Stopping the broker stops accepting connections and waits for the open ones to finish their requests. A reply stream that never ends, such as a server-sent event stream, keeps the stop waiting. With the broker's `tracking` on, the connections still open after `shutdown_timeout` (or after the `$shutdownTimeout` setting of the gateway service) are closed, on HTTP/1 and HTTP/2, and the gateway logs a warning.
 
 Responses are sent as they are unless compression is set, on the gateway, a route or the static files:
@@ -78,7 +117,7 @@ The options are `sensitive` (default false) and `trailing` (default true), the n
 
 Also: alias forms next to the string aliases (`RouteConfig::alias_spec("POST up", AliasSpec::action("file.save").kind(AliasKind::Multipart).busboy_config(cfg))`, `AliasSpec::rest("users").only(["list", "get"])`, and `AliasSpec::action("svc.secret").hook(mw)` for the array form: hooks run in order after authorization, each may continue, answer or fail, keeping the response headers as route middlewares do); `ApiGateway::handle()` for `add_route(route, to_bottom)` and `remove_route(name_or_path)` while the gateway runs (the `addRoute` action reads every plain-data option of a JSON route and fails on any other key); the params, body, alias and custom action props in `Request` for `on_before_call`, authentication, authorization, `on_after_call`, function aliases and alias hooks; `verify` on the body parsers; `RateLimit::store` for shared counters (`RateLimitStore`, `MemoryStore` is the default); `Settings::qs_options`; and the error constants and constructors of moleculer-web in `errors`. An unknown or unpublished action answers 404 (503 behind a defined alias) before any hook runs. Paths path-to-regexp 8 rejects (`?`, `+`, `(`, `[`, `!` and so on) fail the start of the broker with its error text, or `add_route`. A raw body is a Node.js Buffer: `{"type":"Buffer","data":[..]}` as the `body` param with `merge_params` off, spread as `"0"`, `"1"`, ... with it on.
 
-Limits: a request head is at most 64 KiB (Node's default is 16 KiB) and must arrive within 60 s (`headersTimeout`); the header block of a multipart part is at most 256 KiB, and the fields kept in memory 16 MiB. A JSON body with a lone surrogate escape (a cut emoji) is read with U+FFFD in its place.
+Limits: a request head is at most 64 KiB (Node's default is 16 KiB) and must arrive within 60 s (`headersTimeout`; on HTTP/2 the first request of a connection, see `Settings::http_server_timeout`); the header block of a multipart part is at most 256 KiB, and the fields kept in memory 16 MiB. A JSON body with a lone surrogate escape (a cut emoji) is read with U+FFFD in its place.
 
 As in moleculer-web, a route replaces an earlier one with the same `name`, or, when either has no name, with the same path, and the earlier route's aliases go with it (their URLs answer 404). To keep two routes under one path, give each its own name (`route.name = Some("webhooks".into())`). At start the gateway logs a warning for a route of the settings replaced this way; `addRoute` replaces without one.
 
