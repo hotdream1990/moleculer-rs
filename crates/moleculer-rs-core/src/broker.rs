@@ -96,7 +96,8 @@ pub struct BrokerOptions {
     pub clean_offline_nodes_timeout: Duration,
     /// Most nodes that may be available at once. The INFO of a node past this is ignored, so a
     /// peer cannot make this node hold and rebuild the services of any number of nodes. Zero
-    /// turns the limit off. Moleculer has no such limit. Default: 1000.
+    /// turns the limit off. Offline nodes count too, and the one that left first is forgotten
+    /// to make room. Moleculer has no such limit. Default: 1000.
     pub max_nodes: usize,
     /// How often to look for the services a service depends on, and for
     /// [`wait_for_services`](ServiceBroker::wait_for_services). Moleculer's

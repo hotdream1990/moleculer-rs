@@ -216,7 +216,7 @@ impl BrokerBuilder {
     /// local action, a remote action request and a local event handler, with where it
     /// happened. Return a value to swallow the error (an event handler's value is dropped),
     /// or an error, usually the same, to raise it further. Without a handler errors are
-    /// raised as they are.
+    /// raised as they are. A call that finds no endpoint does not reach it.
     ///
     /// Retries and fallbacks wrap the handlers, so the handler also sees the failed attempts
     /// that are retried. It costs a copy of the [`Context`](crate::Context) per request,
