@@ -1,6 +1,6 @@
 //! Reads the services and the aliases of the gateways and writes the `paths`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use moleculer_rs_core::{Map, Result, ServiceBroker, Value, json};
 
@@ -63,6 +63,7 @@ pub(crate) async fn generate(options: &OpenApi, broker: &ServiceBroker) -> Resul
 
     let mut paths: Map<String, Value> = Map::new();
     let mut tags = Vec::new();
+    let mut ids = HashSet::new();
     let mut objects = base.tags.clone();
     let mut servers = doc["servers"].as_array().cloned().unwrap_or_default();
     for (gateway, settings) in gateways {
@@ -82,7 +83,11 @@ pub(crate) async fn generate(options: &OpenApi, broker: &ServiceBroker) -> Resul
             }
         };
         let mut aliases: Vec<&Value> = list.as_array().into_iter().flatten().collect();
-        aliases.sort_by_key(|a| (a["fullPath"].as_str(), a["methods"].as_str()));
+        // The order of the gateway, but an alias for one method wins over `*` on its path.
+        aliases.sort_by_key(|a| {
+            let any = a["methods"].as_str().is_none_or(|m| m == "*");
+            (a["fullPath"].as_str(), any)
+        });
         for alias in aliases {
             let Some(action) = alias["actionName"].as_str() else {
                 continue;
@@ -135,6 +140,7 @@ pub(crate) async fn generate(options: &OpenApi, broker: &ServiceBroker) -> Resul
                 let (mut operation, used, declared) =
                     op.finish(generated, action, target.service_name);
                 rename(&mut operation, &path_names, &renamed);
+                unique_id(&mut operation, method, &mut ids);
                 objects.extend(declared);
                 merge::merge_components(&mut components, used);
                 for name in operation["tags"].as_array().into_iter().flatten() {
@@ -155,6 +161,24 @@ pub(crate) async fn generate(options: &OpenApi, broker: &ServiceBroker) -> Resul
     doc["paths"] = Value::Object(paths);
     doc["components"] = Value::Object(components);
     Ok(doc)
+}
+
+/// OpenAPI wants every `operationId` once: an action with several paths or methods would
+/// repeat its own, so the later ones get the method, then a number.
+fn unique_id(operation: &mut Value, method: &str, used: &mut HashSet<String>) {
+    let Some(id) = operation["operationId"].as_str().map(str::to_owned) else {
+        return;
+    };
+    let mut next = id.clone();
+    let mut n = 1;
+    while !used.insert(next.clone()) {
+        next = match n {
+            1 => format!("{id}_{method}"),
+            _ => format!("{id}_{method}_{n}"),
+        };
+        n += 1;
+    }
+    operation["operationId"] = next.into();
 }
 
 /// The path with its parameter names left out.
