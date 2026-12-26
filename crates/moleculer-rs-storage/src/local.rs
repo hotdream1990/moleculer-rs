@@ -1,4 +1,7 @@
 use std::{
+    collections::hash_map::RandomState,
+    hash::BuildHasher,
+    io::Write,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
@@ -79,33 +82,61 @@ impl LocalStorage {
             .any(|suffix| key.ends_with(suffix.as_str()))
     }
 
+    /// The file of the object; a directory is not an object.
     async fn open(&self, key: &str) -> Result<tokio::fs::File> {
-        tokio::fs::File::open(self.path(key)?).await.map_err(|err| {
-            if missing(&err) {
-                not_found(key)
-            } else {
-                io(err)
-            }
-        })
+        let file = tokio::fs::File::open(self.path(key)?)
+            .await
+            .map_err(|err| {
+                if missing(&err) {
+                    not_found(key)
+                } else {
+                    io(err)
+                }
+            })?;
+        if file.metadata().await.map_err(io)?.is_dir() {
+            return Err(not_found(key));
+        }
+        Ok(file)
     }
 
-    /// Puts a copy of the file `source` at `target` the way `put` does: written beside it and
-    /// renamed, so a reader never sees half a file. A missing source is `missing_key`.
-    async fn place(&self, source: &Path, target: &Path, missing_key: Option<&str>) -> Result<()> {
-        Self::ensure_parent(target).await?;
+    /// A name beside `target` that no other process or storage on the same directory picks.
+    fn temporary(&self, target: &Path) -> Temporary {
         let n = self.counter.fetch_add(1, Ordering::Relaxed);
-        let tmp = target.with_file_name(format!(".tmp-{}-{n}", std::process::id()));
-        if let Err(err) = tokio::fs::copy(source, &tmp).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(match missing_key {
+        let random = RandomState::new().hash_one(n);
+        Temporary(target.with_file_name(format!(".tmp-{}-{random}", std::process::id())))
+    }
+
+    /// Writes the object beside `target` with `write`, then renames it there, so a reader never
+    /// sees half a file. Nothing is left when it fails or the caller gives up.
+    async fn staged<W>(&self, target: &Path, write: W) -> std::io::Result<()>
+    where
+        W: FnOnce(&Path) -> std::io::Result<()> + Send + 'static,
+    {
+        let tmp = self.temporary(target);
+        // The task owns the name: if nobody waits for it any more, its output is dropped when it
+        // ends and the file goes with it.
+        let tmp = tokio::task::spawn_blocking(move || write(&tmp.0).map(|()| tmp))
+            .await
+            .map_err(std::io::Error::other)??;
+        tokio::fs::rename(&tmp.0, target).await
+    }
+
+    /// Puts a copy of the file `source` at `target` the way `put` does. A missing source is
+    /// `missing_key`.
+    async fn place(&self, source: &Path, target: &Path, missing_key: Option<&str>) -> Result<()> {
+        if let Some(key) = missing_key
+            && tokio::fs::metadata(source).await.is_ok_and(|m| m.is_dir())
+        {
+            return Err(not_found(key));
+        }
+        Self::ensure_parent(target).await?;
+        let from = source.to_path_buf();
+        self.staged(target, move |tmp| std::fs::copy(from, tmp).map(drop))
+            .await
+            .map_err(|err| match missing_key {
                 Some(key) if missing(&err) => not_found(key),
                 _ => io(err),
-            });
-        }
-        tokio::fs::rename(&tmp, target).await.map_err(|err| {
-            let _ = std::fs::remove_file(&tmp);
-            io(err)
-        })
+            })
     }
 
     async fn ensure_parent(path: &Path) -> Result<()> {
@@ -120,8 +151,20 @@ pub(crate) fn io(err: std::io::Error) -> moleculer_rs_core::Error {
     storage_error(format!("Cannot use the storage directory: {err}"))
 }
 
+/// Nothing that can be an object is there: no file, a file where a directory of the key should
+/// be, or a directory.
 pub(crate) fn missing(err: &std::io::Error) -> bool {
-    err.kind() == std::io::ErrorKind::NotFound
+    use std::io::ErrorKind::{IsADirectory, NotADirectory, NotFound};
+    matches!(err.kind(), NotFound | NotADirectory | IsADirectory)
+}
+
+/// A file being written, removed unless it was renamed to its place.
+struct Temporary(PathBuf);
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 impl Storage for LocalStorage {
@@ -134,14 +177,11 @@ impl Storage for LocalStorage {
         Box::pin(async move {
             let path = self.path(key)?;
             Self::ensure_parent(&path).await?;
-            // Written beside the file and renamed, so a reader never sees half a file.
-            let n = self.counter.fetch_add(1, Ordering::Relaxed);
-            let tmp = path.with_file_name(format!(".tmp-{}-{n}", std::process::id()));
-            tokio::fs::write(&tmp, body).await.map_err(io)?;
-            tokio::fs::rename(&tmp, &path).await.map_err(|err| {
-                let _ = std::fs::remove_file(&tmp);
-                io(err)
+            self.staged(&path, move |tmp| {
+                std::fs::File::create_new(tmp)?.write_all(&body)
             })
+            .await
+            .map_err(io)
         })
     }
 
@@ -213,14 +253,12 @@ impl Storage for LocalStorage {
 
     fn download_to<'a>(&'a self, key: &'a str, dest: &'a Path) -> StorageFuture<'a, ()> {
         Box::pin(async move {
-            let path = self.path(key)?;
-            tokio::fs::copy(path, dest).await.map(drop).map_err(|err| {
-                if missing(&err) {
-                    not_found(key)
-                } else {
-                    io(err)
-                }
-            })
+            // A missing object is told apart from a `dest` that cannot be written.
+            self.open(key).await?;
+            tokio::fs::copy(self.path(key)?, dest)
+                .await
+                .map(drop)
+                .map_err(io)
         })
     }
 
@@ -232,7 +270,11 @@ impl Storage for LocalStorage {
                 Err(err) if missing(&err) => return Ok(None),
                 Err(err) => return Err(io(err)),
             };
-            let size = file.metadata().await.map_err(io)?.len();
+            let meta = file.metadata().await.map_err(io)?;
+            if meta.is_dir() {
+                return Ok(None);
+            }
+            let size = meta.len();
             let mut start = Vec::new();
             (&mut file)
                 .take(bytes as u64)
@@ -251,6 +293,9 @@ impl Storage for LocalStorage {
     ) -> StorageFuture<'a, ()> {
         Box::pin(async move {
             let (source, target) = (self.path(from)?, self.path(to)?);
+            if tokio::fs::metadata(&source).await.is_ok_and(|m| m.is_dir()) {
+                return Err(not_found(from));
+            }
             Self::ensure_parent(&target).await?;
             tokio::fs::rename(source, target).await.map_err(|err| {
                 if missing(&err) {
@@ -264,8 +309,15 @@ impl Storage for LocalStorage {
 
     fn delete<'a>(&'a self, key: &'a str) -> StorageFuture<'a, ()> {
         Box::pin(async move {
-            match tokio::fs::remove_file(self.path(key)?).await {
-                Err(err) if !missing(&err) => Err(io(err)),
+            let path = self.path(key)?;
+            match tokio::fs::remove_file(&path).await {
+                // Removing a directory fails in a way that differs between systems.
+                Err(err)
+                    if !missing(&err)
+                        && !tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_dir()) =>
+                {
+                    Err(io(err))
+                }
                 _ => Ok(()),
             }
         })
