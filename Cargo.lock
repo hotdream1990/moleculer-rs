@@ -2840,7 +2840,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "moleculer-rs-cacher-redis",
  "moleculer-rs-core",
@@ -2886,7 +2886,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-cli"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "clap",
  "moleculer-rs",
@@ -2897,7 +2897,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-core"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",

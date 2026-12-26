@@ -40,6 +40,7 @@ use crate::{
 
 use announce::Announcement;
 pub use cluster::{Cluster, ClusterNode};
+pub use info::set_package_version;
 pub(crate) use info::{client as client_info, describe};
 pub(crate) use remote::remote_handler;
 

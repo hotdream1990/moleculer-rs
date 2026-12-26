@@ -434,6 +434,7 @@ pub(crate) fn redact(text: &str) -> String {
 }
 
 fn apply(builder: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
+    moleculer_rs_core::set_package_version(crate::VERSION);
     let builder = general(builder, env)?;
     let builder = timing(builder, env)?;
     let builder = fault_tolerance(builder, env)?;

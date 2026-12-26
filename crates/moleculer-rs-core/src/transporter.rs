@@ -79,6 +79,12 @@ pub struct BalancedSubscription {
 
 /// Message bus between nodes, such as NATS.
 pub trait Transporter: Send + Sync + 'static {
+    /// The name of the type, for `$node.options`. One that wraps another at run time gives the
+    /// name of that one.
+    fn type_name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
     /// Whether the transporter can balance requests and events itself (NATS queue groups,
     /// AMQP queues), so the broker's `disable_balancer` option works with it.
     fn balances(&self) -> bool {

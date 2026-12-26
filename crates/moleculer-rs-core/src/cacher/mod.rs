@@ -21,6 +21,12 @@ pub(crate) use middleware::CacherMiddleware;
 
 /// Cache storage. Set one with [`BrokerBuilder::cacher`](crate::BrokerBuilder::cacher).
 pub trait Cacher: Send + Sync + 'static {
+    /// The name of the type, for `$node.options`. One that wraps another at run time gives the
+    /// name of that one.
+    fn type_name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
     /// Called when the broker is built, with its namespace.
     fn init(&self, _namespace: &str) {}
 

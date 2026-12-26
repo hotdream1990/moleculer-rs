@@ -4,7 +4,7 @@ description = "Fast, lightweight microservices framework for Rust, wire-compatib
 readme = "README.md"
 keywords = ["microservices", "moleculer", "rpc", "nats", "framework"]
 categories = ["network-programming", "asynchronous", "web-programming"]
-version = "1.6.0"
+version = "1.7.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -46,7 +46,7 @@ logging = ["dep:tracing-subscriber"]
 
 # The crates here are at 1.0, apart from the optional ones behind the features above.
 [dependencies]
-moleculer-rs-core.workspace = true
+moleculer-rs-core = { path = "../moleculer-rs-core", version = "1.5", default-features = false }
 moleculer-rs-macros = { workspace = true, optional = true }
 moleculer-rs-cacher-redis = { workspace = true, optional = true }
 moleculer-rs-discoverer-etcd = { workspace = true, optional = true }

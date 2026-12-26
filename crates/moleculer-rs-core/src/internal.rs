@@ -135,7 +135,7 @@ fn options(broker: &ServiceBroker) -> Value {
         "namespace": o.namespace,
         "transporter": broker.transporter_name(),
         "serializer": broker.serializer_name(),
-        "cacher": broker.cacher().map(|c| type_name(&**c)),
+        "cacher": broker.cacher().map(|c| short_name(c.type_name())),
         "requestTimeout": o.request_timeout.map_or(0, ms),
         "retryPolicy": { "enabled": r.enabled, "retries": r.retries, "delay": ms(r.delay), "maxDelay": ms(r.max_delay), "factor": r.factor },
         "contextParamsCloning": false,
@@ -192,10 +192,10 @@ fn discoverer(o: &BrokerOptions) -> Value {
     })
 }
 
-/// Short name of the type of `value`, e.g. `MemoryCacher`.
-pub(crate) fn type_name<T: ?Sized>(value: &T) -> &str {
-    let full = std::any::type_name_of_val(value);
-    full.rsplit("::").next().unwrap_or(full)
+/// The type name without its path and generics, e.g. `MemoryCacher`.
+pub(crate) fn short_name(full: &str) -> &str {
+    let plain = full.split('<').next().unwrap_or(full);
+    plain.rsplit("::").next().unwrap_or(plain)
 }
 
 /// Boolean param, also accepting `"true"` like Moleculer's `convert: true`.
