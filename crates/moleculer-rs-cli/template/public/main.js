@@ -14,6 +14,15 @@ function el(tag, props, ...children) {
   return node;
 }
 
+function svg(tag, attrs, ...children) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+  node.append(...children);
+  return node;
+}
+
+const section = (...children) => el("section", {}, el("div", { className: "wrap" }, ...children));
+
 async function info(name) {
   const res = await fetch(`${NODE}/${name}`);
   if (!res.ok) throw new Error(String(res.status));
@@ -31,39 +40,126 @@ async function show(name) {
   try {
     content = await tabs[name]();
   } catch (err) {
-    content = [
+    content = [section(
       el("h1", {}, "No information about this project"),
       el("p", {}, "This page shows it only in a debug build (cargo run) that is opened on the same machine, at http://localhost and the port."),
       el("p", { className: "soft" }, `${NODE}: ${err.message}`),
-    ];
+    )];
   }
   if (current() === name) page.replaceChildren(...content);
 }
 
+const allServices = async () => (await info("services?withActions=true&skipInternal=true"))
+  // The gateway comes after the services of the project.
+  .sort((a, b) => ("api.rest" in a.actions) - ("api.rest" in b.actions) || a.fullName.localeCompare(b.fullName));
+
+const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
 async function home() {
-  const o = await info("options");
-  const onOff = (part) => (part && part.enabled ? "Enabled" : "Disabled");
-  const boxes = {
-    "Node ID": o.nodeID,
-    Namespace: o.namespace || "Not set",
-    Transporter: o.transporter || "None: this process only",
-    Serializer: o.serializer || "JSON",
-    Strategy: o.registry.strategy,
-    Cacher: o.cacher || "None",
-    Metrics: onOff(o.metrics),
-    Tracing: onOff(o.tracing),
-    "Circuit breaker": onOff(o.circuitBreaker),
-    Retries: onOff(o.retryPolicy),
+  const [o, list, everyNode] = await Promise.all([info("options"), allServices(), info("nodes")]);
+  const actions = list.flatMap((s) => Object.values(s.actions));
+  const onOff = (part) => (part && part.enabled ? ["On", "on"] : ["Off", "off"]);
+  const set = (value, none) => (value ? [String(value), ""] : [none, "off"]);
+  // The name, the value and the environment variable that changes it.
+  const groups = {
+    Cluster: [
+      ["Node ID", [o.nodeID, ""], "NODEID=node-1"],
+      ["Transporter", set(o.transporter, "None, one process"), "TRANSPORTER=nats://127.0.0.1:4222"],
+      ["Namespace", set(o.namespace, "Not set"), "NAMESPACE=dev"],
+      ["Serializer", [o.serializer || "JSON", ""], "SERIALIZER=JSON"],
+      ["Balancing", [o.registry.strategy, ""], "REGISTRY_STRATEGY=Random"],
+    ],
+    "Calls and cache": [
+      ["Cache", set(o.cacher, "Off"), "CACHER=Memory"],
+      ["Timeout", set(o.requestTimeout && `${o.requestTimeout} ms`, "None"), "REQUESTTIMEOUT=5000"],
+      ["Retries", onOff(o.retryPolicy), "RETRYPOLICY_ENABLED=true"],
+      ["Circuit breaker", onOff(o.circuitBreaker), "CIRCUITBREAKER_ENABLED=true"],
+      ["Bulkhead", onOff(o.bulkhead), "BULKHEAD_ENABLED=true"],
+    ],
+    "What it reports": [
+      ["Metrics", onOff(o.metrics), "METRICS_ENABLED=true"],
+      ["Tracing", onOff(o.tracing), "TRACING_ENABLED=true"],
+      ["Log level", set(o.logLevel, "info"), "LOGLEVEL=debug"],
+    ],
   };
-  return [
-    el("h1", {}, "Your project is running"),
-    el("p", {}, "The services are in src/main.rs and this page is in public. Try the greeter in the REST API tab, then change it."),
-    el("h2", {}, "Configuration"),
-    el("div", { className: "grid" }, ...Object.entries(boxes).map(([k, v]) =>
-      el("div", { className: "card" }, el("span", {}, k), String(v)))),
-    el("h2", {}, "All the options"),
-    el("details", {}, el("summary", {}, "Show"), el("pre", {}, JSON.stringify(o, null, 2))),
+  const row = ([name, [value, state], variable]) =>
+    el("div", {}, el("dt", {}, name), el("dd", { className: state }, value), el("code", {}, variable));
+  const next = [
+    ["Add an action", "Write a method in ", "src/main.rs", " and restart. It shows up here."],
+    ["Change this page", "It is three files in ", "public", ". Edit or delete them."],
+    ["Run it as a cluster", "Start it twice with the same ", "TRANSPORTER", " and another PORT."],
   ];
+  return [
+    el("div", { className: "hero" }, el("div", { className: "wrap" },
+      el("div", {},
+        el("h1", {}, "Your project is running"),
+        el("p", {}, `${count(list.length, "service")} and ${count(actions.length, "action")} on ${count(everyNode.filter((n) => n.available).length, "node")}.`),
+        hello(list)),
+      molecule(o.nodeID, list))),
+    section(
+      el("p", { className: "lead" }, "To change a setting, start the project with the variable under its name, for example ", el("code", {}, "LOGLEVEL=debug cargo run"), "."),
+      el("div", { className: "groups" }, ...Object.entries(groups).map(([name, rows]) =>
+        el("div", {}, el("h2", {}, name), el("dl", {}, ...rows.map(row))))),
+      el("details", { className: "all" }, el("summary", {}, "All the options as JSON"),
+        el("div", { className: "inside" }, el("pre", {}, JSON.stringify(o, null, 2))))),
+    el("section", { className: "next" }, el("div", { className: "wrap groups" }, ...next.map(([title, before, code, after]) =>
+      el("div", {}, el("h2", {}, title), el("p", {}, before, el("code", {}, code), after))))),
+  ];
+}
+
+// Calls the sample `greeter.welcome`; nothing once that action is gone.
+function hello(list) {
+  const greeter = list.find((s) => s.fullName === "greeter");
+  const action = greeter && greeter.actions["greeter.welcome"];
+  const route = action && endpoints(greeter, action)[0];
+  if (!route) return null;
+  const input = el("input", { id: "name", placeholder: "Your name", ariaLabel: "Your name", required: true, autocomplete: "off" });
+  const said = el("p", { className: "said", ariaLive: "polite" });
+  const send = async (event) => {
+    event.preventDefault();
+    try {
+      const res = await fetch(route.path.replace(":name", () => encodeURIComponent(input.value)));
+      const body = await res.json();
+      said.textContent = typeof body === "string" ? body : body.message;
+    } catch (err) {
+      said.textContent = err.message;
+    }
+  };
+  return el("div", {}, el("form", { className: "hello", onsubmit: send }, input, el("button", {}, "Call greeter")), said);
+}
+
+// The node with its services around it, and the actions of each: hollow when only another node has it.
+function molecule(nodeID, list) {
+  const [cx, cy, most] = [0, 0, 6];
+  const shown = list.slice(0, most);
+  // The corners of the drawing, so that it fills its place however few services there are.
+  const box = [-60, -60, 60, 60];
+  const reach = (x, y, r) => [x - r, y - r, x + r, y + r].forEach((v, i) => { box[i] = i < 2 ? Math.min(box[i], v) : Math.max(box[i], v); });
+  const bonds = [];
+  const atoms = [];
+  const line = (x1, y1, x2, y2, name) => bonds.push(svg("line", { x1, y1, x2, y2, class: name }));
+  shown.forEach((service, i) => {
+    const angle = -0.6 + (i * 2 * Math.PI) / shown.length;
+    const [x, y] = [cx + 142 * Math.cos(angle), cy + 104 * Math.sin(angle)];
+    const far = service.nodes.includes(nodeID) ? "" : " far";
+    line(cx, cy, x, y, "bond");
+    reach(x, y, 48);
+    const actions = Object.keys(service.actions).slice(0, 7);
+    actions.forEach((name, k) => {
+      const at = angle + (k - (actions.length - 1) / 2) * 0.62;
+      const [ax, ay] = [x + 74 * Math.cos(at), y + 74 * Math.sin(at)];
+      line(x, y, ax, ay, "bond thin");
+      reach(ax, ay, 12);
+      atoms.push(svg("circle", { cx: ax, cy: ay, r: 9, class: "dot" }, svg("title", {}, name)));
+    });
+    const label = service.fullName.length > 10 ? `${service.fullName.slice(0, 9)}…` : service.fullName;
+    atoms.push(svg("circle", { cx: x, cy: y, r: 44, class: `atom${far}` }, svg("title", {}, service.fullName)),
+      svg("text", { x, y, class: `name${far}` }, label));
+  });
+  const text = `This node and its services: ${shown.map((s) => s.fullName).join(", ")}`;
+  const [left, top, right, bottom] = box;
+  return svg("svg", { viewBox: [left, top, right - left, bottom - top].join(" "), role: "img", "aria-label": text }, ...bonds, ...atoms,
+    svg("circle", { cx, cy, r: 50, class: "core" }, svg("title", {}, nodeID)), svg("text", { x: cx, y: cy, class: "name" }, "this node"));
 }
 
 // `"GET /users/:id"`, `"/users"`, `{ method, path }` or a list of them, as Moleculer writes `rest`.
@@ -86,13 +182,13 @@ function typeOf(rule) {
 }
 
 async function api() {
-  const list = (await info("services?withActions=true&skipInternal=true"))
-    .flatMap((s) => Object.values(s.actions).flatMap((a) => endpoints(s, a)))
-    .sort((a, b) => a.path.localeCompare(b.path));
-  if (!list.length) {
-    return [el("h1", {}, "REST API"), el("p", {}, 'No action has a rest property yet: #[action(rest = "GET /hello")].')];
+  const blocks = (await allServices()).map((s) => [s, Object.values(s.actions).flatMap((a) => endpoints(s, a))
+    .sort((a, b) => a.path.localeCompare(b.path))]).filter(([, list]) => list.length);
+  if (!blocks.length) {
+    return [section(el("h1", {}, "REST API"), el("p", {}, "No action has a rest property yet: ", el("code", {}, '#[action(rest = "GET /hello")]')))];
   }
-  return [el("h1", {}, "REST API"), ...list.map(operation)];
+  return [section(el("h1", {}, "REST API"), ...blocks.map(([s, list]) =>
+    el("div", { className: "block" }, el("h2", {}, s.fullName), ...list.map(operation))))];
 }
 
 function operation({ method, path, action }) {
@@ -105,7 +201,7 @@ function operation({ method, path, action }) {
     return { name, type, input: el("input", { name, required: !optional || inPath.includes(name), autocomplete: "off" }),
       label: `${name}: ${type}${optional ? ", optional" : ""}` };
   });
-  const answer = el("div", { ariaLive: "polite" });
+  const answer = el("div", { className: "answer", ariaLive: "polite" });
   const send = async (event) => {
     event.preventDefault();
     const params = inputs.filter(({ input }) => input.value !== "");
@@ -136,10 +232,10 @@ function operation({ method, path, action }) {
     }
   };
   return el("details", {},
-    el("summary", {}, el("span", { className: "method" }, method), el("code", {}, path), " ", el("span", { className: "soft" }, action.name)),
-    el("form", { onsubmit: send }, ...inputs.map(({ label, input }) => el("label", {}, label, input)),
-      el("button", { className: "go" }, "Try")),
-    answer);
+    el("summary", {}, el("span", { className: `method ${method}` }, method), el("code", {}, path), el("span", { className: "soft" }, action.name)),
+    el("div", { className: "inside" },
+      el("form", { onsubmit: send }, ...inputs.map(({ label, input }) => el("label", {}, label, input)), el("button", {}, "Send")),
+      answer));
 }
 
 // Text goes as it is; a number, a boolean, a list or an object as the JSON it is written in.
@@ -162,25 +258,24 @@ const status = (up) => el("span", { className: up ? "good" : "bad" }, up ? "Onli
 
 async function nodes() {
   const list = (await info("nodes")).sort((a, b) => a.id.localeCompare(b.id));
-  return [el("h1", {}, "Nodes"), table(["Node ID", "Client", "Address", "Host", "Status", "CPU"], list.map((n) => [
+  return [section(el("h1", {}, "Nodes"), table(["Node ID", "Client", "Address", "Host", "Status", "CPU"], list.map((n) => [
     n.id + (n.local ? " (this one)" : ""),
     `${n.client?.type ?? ""} ${n.client?.version ?? ""}`,
     n.ipList?.[0], n.hostname, status(n.available),
     n.cpu == null ? "" : `${Math.round(n.cpu)}%`,
-  ]))];
+  ])))];
 }
 
 async function services() {
-  const list = (await info("services?withActions=true&skipInternal=true")).sort((a, b) => a.fullName.localeCompare(b.fullName));
-  return [el("h1", {}, "Services"), ...list.flatMap((s) => [
-    el("h2", {}, s.fullName, " ", el("span", { className: "soft" }, s.nodes.join(", "))),
+  return [section(el("h1", {}, "Services"), ...(await allServices()).map((s) => el("div", { className: "block" },
+    el("h2", {}, s.fullName),
     table(["Action", "Params", "REST", "Cached"], Object.values(s.actions).map((a) => [
       a.name,
-      Object.keys(a.params || {}).filter((k) => !k.startsWith("$")).join(", "),
-      endpoints(s, a).map((e) => `${e.method} ${e.path}`).join(", "),
-      a.cache ? "Yes" : "",
+      Object.keys(a.params || {}).filter((k) => !k.startsWith("$")).join(", ") || "None",
+      endpoints(s, a).map((e) => `${e.method} ${e.path}`).join(", ") || "None",
+      a.cache ? "Yes" : "No",
     ])),
-  ])];
+    el("p", { className: "soft" }, `On ${s.nodes.join(", ")}`))))];
 }
 
 function current() {
