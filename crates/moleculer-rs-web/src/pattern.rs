@@ -6,8 +6,30 @@
 #[derive(Debug, Clone)]
 enum Atom {
     Lit(Vec<u8>),
-    Param(String),
-    Wild(String),
+    Capture(Capture),
+}
+
+/// A `:name` or `*name`, and what it may take; see `constrain`.
+#[derive(Debug, Clone, Default)]
+struct Capture {
+    name: String,
+    wild: bool,
+    /// It takes no `/`.
+    segment: bool,
+    /// It stops where this text starts; empty: nowhere.
+    stop: Vec<u8>,
+    or: Or,
+}
+
+/// What a capture can also be when nothing it may take up to `stop` leads to a match.
+#[derive(Debug, Clone, Default)]
+enum Or {
+    #[default]
+    Nothing,
+    /// Exactly this text.
+    Text(Vec<u8>),
+    /// Anything without a `/`.
+    Segment,
 }
 
 #[derive(Debug)]
@@ -74,7 +96,11 @@ impl Pattern {
         let build = |lexer: &mut Lexer| -> Result<Vec<Vec<Atom>>, String> {
             let toks = lexer.consume(0)?;
             let combos = expand(&toks)?;
-            combos.iter().try_for_each(|atoms| check_text(atoms))?;
+            let mut combos = combos;
+            for atoms in &mut combos {
+                check_text(atoms)?;
+                constrain(atoms);
+            }
             Ok(combos)
         };
         build(&mut lexer)
@@ -136,10 +162,11 @@ impl Lexer {
                 ':' | '*' => {
                     let name = self.name()?;
                     flush(&mut lit, &mut toks);
-                    toks.push(Tok::Atom(match c {
-                        ':' => Atom::Param(name),
-                        _ => Atom::Wild(name),
-                    }));
+                    toks.push(Tok::Atom(Atom::Capture(Capture {
+                        name,
+                        wild: c == '*',
+                        ..Capture::default()
+                    })));
                 }
                 '{' => {
                     if depth >= MAX_GROUP_DEPTH {
@@ -234,20 +261,96 @@ fn expand(toks: &[Tok]) -> Result<Vec<Vec<Atom>>, String> {
 fn check_text(atoms: &[Atom]) -> Result<(), String> {
     let (mut captured, mut text) = (false, false);
     for atom in atoms {
-        let (name, kind) = match atom {
-            Atom::Lit(_) => {
-                text = true;
-                continue;
-            }
-            Atom::Param(n) => (n, "param"),
-            Atom::Wild(n) => (n, "wildcard"),
+        let Atom::Capture(capture) = atom else {
+            text = true;
+            continue;
         };
         if captured && !text {
-            return Err(format!("Missing text before \"{name}\" {kind}"));
+            let kind = if capture.wild { "wildcard" } else { "param" };
+            return Err(format!("Missing text before \"{}\" {kind}", capture.name));
         }
         (captured, text) = (true, false);
     }
     Ok(())
+}
+
+/// Limits each capture as path-to-regexp 8 does (`toRegExpSource`). A capture that follows
+/// another one is kept from running over the text between them, so matching a URL takes time in
+/// proportion to its length, not to a power of it.
+fn constrain(atoms: &mut [Atom]) {
+    // The text since the last capture, and the text right after the last wildcard.
+    let (mut before, mut after_wild) = (Vec::new(), Vec::new());
+    // What the current segment has had, and whether the last capture was a wildcard.
+    let (mut params, mut wilds, mut last_wild) = (false, false, false);
+    for i in 0..atoms.len() {
+        let (head, later) = atoms.split_at_mut(i + 1);
+        let capture = match &mut head[i] {
+            Atom::Lit(text) => {
+                before.extend_from_slice(text);
+                if last_wild {
+                    after_wild.extend_from_slice(text);
+                }
+                if text.contains(&b'/') {
+                    (params, wilds) = (false, false);
+                }
+                continue;
+            }
+            Atom::Capture(capture) => capture,
+        };
+        if capture.wild {
+            if wilds {
+                capture.stop = before.clone();
+            } else if !after_wild.is_empty() {
+                capture.stop = after_wild.clone();
+                capture.or = Or::Segment;
+            }
+            after_wild.clear();
+            wilds = true;
+        } else {
+            capture.segment = true;
+            if wilds {
+                capture.stop = before.clone();
+            } else if wildcard_in_segment(later) {
+                capture.stop = leading_text(later);
+            } else if params {
+                capture.stop = before.clone();
+                capture.or = Or::Text(before.clone());
+            }
+            params = true;
+        }
+        last_wild = capture.wild;
+        before.clear();
+    }
+}
+
+fn wildcard_in_segment(atoms: &[Atom]) -> bool {
+    for atom in atoms {
+        match atom {
+            Atom::Capture(c) if c.wild => return true,
+            Atom::Lit(text) if text.contains(&b'/') => break,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn leading_text(atoms: &[Atom]) -> Vec<u8> {
+    atoms
+        .iter()
+        .map_while(|atom| match atom {
+            Atom::Lit(text) => Some(text.as_slice()),
+            Atom::Capture(_) => None,
+        })
+        .flatten()
+        .copied()
+        .collect()
+}
+
+fn starts_with(s: &[u8], text: &[u8], sensitive: bool) -> bool {
+    s.get(..text.len()).is_some_and(|t| match sensitive {
+        true => t == text,
+        false => t.eq_ignore_ascii_case(text),
+    })
 }
 
 /// Matches `atoms` from `pos`; `found` collects the byte range of each param.
@@ -262,36 +365,52 @@ fn go<'a>(
     let Some((atom, rest)) = atoms.split_first() else {
         return s[pos..].is_empty() || options.trailing && &s[pos..] == b"/";
     };
-    match atom {
+    let capture = match atom {
         Atom::Lit(lit) => {
-            let end = pos + lit.len();
-            s.get(pos..end).is_some_and(|t| match options.sensitive {
-                true => t == lit,
-                false => t.eq_ignore_ascii_case(lit),
-            }) && go(rest, url, end, found, options)
+            return starts_with(&s[pos..], lit, options.sensitive)
+                && go(rest, url, pos + lit.len(), found, options);
         }
-        Atom::Param(name) | Atom::Wild(name) => {
-            let limit = match atom {
-                Atom::Wild(_) => s.len(),
-                _ => s[pos..]
-                    .iter()
-                    .position(|&c| c == b'/')
-                    .map_or(s.len(), |p| pos + p),
-            };
-            // Only char boundaries give valid text; checking the boundary keeps this linear.
-            (pos + 1..=limit)
-                .rev()
-                .filter(|&e| url.is_char_boundary(e))
-                .any(|e| {
-                    let mark = found.len();
-                    found.push((name, pos, e));
-                    go(rest, url, e, found, options) || {
-                        found.truncate(mark);
-                        false
-                    }
-                })
+        Atom::Capture(capture) => capture,
+    };
+    let segment_end = || {
+        s[pos..]
+            .iter()
+            .position(|&c| c == b'/')
+            .map_or(s.len(), |p| pos + p)
+    };
+    // One scan up to whichever ends the capture first: looking for the `/` alone would read the
+    // whole segment again from every position.
+    let limit = match capture.stop.is_empty() {
+        true if !capture.segment => s.len(),
+        true => segment_end(),
+        false => (pos..s.len())
+            .find(|&i| {
+                capture.segment && s[i] == b'/'
+                    || starts_with(&s[i..], &capture.stop, options.sensitive)
+            })
+            .unwrap_or(s.len()),
+    };
+    // Only ends past `limit`: the others have been tried by then.
+    let other = match &capture.or {
+        Or::Nothing => None,
+        Or::Text(text) => {
+            let end = pos + text.len();
+            (end > limit && starts_with(&s[pos..], text, options.sensitive)).then_some(end..=end)
         }
-    }
+        Or::Segment => Some(limit + 1..=segment_end()),
+    };
+    (pos + 1..=limit)
+        .rev()
+        .chain(other.into_iter().flat_map(Iterator::rev))
+        .filter(|&e| url.is_char_boundary(e))
+        .any(|e| {
+            let mark = found.len();
+            found.push((&capture.name, pos, e));
+            go(rest, url, e, found, options) || {
+                found.truncate(mark);
+                false
+            }
+        })
 }
 
 /// Moleculer's `utils.match`, shared with the broker's event matching.
