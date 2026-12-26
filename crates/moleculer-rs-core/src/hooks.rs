@@ -148,7 +148,11 @@ async fn run(chain: Arc<Chain>, handler: ActionHandler, ctx: Context) -> Result<
     let mut saved = keep.then(|| ctx.clone());
     let result = async {
         let mut ctx = ctx;
-        for hook in &chain.before {
+        for (i, hook) in chain.before.iter().enumerate() {
+            // The error hooks see what the earlier `before` hooks changed.
+            if i > 0 && !chain.error.is_empty() {
+                saved = Some(ctx.clone());
+            }
             ctx = hook(ctx).await?;
         }
         if keep {

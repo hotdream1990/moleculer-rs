@@ -21,6 +21,18 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[serde(transparent)]
 pub struct Error(Box<ErrorDetails>);
 
+/// Names [`ErrorDetails`] sends itself.
+const STANDARD_FIELDS: [&str; 8] = [
+    "name",
+    "message",
+    "code",
+    "type",
+    "data",
+    "retryable",
+    "nodeID",
+    "stack",
+];
+
 /// Fields of an [`Error`], reachable through `Deref`.
 /// Deserialization is lenient: JS errors may carry `null` or string codes, and any value
 /// where a string belongs.
@@ -355,9 +367,13 @@ impl Error {
         self
     }
 
-    /// Adds a field that is sent beside `name`, `message`, `code` and the rest.
+    /// Adds a field that is sent beside `name`, `message`, `code` and the rest. The name of one
+    /// of those fields is ignored, as it would be sent twice; use its setter.
     pub fn with_extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
+        let key = key.into();
+        if !STANDARD_FIELDS.contains(&key.as_str()) {
+            self.extra.insert(key, value.into());
+        }
         self
     }
 

@@ -14,6 +14,9 @@ pub(crate) type ErrorHandler =
     Arc<dyn Fn(Error, ErrorInfo) -> BoxFuture<Result<Value>> + Send + Sync>;
 
 /// Where an error happened, as the `info` argument of Moleculer's `errorHandler`.
+///
+/// The handler runs for errors of actions and event handlers. Unlike Moleculer's, it does not
+/// see a call that found no endpoint (`ServiceNotFoundError`, `ServiceNotAvailableError`).
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct ErrorInfo {
