@@ -142,6 +142,11 @@ impl Job {
     }
 
     /// Also runs once as soon as the broker has started.
+    ///
+    /// With a [`CronLock`](crate::CronLock) the startup run goes to one node. For an interval it
+    /// takes the window of that moment; for a cron expression, the nodes that start within the
+    /// same minute of the epoch clock share one startup run, so a node restarted within that
+    /// minute does not run it again.
     #[must_use]
     pub fn run_on_start(mut self) -> Self {
         self.run_on_start = true;

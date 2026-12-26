@@ -32,6 +32,11 @@
 //! [`Shutdown`] ([`Job::every_with_shutdown`], [`Job::at_with_shutdown`]) and ends early when the
 //! service stops.
 //!
+//! The jobs start with the service that mixes them in, and a [`Job::run_on_start`] run waits for
+//! the broker to have started. When jobs use a resource of another mixin, such as a database pool,
+//! mix the cron in first, so that the resource starts before the jobs and stops after them:
+//! `.mixin(cron.service()).mixin(pg.service())`.
+//!
 //! On several nodes, every node runs the job unless a [`CronLock`] says that another node took
 //! this run.
 

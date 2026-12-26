@@ -1,11 +1,12 @@
 // The loop of each job and the service that starts and stops them.
 
 use std::{
+    collections::HashSet,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use moleculer_rs_core::{Service, ServiceBroker};
 use tokio::{sync::watch, task::JoinHandle, time::timeout};
 
@@ -16,6 +17,12 @@ use crate::{
 
 /// How long a stopping broker waits for the runs in progress. Default.
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Startup runs of a cron expression in the same window of the epoch clock are one run to a lock.
+const START_WINDOW_MS: u64 = 60_000;
+
+/// How often a `run_on_start` job looks whether the broker has started.
+const START_POLL: Duration = Duration::from_millis(10);
 
 /// The jobs of a service. Add them with [`job`](Self::job), then mix [`service`](Self::service)
 /// into a service: the jobs start with the broker and stop with it.
@@ -60,8 +67,8 @@ impl Cron {
         self
     }
 
-    /// How long stopping the broker waits for the runs in progress before it abandons them.
-    /// Default 30 s.
+    /// How long stopping the broker waits for the runs in progress before it abandons them: one
+    /// limit for all the jobs together. Default 30 s.
     #[must_use]
     pub fn stop_timeout(mut self, timeout: Duration) -> Self {
         self.stop_timeout = timeout;
@@ -70,7 +77,21 @@ impl Cron {
 
     /// A mixin that starts the jobs when the broker starts the service and stops them when it
     /// stops.
+    ///
+    /// Jobs that use a resource of another mixin need it to start before them and stop after
+    /// them, so mix this one in first: `.mixin(cron.service()).mixin(pg.service())`.
     pub fn service(self) -> Service {
+        if self.lock.is_some() {
+            let mut names = HashSet::new();
+            for job in &self.jobs {
+                if !names.insert(job.name.as_str()) {
+                    tracing::warn!(
+                        "two jobs are named '{}': the lock takes their runs for one",
+                        job.name
+                    );
+                }
+            }
+        }
         let cron = Arc::new(self);
         let running: Arc<Mutex<Option<Running>>> = Arc::new(Mutex::new(None));
         let (start, stop) = (running.clone(), running);
@@ -97,11 +118,15 @@ impl Cron {
                         .take();
                     if let Some(Running { stop, tasks }) = taken {
                         let _ = stop.send(true);
-                        for mut task in tasks {
-                            if timeout(cron.stop_timeout, &mut task).await.is_err() {
-                                tracing::warn!("a job did not finish in time, it is abandoned");
-                                task.abort();
+                        let mut tasks = tasks;
+                        let all = async {
+                            for task in &mut tasks {
+                                let _ = task.await;
                             }
+                        };
+                        if timeout(cron.stop_timeout, all).await.is_err() {
+                            tracing::warn!("jobs did not finish in time, they are abandoned");
+                            tasks.iter().for_each(JoinHandle::abort);
                         }
                     }
                     Ok(())
@@ -126,27 +151,51 @@ async fn run(
     mut stop: watch::Receiver<bool>,
 ) {
     let job = &cron.jobs[index];
+    if job.run_on_start {
+        // This task is spawned from a `started` hook: the services are not all there yet.
+        while !broker.is_started() {
+            tokio::select! {
+                _ = tokio::time::sleep(START_POLL) => {}
+                _ = stop.changed() => return,
+            }
+        }
+    }
     let mut first = true;
     // The deadline of the next run of an interval job.
     let mut due = Instant::now();
+    // The time of the last scheduled run of a cron expression.
+    let mut last = None;
     loop {
-        let (wait, slot) = match &job.schedule {
+        // `at` is the wall clock time to wait for, when the run has one.
+        let mut at: Option<DateTime<Utc>> = None;
+        let (mut wait, slot) = match &job.schedule {
             Schedule::Every(period) => {
                 if !(first && job.run_on_start) {
                     due += *period;
                     // A run that took longer than the period: start counting again from now.
                     due = due.max(Instant::now());
                 }
-                let slot = epoch_ms() / (period.as_millis() as u64).max(1);
-                (due.saturating_duration_since(Instant::now()), slot)
+                let wait = due.saturating_duration_since(Instant::now());
+                // The window in which the run happens, not the one in which it is planned.
+                let slot =
+                    (epoch_ms() + wait.as_millis() as u64) / (period.as_millis() as u64).max(1);
+                (wait, slot)
             }
             Schedule::At(expression, zone) => {
                 if first && job.run_on_start {
-                    (Duration::ZERO, epoch_ms())
+                    // The same on every node. Scheduled times are whole seconds, so the 1 ms
+                    // keeps this slot apart from theirs.
+                    let now = epoch_ms();
+                    (Duration::ZERO, now - now % START_WINDOW_MS + 1)
                 } else {
-                    let now = Utc::now().with_timezone(zone);
-                    match expression.find_next_occurrence(&now, false) {
+                    let now = Utc::now();
+                    // Never the occurrence that just ran, even if the clock says it is ahead.
+                    let from = last.map_or(now, |last| now.max(last)).with_timezone(zone);
+                    match expression.find_next_occurrence(&from, false) {
                         Ok(next) => {
+                            let next = next.with_timezone(&Utc);
+                            at = Some(next);
+                            last = at;
                             let slot = next.timestamp_millis().max(0) as u64;
                             ((next - now).to_std().unwrap_or_default(), slot)
                         }
@@ -159,17 +208,26 @@ async fn run(
             }
         };
         first = false;
-        if !wait.is_zero() {
+        while !wait.is_zero() {
             tokio::select! {
                 _ = tokio::time::sleep(wait) => {}
                 _ = stop.changed() => return,
             }
+            // The sleep follows the monotonic clock, which may end before the wall clock is there.
+            wait = at.map_or(Duration::ZERO, |at| {
+                (at - Utc::now()).to_std().unwrap_or_default()
+            });
         }
         if *stop.borrow() {
             return;
         }
         if let Some(lock) = &cron.lock {
             match lock.claim(&job.name, slot).await {
+                // The stop may have come while the claim was waiting for its answer.
+                Ok(true) if *stop.borrow() => {
+                    tracing::info!("job '{}' drops a claimed run, it is stopping", job.name);
+                    return;
+                }
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(err) => {
