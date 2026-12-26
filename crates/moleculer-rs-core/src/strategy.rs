@@ -24,6 +24,9 @@ pub enum Strategy {
     /// Takes a random endpoint.
     Random,
     /// Takes the node with the lowest CPU usage among a few random ones.
+    ///
+    /// A moleculer-rs node measures its CPU usage on Linux only. Elsewhere it reports none,
+    /// so this strategy rarely picks it while other nodes report theirs.
     CpuUsage(CpuUsageOptions),
     /// Takes the host with the lowest ping latency among a few random ones.
     Latency(LatencyOptions),
