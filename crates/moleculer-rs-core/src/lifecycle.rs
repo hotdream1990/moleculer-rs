@@ -40,7 +40,7 @@ impl ServiceBroker {
     /// Without `disable_reconnect`, a transporter that does not connect is tried again every
     /// 5 s, so `start` waits until it does or [`stop`](Self::stop) is called. A `stop` called
     /// before `start` has finished makes it end with an error. A `start` called while another
-    /// one runs waits for it.
+    /// one or a `stop` runs waits for it.
     ///
     /// A `params` schema that does not compile fails `start` with a `ServiceSchemaError`
     /// before anything is connected or started, unless the validator is off.
@@ -50,6 +50,11 @@ impl ServiceBroker {
     /// What has started keeps running: call [`stop`](Self::stop) to release it. Calling
     /// `start` again instead starts only what is not started yet.
     pub async fn start(&self) -> Result<()> {
+        // A running `stop` would unpublish and disconnect what this starts. One of its own
+        // hooks must not wait: the `stop` is waiting for it.
+        if !self.in_own_stop() {
+            drop(self.0.stop_turn.lock().await);
+        }
         let stops = *self.0.stops.borrow();
         let _turn = match self.is_started() {
             true => None,
@@ -228,18 +233,21 @@ impl ServiceBroker {
     /// ends with an error. Does nothing when the broker is already stopped or when one of
     /// its own stop hooks calls it; while another `stop` runs, waits for it.
     pub async fn stop(&self) -> Result<()> {
-        if *self.0.stopped.borrow() {
-            return Ok(());
-        }
-        let this = Arc::as_ptr(&self.0) as usize;
-        if STOPPING.try_with(|broker| *broker == this).unwrap_or(false) {
+        if *self.0.stopped.borrow() || self.in_own_stop() {
             return Ok(());
         }
         let _turn = self.0.stop_turn.lock().await;
         if *self.0.stopped.borrow() {
             return Ok(());
         }
+        let this = Arc::as_ptr(&self.0) as usize;
         STOPPING.scope(this, self.stop_all()).await
+    }
+
+    /// Whether this task is stopping this broker.
+    fn in_own_stop(&self) -> bool {
+        let this = Arc::as_ptr(&self.0) as usize;
+        STOPPING.try_with(|broker| *broker == this).unwrap_or(false)
     }
 
     async fn stop_all(&self) -> Result<()> {
