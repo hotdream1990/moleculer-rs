@@ -184,7 +184,12 @@ impl Transporter for Kafka {
                 Session::open(&connector, &subscriptions, &incoming),
             )
             .await
-            .map_err(|_| Error::server("Kafka: connecting timed out"))??;
+            .unwrap_or_else(|_| Err(Error::server("Kafka: connecting timed out")));
+            let opened = opened.inspect_err(|err| {
+                if let Some(cluster) = &cluster {
+                    cluster.transporter_error_of("publisherError", err);
+                }
+            })?;
             *lock(&slot) = Some(Arc::new(opened));
             let task = tokio::spawn(watch(Watch {
                 connector,
