@@ -71,6 +71,10 @@ impl Outbox {
 
     /// Creates the table and its indexes if they are not there; call it once the pool is open, or
     /// create them in a migration.
+    ///
+    /// An index that a newer version adds to a table already there blocks writes while it is built.
+    /// On a large table create it beforehand, e.g. for the table `outbox`:
+    /// `CREATE INDEX CONCURRENTLY outbox_sending ON outbox (next_attempt_at) WHERE status = 'sending'`.
     pub async fn ensure_table(&self) -> Result<()> {
         let Some(payload) = &self.cols.payload else {
             return Err(Error::server(
