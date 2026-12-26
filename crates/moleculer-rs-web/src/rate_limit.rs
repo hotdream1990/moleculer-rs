@@ -45,7 +45,7 @@ pub type StoreFactory = Arc<dyn Fn(Duration) -> Arc<dyn RateLimitStore> + Send +
 
 /// The default store: counts per key in memory; every window the counts start over.
 pub struct MemoryStore {
-    window: Duration,
+    pub(crate) window: Duration,
     state: Mutex<State>,
 }
 
@@ -151,7 +151,7 @@ impl Usage {
 /// Build it once and keep it (in the state of the service): its counters live in it, so one
 /// built for each call always counts 1 and never blocks.
 pub struct RateLimiter {
-    opts: RateLimit,
+    pub(crate) opts: RateLimit,
     store: Arc<dyn RateLimitStore>,
 }
 

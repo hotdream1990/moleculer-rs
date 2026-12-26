@@ -32,6 +32,7 @@ mod callback;
 mod camel;
 mod compress;
 mod cors;
+mod debug;
 pub mod errors;
 mod etag;
 mod gateway;
@@ -60,6 +61,9 @@ mod upload;
 use std::{net::SocketAddr, sync::Arc};
 
 use moleculer_rs_core::{Result, Service};
+
+// The types of these crates are in the API: `HeaderMap` in the hooks, `Level` in the settings.
+pub use {hyper::http, tracing};
 
 pub use settings::{
     BodyParsers, Cors, Flow, JsonOptions, MappingPolicy, MiddlewareCall, Origin, OriginFn,
