@@ -235,7 +235,9 @@ impl JobStore for PgJobStore {
                             .map_db()?;
                         let owner: i64 = row.try_get("owner").map_db()?;
                         let kind: i64 = row.try_get("kind").map_db()?;
-                        if limits.per_owner.is_some_and(|max| owner >= max as i64) {
+                        if new_job.owner.is_some()
+                            && limits.per_owner.is_some_and(|max| owner >= max as i64)
+                        {
                             return Ok(Admission::OwnerBusy);
                         }
                         if limits.per_kind.is_some_and(|max| kind >= max as i64) {
@@ -406,18 +408,58 @@ impl JobStore for PgJobStore {
         error: JobError,
         ttl: Duration,
     ) -> JobFuture<'a, Vec<Job>> {
+        self.fail_node_except(node_id, &[], error, ttl)
+    }
+
+    fn fail_node_except<'a>(
+        &'a self,
+        node_id: &'a str,
+        keep: &'a [String],
+        error: JobError,
+        ttl: Duration,
+    ) -> JobFuture<'a, Vec<Job>> {
         Box::pin(async move {
             let pool = self.pg.pool()?;
             let sql = format!(
                 "UPDATE {t} SET status = 'failed', error_code = $2, error_message = $3,
                    expires_at = now() + make_interval(secs => $4)
                  WHERE node_id = $1 AND status = 'running' AND expires_at > now() - {ORPHAN_KEEP}
+                   AND NOT (id = ANY($5))
                  RETURNING {columns}",
                 t = self.table,
                 columns = Self::columns()
             );
             let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(node_id)
+                .bind(error.code)
+                .bind(error.message)
+                .bind(ttl.as_secs_f64())
+                .bind(keep)
+                .fetch_all(&pool)
+                .await
+                .map_db()?;
+            rows.iter().map(job).collect()
+        })
+    }
+
+    fn fail_jobs<'a>(
+        &'a self,
+        ids: &'a [String],
+        error: JobError,
+        ttl: Duration,
+    ) -> JobFuture<'a, Vec<Job>> {
+        Box::pin(async move {
+            let pool = self.pg.pool()?;
+            let sql = format!(
+                "UPDATE {t} SET status = 'failed', error_code = $2, error_message = $3,
+                   expires_at = now() + make_interval(secs => $4)
+                 WHERE id = ANY($1) AND status = 'running'
+                 RETURNING {columns}",
+                t = self.table,
+                columns = Self::columns()
+            );
+            let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(ids)
                 .bind(error.code)
                 .bind(error.message)
                 .bind(ttl.as_secs_f64())
