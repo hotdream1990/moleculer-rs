@@ -52,6 +52,15 @@ pub struct Amqp {
     balanced: Arc<Balanced>,
 }
 
+impl std::fmt::Debug for Amqp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Amqp")
+            .field("prefetch", &self.prefetch)
+            .field("max_packet_size", &self.max_packet_size)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The `disable_balancer` queues to consume, kept apart from the connection that consumes them.
 #[derive(Default)]
 struct Balanced {
