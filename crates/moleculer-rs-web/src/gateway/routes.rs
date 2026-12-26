@@ -6,7 +6,7 @@ use moleculer_rs_core::{Error, Value};
 
 use super::Gateway;
 use crate::{
-    router::{Config, Register, Router},
+    router::{Config, Register, Router, full_path},
     settings::RouteConfig,
 };
 
@@ -53,9 +53,11 @@ impl Gateway {
         // A route that is added or replaced starts its counters over; the others keep theirs.
         let new = Config::new(cfg, &self.settings);
         let cfg = &new.route;
+        // As the router compares them, so that `a`, `/a` and `//a` are one route.
+        let path_of = |path: &str| full_path(&self.settings, path);
         let same = |c: &Config| match (&c.route.name, &cfg.name) {
             (Some(a), Some(b)) => a == b,
-            _ => c.route.path == cfg.path,
+            _ => path_of(&c.route.path) == path_of(&cfg.path),
         };
         let at = match next.iter().position(same) {
             Some(i) => {
@@ -81,9 +83,10 @@ impl Gateway {
     /// `removeRoute`: by name when given, else by path. Tells whether a route was removed.
     pub(crate) fn remove_route(&self, name: Option<&str>, path: Option<&str>) -> bool {
         let mut configs = self.configs.write().unwrap_or_else(|e| e.into_inner());
+        let path = path.map(|p| full_path(&self.settings, p));
         let found = configs.iter().position(|c| match name {
             Some(n) => c.route.name.as_deref() == Some(n),
-            None => path == Some(c.route.path.as_str()),
+            None => path == Some(full_path(&self.settings, &c.route.path)),
         });
         let Some(i) = found else { return false };
         configs.remove(i);
