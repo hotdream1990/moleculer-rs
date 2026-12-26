@@ -4,7 +4,7 @@
 // why it is given to sqlx as `AssertSqlSafe`.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     future::Future,
     sync::{
         Arc,
@@ -13,14 +13,14 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use moleculer_rs_core::{BoxFuture, Error, Result, Service, ServiceBroker};
-use moleculer_rs_cron::{Cron, Job};
+use moleculer_rs_core::{BoxFuture, Error, EventOptions, Result, Service, ServiceBroker, Value};
+use moleculer_rs_cron::{Cron, Job, Shutdown};
 use moleculer_rs_sqlx::{DbResultExt, sqlx};
 use sqlx::Row;
 
 use crate::{
     columns::Columns,
-    delivery::{Clear, Delivery, Message, Outcome},
+    delivery::{Clear, Delivery, Message},
     outbox::Outbox,
 };
 
@@ -36,16 +36,16 @@ type Handler = Arc<dyn Fn(Message, ServiceBroker) -> BoxFuture<Result<Delivery>>
 /// the next delay of [`retry`](Self::retry); when the delays are used up the message is `failed`.
 #[derive(Clone)]
 pub struct Worker {
-    outbox: Outbox,
+    pub(crate) outbox: Outbox,
     handlers: HashMap<String, Handler>,
     default_handler: Option<Handler>,
     emit_events: bool,
     poll: Duration,
     batch: i64,
-    retry: Vec<Duration>,
+    pub(crate) retry: Vec<Duration>,
     stuck_after: Duration,
     keep: Option<Duration>,
-    clear_on_skip: Vec<Clear>,
+    pub(crate) clear_on_skip: Vec<Clear>,
     name: Option<String>,
     claim_where: Vec<&'static str>,
     skip_where: Vec<(&'static str, String)>,
@@ -104,6 +104,14 @@ impl Worker {
 
     /// Delivers the messages of every topic without a handler by emitting an event named as the
     /// topic, with the payload as its params. Without this the worker takes only its topics.
+    ///
+    /// The message is `sent` once the event is handed to the listeners there are: published to the
+    /// transporter for those of other nodes, and run without an error for those of this node. A
+    /// failure of either is retried, so a listener can get the event again. It is not a proof that
+    /// a remote listener handled it, and an event that nobody listens to (the consumer is not up
+    /// yet, or was removed) is `sent` too. When the message must be processed, give the topic a
+    /// handler with [`topic`](Self::topic) that makes a [`call`](ServiceBroker::call) and returns
+    /// its error.
     #[must_use]
     pub fn emit_events(mut self) -> Self {
         self.emit_events = true;
@@ -132,8 +140,10 @@ impl Worker {
         self
     }
 
-    /// A message left `sending` this long (its node died) is put back in the queue. Default 5 min:
-    /// keep it above the longest a handler can take.
+    /// A message left `sending` this long (its node died) is put back in the queue. Default 5 min.
+    /// The time starts when the handler of the message is called, so keep it above the longest one
+    /// handler can take: a slower one may be delivered again by another worker. A worker puts
+    /// back only the messages it would take itself (its topics and conditions).
     #[must_use]
     pub fn stuck_after(mut self, after: Duration) -> Self {
         self.stuck_after = after;
@@ -220,9 +230,9 @@ impl Worker {
         let poll = self.poll;
         let name = self.job_name();
         let worker = Arc::new(self);
-        Job::every(name, poll, move |broker| {
+        Job::every_with_shutdown(name, poll, move |broker, shutdown| {
             let worker = worker.clone();
-            async move { worker.run(broker).await }
+            async move { worker.run(broker, shutdown).await }
         })
     }
 
@@ -238,15 +248,12 @@ impl Worker {
             .mixin(pg)
     }
 
-    async fn run(&self, broker: ServiceBroker) -> Result<()> {
+    async fn run(&self, broker: ServiceBroker, shutdown: Shutdown) -> Result<()> {
         self.recover().await?;
         self.skip_marked().await?;
-        loop {
-            let taken = self.claim().await?;
-            let full = taken.len() as i64 >= self.batch;
-            for message in taken {
-                self.deliver(message, &broker).await?;
-            }
+        while !shutdown.is_stopping() {
+            let (taken, full) = self.claim().await?;
+            self.deliver_all(taken, &broker, &shutdown).await?;
             if !full {
                 break;
             }
@@ -255,6 +262,39 @@ impl Worker {
             self.sweep().await?;
         }
         self.warn_unhandled().await;
+        Ok(())
+    }
+
+    /// Delivers a claimed batch one message at a time. When the service stops, those not started
+    /// are given back at once, while the one in progress goes on.
+    async fn deliver_all(
+        &self,
+        taken: Vec<Message>,
+        broker: &ServiceBroker,
+        shutdown: &Shutdown,
+    ) -> Result<()> {
+        let mut queue = VecDeque::from(taken);
+        while let Some(message) = queue.pop_front() {
+            if shutdown.is_stopping() {
+                queue.push_front(message);
+                return self.release(queue).await;
+            }
+            // The wait behind the others of the batch does not count against `stuck_after`.
+            if !self.renew(&message).await? {
+                continue;
+            }
+            let delivery = self.deliver(message, broker);
+            tokio::pin!(delivery);
+            tokio::select! {
+                () = &mut delivery => {}
+                () = shutdown.stopped() => {
+                    if let Err(err) = self.release(std::mem::take(&mut queue)).await {
+                        tracing::warn!("outbox: cannot give back the messages not delivered: {err}");
+                    }
+                    delivery.await;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -322,19 +362,32 @@ impl Worker {
         }
     }
 
-    /// Puts back what a dead node left `sending`.
+    /// Puts back what a dead node left `sending`, among what this worker would take or skip.
     async fn recover(&self) -> Result<()> {
         let pool = self.outbox.pg.pool()?;
         let c = self.cols();
+        let topics: Vec<String> = self.handlers.keys().cloned().collect();
+        let mut scope = String::new();
+        if !self.claim_where.is_empty() {
+            scope = format!(" AND ((({}))", self.claim_where.join(") AND ("));
+            for (condition, _) in &self.skip_where {
+                scope.push_str(&format!(" OR ({condition})"));
+            }
+            scope.push(')');
+        }
         let sql = format!(
-            "UPDATE {t} SET {status} = 'pending', {due} = now()
-             WHERE {status} = 'sending' AND {due} < now() - make_interval(secs => $1)",
+            "UPDATE {t} o SET {status} = 'pending', {due} = now()
+             WHERE o.{status} = 'sending' AND o.{due} < now() - make_interval(secs => $1)
+               AND ($2 OR o.{topic} = ANY($3)){scope}",
             t = self.outbox.table,
             status = c.status,
             due = c.next_attempt_at,
+            topic = c.topic,
         );
         sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(self.stuck_after.as_secs_f64())
+            .bind(self.takes_any_topic())
+            .bind(topics)
             .execute(&pool)
             .await
             .map_db()?;
@@ -349,7 +402,7 @@ impl Worker {
         let pool = self.outbox.pg.pool()?;
         let c = self.cols();
         let topics: Vec<String> = self.handlers.keys().cloned().collect();
-        let any_topic = self.emit_events || self.default_handler.is_some();
+        let any_topic = self.takes_any_topic();
         // A column that only says when a message was sent stays empty for a skipped one.
         let stamp = if c.stamp_only_sent {
             String::new()
@@ -369,7 +422,7 @@ impl Worker {
             sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(any_topic)
                 .bind(&topics)
-                .bind(reason)
+                .bind(without_nul(reason))
                 .execute(&pool)
                 .await
                 .map_db()?;
@@ -377,12 +430,17 @@ impl Worker {
         Ok(())
     }
 
-    fn cols(&self) -> &Columns {
+    fn takes_any_topic(&self) -> bool {
+        self.emit_events || self.default_handler.is_some()
+    }
+
+    pub(crate) fn cols(&self) -> &Columns {
         &self.outbox.cols
     }
 
-    /// Takes the due messages, so that no other worker takes them too.
-    async fn claim(&self) -> Result<Vec<Message>> {
+    /// Takes the due messages, so that no other worker takes them too, in the order they are due.
+    /// Also says whether the batch was full.
+    async fn claim(&self) -> Result<(Vec<Message>, bool)> {
         let pool = self.outbox.pg.pool()?;
         let topics: Vec<String> = self.handlers.keys().cloned().collect();
         let c = self.cols();
@@ -397,17 +455,20 @@ impl Worker {
             .collect();
         let sql = format!(
             "WITH due AS (
-               SELECT o.{id} FROM {t} o
+               SELECT o.{id}, o.{due} AS was_due FROM {t} o
                WHERE o.{status} = 'pending' AND o.{due} <= now()
                  AND ($2 OR o.{topic} = ANY($3)){extra}
                ORDER BY o.{due}, o.{id}
                LIMIT $1
                FOR UPDATE SKIP LOCKED
+             ), taken AS (
+               UPDATE {t} o SET {status} = 'sending',
+                   {attempts} = coalesce(o.{attempts}, 0) + 1, {due} = now()
+               FROM due WHERE o.{id} = due.{id}
+               RETURNING o.{id}::text AS id, o.{topic} AS topic, {payload} AS payload,
+                         o.{attempts}::int AS attempts, due.was_due, o.{id} AS row_id
              )
-             UPDATE {t} o SET {status} = 'sending', {attempts} = o.{attempts} + 1, {due} = now()
-             FROM due WHERE o.{id} = due.{id}
-             RETURNING o.{id}::text AS id, o.{topic} AS topic, {payload} AS payload,
-                       o.{attempts} AS attempts",
+             SELECT id, topic, payload, attempts FROM taken ORDER BY was_due, row_id",
             t = self.outbox.table,
             id = c.id,
             status = c.status,
@@ -417,32 +478,51 @@ impl Worker {
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(self.batch)
-            .bind(self.emit_events || self.default_handler.is_some())
+            .bind(self.takes_any_topic())
             .bind(topics)
             .fetch_all(&pool)
             .await
             .map_db()?;
-        rows.iter()
-            .map(|row| {
-                Ok(Message {
-                    id: row.try_get("id").map_db()?,
-                    topic: row.try_get("topic").map_db()?,
-                    payload: row.try_get("payload").map_db()?,
-                    attempt: row.try_get("attempts").map_db()?,
-                })
-            })
-            .collect()
+        let mut taken = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let id: String = row.try_get("id").map_db()?;
+            let attempt: i32 = row.try_get("attempts").map_db()?;
+            let topic = row.try_get::<String, _>("topic");
+            // A NULL payload of a table of your own is handed over as `null`.
+            let payload = row.try_get::<Option<Value>, _>("payload");
+            match topic.and_then(|topic| Ok((topic, payload?.unwrap_or_default()))) {
+                Ok((topic, payload)) => taken.push(Message {
+                    id,
+                    topic,
+                    payload,
+                    attempt,
+                }),
+                // One row that cannot be read must not hold up the others.
+                Err(err) => {
+                    let err = Error::server(format!("the row cannot be read: {err}"));
+                    self.failed(&id, attempt, &err).await;
+                }
+            }
+        }
+        Ok((taken, rows.len() as i64 >= self.batch))
     }
 
-    async fn deliver(&self, message: Message, broker: &ServiceBroker) -> Result<()> {
+    async fn deliver(&self, message: Message, broker: &ServiceBroker) {
         let (id, attempt) = (message.id.clone(), message.attempt);
-        let outcome = self.handle(message, broker).await;
-        match outcome {
-            Ok(delivery) => self.finish(&id, delivery).await,
-            Err(err) => {
-                tracing::warn!("outbox message {id} failed (attempt {attempt}): {err}");
-                self.retry_or_fail(&id, attempt, &err).await
+        match self.handle(message, broker).await {
+            Ok(delivery) => {
+                if let Err(err) = self.finish(&id, attempt, delivery).await {
+                    tracing::error!("outbox: cannot record the delivery of message {id}: {err}");
+                }
             }
+            Err(err) => self.failed(&id, attempt, &err).await,
+        }
+    }
+
+    async fn failed(&self, id: &str, attempt: i32, err: &Error) {
+        tracing::warn!("outbox message {id} failed (attempt {attempt}): {err}");
+        if let Err(err) = self.retry_or_fail(id, attempt, err).await {
+            tracing::error!("outbox: cannot record the failure of message {id}: {err}");
         }
     }
 
@@ -457,107 +537,15 @@ impl Worker {
         {
             Some(handler) => tokio::spawn(handler(message, broker)),
             None => tokio::spawn(async move {
-                broker.emit(&message.topic, message.payload).await?;
+                let options = EventOptions::default().throw_error(true);
+                broker
+                    .emit_with(&message.topic, message.payload, options)
+                    .await?;
                 Ok(Delivery::sent())
             }),
         };
         task.await
             .map_err(|err| Error::server(format!("handler panicked: {err}")))?
-    }
-
-    async fn finish(&self, id: &str, delivery: Delivery) -> Result<()> {
-        let (status, note) = match delivery.outcome {
-            Outcome::Sent => ("sent", None),
-            Outcome::Skip(reason) => ("skipped", Some(reason)),
-            Outcome::Fail(reason) => ("failed", Some(reason)),
-        };
-        // What the worker always clears of a skipped message, then what the handler asked for,
-        // which wins for a column in both.
-        let mut columns = Vec::new();
-        if status == "skipped" {
-            columns.extend(self.clear_on_skip.iter().cloned());
-        }
-        columns.extend(delivery.clear);
-        let clear = assignments(&columns);
-        let marked = self.mark(id, status, note.as_deref(), &clear).await;
-        match marked {
-            // Left `sending`, the message would be delivered again: mark it without the columns.
-            Err(err) if !clear.is_empty() => {
-                tracing::error!(
-                    "outbox {}: message {id} is marked {status} but its columns are not cleared: {err}",
-                    self.outbox.table
-                );
-                self.mark(id, status, note.as_deref(), "").await
-            }
-            other => other,
-        }
-    }
-
-    async fn mark(&self, id: &str, status: &str, note: Option<&str>, clear: &str) -> Result<()> {
-        let pool = self.outbox.pg.pool()?;
-        let c = self.cols();
-        let stamp = if c.stamp_only_sent {
-            format!("{} = CASE WHEN $2 = 'sent' THEN now() END", c.finished_at)
-        } else {
-            format!("{} = now()", c.finished_at)
-        };
-        let sql = format!(
-            "UPDATE {t} SET {status} = $2, {last_error} = $3, {stamp}{clear} WHERE {id} = $1::text::{id_type}",
-            t = self.outbox.table,
-            status = c.status,
-            last_error = c.last_error,
-            id = c.id,
-            id_type = c.id_type.sql(),
-        );
-        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(id)
-            .bind(status)
-            .bind(note)
-            .execute(&pool)
-            .await
-            .map_db()?;
-        Ok(())
-    }
-
-    async fn retry_or_fail(&self, id: &str, attempt: i32, err: &Error) -> Result<()> {
-        let pool = self.outbox.pg.pool()?;
-        let c = self.cols();
-        let note: String = err.message.chars().take(500).collect();
-        // No wait left: the message fails.
-        let wait = usize::try_from(attempt - 1)
-            .ok()
-            .and_then(|i| self.retry.get(i))
-            .map(Duration::as_secs_f64);
-        let stamp = if c.stamp_only_sent {
-            String::new()
-        } else {
-            format!(
-                "{} = CASE WHEN $3::float8 IS NULL THEN now() END,",
-                c.finished_at
-            )
-        };
-        let sql = format!(
-            "UPDATE {t} SET {last_error} = $2,
-                {status} = CASE WHEN $3::float8 IS NULL THEN 'failed' ELSE 'pending' END,
-                {stamp}
-                {due} = CASE WHEN $3::float8 IS NULL THEN {due}
-                             ELSE now() + make_interval(secs => $3) END
-             WHERE {id} = $1::text::{id_type}",
-            t = self.outbox.table,
-            last_error = c.last_error,
-            status = c.status,
-            due = c.next_attempt_at,
-            id = c.id,
-            id_type = c.id_type.sql(),
-        );
-        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(id)
-            .bind(note)
-            .bind(wait)
-            .execute(&pool)
-            .await
-            .map_db()?;
-        Ok(())
     }
 
     async fn sweep(&self) -> Result<()> {
@@ -589,8 +577,13 @@ impl Worker {
     }
 }
 
+/// Postgres takes no NUL character in text.
+pub(crate) fn without_nul(text: &str) -> String {
+    text.replace('\0', "")
+}
+
 /// The `SET` items that clear the columns, each column once (the last choice for it).
-fn assignments(columns: &[Clear]) -> String {
+pub(crate) fn assignments(columns: &[Clear]) -> String {
     let by_column: BTreeMap<&str, &str> = columns
         .iter()
         .map(|c| (c.column.as_str(), c.value))
