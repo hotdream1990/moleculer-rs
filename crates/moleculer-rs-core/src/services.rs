@@ -10,6 +10,10 @@ use crate::{
     registry::ActionEndpoint,
 };
 
+/// Logged when two local services have the same full name.
+pub(crate) const SHARED_NAME: &str = "another service here has the same full name: \
+    calls are balanced between them, and remove_service removes them all";
+
 /// A service hook of the middlewares; see [`ServiceBroker::run_service_hook`].
 #[allow(dead_code)] // built by the lifecycle
 #[derive(Debug, Clone, Copy)]
@@ -23,6 +27,9 @@ pub(crate) enum ServiceHook {
 impl ServiceBroker {
     /// Adds a service at run time, as Moleculer's `createService`: it starts now if the
     /// broker runs, and other nodes learn about it from a new INFO.
+    ///
+    /// Unlike Moleculer, a service with the full name of another one is added too, with a
+    /// warning: the actions and events of both are served.
     pub async fn add_service(&self, service: impl Into<Service>) -> Result<()> {
         let inner = &self.0;
         let user = inner.user_middlewares;
@@ -35,13 +42,17 @@ impl ServiceBroker {
         ));
         // Atomic with the snapshot `start` takes of the services, so none is started twice
         // or missed.
-        let running = {
+        let (running, stops) = {
             let mut services = self.services();
+            if services.iter().any(|s| s.entry.name == svc.entry.name) {
+                tracing::warn!(service = %svc.entry.name, "{SHARED_NAME}");
+            }
             services.push(svc.clone());
-            self.is_started() || inner.starting.load(Ordering::Acquire)
+            let running = self.is_started() || inner.starting.load(Ordering::Acquire);
+            (running, *inner.stops.borrow())
         };
         if running {
-            if let Err(err) = self.start_service(&svc).await {
+            if let Err(err) = self.start_service(&svc, stops, None).await {
                 tracing::error!(service = %svc.entry.name, %err, "unable to start the service");
                 let payload = json!({
                     "error": err.to_string(),
@@ -60,32 +71,54 @@ impl ServiceBroker {
     }
 
     /// Stops and removes a local service by its full name (e.g. `v2.math`), as Moleculer's
-    /// `destroyService`: other nodes stop calling it, then its `stopped` hooks run.
+    /// `destroyService`: other nodes are told to stop calling it, then its `stopped` hooks
+    /// run. Every service added under that name goes, one after another. A service still
+    /// waiting for its dependencies is not started.
     pub async fn remove_service(&self, name: &str) -> Result<()> {
-        let svc = {
+        let removed: Vec<_> = {
             let mut services = self.services();
-            let at = services.iter().position(|s| &*s.entry.name == name);
-            at.map(|at| services.remove(at))
+            let removed = services.extract_if(.., |s| &*s.entry.name == name);
+            let removed: Vec<_> = removed.collect();
+            for svc in &removed {
+                svc.removed.send_replace(true);
+            }
+            removed
         };
-        let svc = svc.ok_or_else(|| Error::service_not_found(name, None))?;
-        self.0
-            .registry
-            .unregister(&svc.entry.node_id, &svc.entry.name);
-        if self.is_started() {
-            self.republish().await?;
+        let Some(first) = removed.first() else {
+            return Err(Error::service_not_found(name, None));
+        };
+        self.0.registry.unregister(&first.entry.node_id, name);
+        // At once, not debounced: requests sent meanwhile would find no service.
+        if self.is_started()
+            && let Err(err) = self.send_services().await
+        {
+            tracing::warn!(%err, "unable to send the changed services");
         }
-        if let Err(err) = self.run_stopped(&svc).await {
-            tracing::error!(service = %svc.entry.name, %err, "unable to stop the service");
-            let payload = json!({
-                "error": err.to_string(),
-                "module": "broker",
-                "type": "failedServiceDestruction",
-            });
-            self.emit_internal("$broker.error", payload).await;
+        for svc in &removed {
+            if let Err(err) = self.run_stopped(svc).await {
+                tracing::error!(service = %svc.entry.name, %err, "unable to stop the service");
+                let payload = json!({
+                    "error": err.to_string(),
+                    "module": "broker",
+                    "type": "failedServiceDestruction",
+                });
+                self.emit_internal("$broker.error", payload).await;
+            }
         }
         let changed = json!({ "localService": true });
         self.emit_internal("$services.changed", changed).await;
         Ok(())
+    }
+
+    /// Publishes a service that has started, unless `remove_service` took it meanwhile.
+    pub(crate) fn register_unless_removed(&self, svc: &Prepared) -> bool {
+        // Held over the registration, so a removal comes wholly before or after it.
+        let _services = self.services();
+        let keep = !*svc.removed.borrow();
+        if keep {
+            self.0.registry.register(svc.entry.clone());
+        }
+        keep
     }
 
     /// Calls an action of a service on this node by its full name (`users.secret`), private

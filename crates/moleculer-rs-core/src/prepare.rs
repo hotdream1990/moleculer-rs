@@ -2,12 +2,12 @@
 // src/middlewares/debounce.js and src/middlewares/throttle.js
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::AtomicU64},
     time::{Duration, Instant},
 };
 
 use serde_json::{Map, Value};
-use tokio::task::AbortHandle;
+use tokio::{sync::watch, task::AbortHandle};
 
 use crate::{
     ActionDef, ActionHandler, BrokerOptions, CacheOptions, Context, EventDef, EventHandler,
@@ -37,6 +37,10 @@ pub(crate) struct Prepared {
     /// [`ServiceBroker::call_local`]: crate::ServiceBroker::call_local
     pub private: Vec<Arc<ActionEndpoint>>,
     pub dependencies: Vec<String>,
+    /// Set by `remove_service`, which ends a start still waiting.
+    pub removed: watch::Sender<bool>,
+    /// One more than the stop count of the start that started it; `0` before.
+    pub up: AtomicU64,
     pub started: Vec<Hook>,
     pub stopped: Vec<Hook>,
     /// `$dependencyTimeout` setting; `None` (or zero) uses the broker's.
@@ -200,6 +204,8 @@ pub(crate) fn prepare_with(
         def: service_def,
         private,
         dependencies: svc.dependencies,
+        removed: watch::Sender::new(false),
+        up: AtomicU64::new(0),
         started: svc.started,
         stopped: svc.stopped,
         dependency_timeout,
