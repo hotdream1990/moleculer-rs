@@ -79,5 +79,7 @@ pub use tracer::{
     Sampling, Span, SpanConverter, SpanData, SpanLog, SpanOptions, SpanService, TagFields, Tracer,
     Tracing,
 };
+#[doc(hidden)]
+pub use transit::set_package_version;
 pub use transit::{Cluster, ClusterNode};
 pub use transporter::{BalancedSubscription, Incoming, Subscription, Transporter, receive_tracked};

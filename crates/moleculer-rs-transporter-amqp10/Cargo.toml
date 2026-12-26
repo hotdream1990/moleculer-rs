@@ -16,8 +16,7 @@ repository.workspace = true
 tls = ["dep:tokio-rustls", "dep:rustls-native-certs"]
 
 [dependencies]
-# `receive_tracked` came with 1.4.
-moleculer-rs-core = { path = "../moleculer-rs-core", version = "1.4", default-features = false }
+moleculer-rs-core.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 fe2o3-amqp = "0.18"

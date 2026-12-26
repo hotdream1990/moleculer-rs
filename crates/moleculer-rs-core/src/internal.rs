@@ -135,7 +135,7 @@ fn options(broker: &ServiceBroker) -> Value {
         "namespace": o.namespace,
         "transporter": broker.transporter_name(),
         "serializer": broker.serializer_name(),
-        "cacher": broker.cacher().map(|c| type_name(&**c)),
+        "cacher": broker.cacher().map(|c| short_name(c.type_name())),
         "requestTimeout": o.request_timeout.map_or(0, ms),
         "retryPolicy": { "enabled": r.enabled, "retries": r.retries, "delay": ms(r.delay), "maxDelay": ms(r.max_delay), "factor": r.factor },
         "contextParamsCloning": false,
@@ -164,8 +164,8 @@ fn options(broker: &ServiceBroker) -> Value {
         "hotReload": false,
         "metadata": o.metadata,
         "skipProcessEventRegistration": o.skip_process_event_registration,
+        "logLevel": log_level(),
         // Moleculer's hooks and factories, as the JSON of an unset one
-        "logLevel": null,
         "errorRegenerator": null,
         "uidGenerator": null,
         "errorHandler": null,
@@ -192,10 +192,17 @@ fn discoverer(o: &BrokerOptions) -> Value {
     })
 }
 
-/// Short name of the type of `value`, e.g. `MemoryCacher`.
-pub(crate) fn type_name<T: ?Sized>(value: &T) -> &str {
-    let full = std::any::type_name_of_val(value);
-    full.rsplit("::").next().unwrap_or(full)
+/// The most verbose level that the `tracing` subscriber of the process lets through; `None` when
+/// nothing is logged.
+fn log_level() -> Option<String> {
+    let level = tracing::level_filters::LevelFilter::current();
+    level.into_level().map(|l| l.as_str().to_ascii_lowercase())
+}
+
+/// The type name without its path and generics, e.g. `MemoryCacher`.
+pub(crate) fn short_name(full: &str) -> &str {
+    let plain = full.split('<').next().unwrap_or(full);
+    plain.rsplit("::").next().unwrap_or(plain)
 }
 
 /// Boolean param, also accepting `"true"` like Moleculer's `convert: true`.

@@ -27,6 +27,7 @@ use tracing_subscriber::{Layer, Registry, filter::LevelFilter, filter::Targets, 
 /// subscriber set before is kept: the call then does nothing. An invalid value is an error
 /// that names the variable.
 pub fn init_logging() -> Result<()> {
+    moleculer_rs_core::set_package_version(crate::VERSION);
     let filter = filter(
         var("LOGLEVEL").as_deref(),
         var("RUST_LOG").as_deref(),

@@ -244,6 +244,14 @@ pub(crate) struct ClientInfo {
     pub version: String,
     #[serde(rename = "langVersion", default, deserialize_with = "or_default")]
     pub lang_version: String,
+    /// The version of `moleculer-rs-core`, when `version` is the one of the `moleculer-rs` crate.
+    /// Without it a Rust node sends the version of the core as `version`, as core did before 1.5.
+    #[serde(
+        default,
+        deserialize_with = "or_default",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub core: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

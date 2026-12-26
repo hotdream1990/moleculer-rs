@@ -56,7 +56,7 @@ impl ServiceBroker {
     /// Name of the transporter type for `$node.options`; `None` without one.
     pub(crate) fn transporter_name(&self) -> Option<String> {
         let transit = self.transit()?;
-        Some(crate::internal::type_name(&*transit.tx).to_owned())
+        Some(crate::internal::short_name(transit.tx.type_name()).to_owned())
     }
 
     /// Name of the serializer, as Moleculer spells it, for `$node.options`.
@@ -117,6 +117,7 @@ impl ServiceBroker {
             node.hostname.clone_from(&info.hostname);
             node.ip_list.clone_from(&info.ip_list);
             node.client = info.client.clone();
+            node.ver = Some(info.ver.clone());
             node.port = info.port;
             node.config = Value::Object(info.config.clone());
             node.metadata = Value::Object(info.metadata.clone());
@@ -297,12 +298,23 @@ pub(super) fn local_ips() -> &'static [String] {
     })
 }
 
+static PACKAGE_VERSION: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+
+/// For the `moleculer-rs` crate only: its version, which nodes then publish as theirs.
+#[doc(hidden)]
+pub fn set_package_version(version: &'static str) {
+    let _ = PACKAGE_VERSION.set(version);
+}
+
 /// This implementation, as sent in `INFO.client`.
 pub(crate) fn client() -> ClientInfo {
+    let core = env!("CARGO_PKG_VERSION");
+    let package = PACKAGE_VERSION.get();
     ClientInfo {
         kind: "rust".into(),
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: (*package.unwrap_or(&core)).into(),
         lang_version: env!("MOLECULER_RS_RUSTC_VERSION").into(),
+        core: package.map(|_| core.into()),
     }
 }
 

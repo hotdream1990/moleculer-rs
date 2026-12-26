@@ -26,6 +26,10 @@ impl AnyTransporter {
 }
 
 impl Transporter for AnyTransporter {
+    fn type_name(&self) -> &'static str {
+        self.0.type_name()
+    }
+
     fn balances(&self) -> bool {
         self.0.balances()
     }
@@ -84,6 +88,7 @@ const DEFAULT_URLS: [(&str, &str); 8] = [
 /// `kafka`, and `mqtt-tls` and so on for TLS). A scheme whose feature is off and an unknown one
 /// are errors here.
 pub fn transporter_from_url(url: &str) -> Result<AnyTransporter> {
+    moleculer_rs_core::set_package_version(crate::VERSION);
     let url = url.trim();
     let url = DEFAULT_URLS
         .iter()
