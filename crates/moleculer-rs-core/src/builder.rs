@@ -364,6 +364,12 @@ impl BrokerBuilder {
         self
     }
 
+    /// Builds the broker and runs it until Ctrl+C or SIGTERM: `build().run()`, for a `main` that
+    /// does not need the broker. See [`ServiceBroker::run`].
+    pub async fn run(self) -> crate::Result<()> {
+        self.build().run().await
+    }
+
     /// Builds the broker. Middlewares wrap the handlers here, once.
     pub fn build(self) -> ServiceBroker {
         crate::health::mark_start();

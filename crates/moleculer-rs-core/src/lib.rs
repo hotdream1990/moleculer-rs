@@ -27,6 +27,7 @@ mod middleware;
 mod object;
 mod outgoing;
 mod packets;
+mod param;
 mod pattern;
 mod prepare;
 mod registry;

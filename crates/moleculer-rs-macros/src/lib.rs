@@ -12,14 +12,24 @@ use proc_macro2::{Span, TokenStream as Tokens};
 use quote::{quote, quote_spanned};
 use syn::{ImplItem, ItemImpl, Lit, ext::IdentExt, parse_macro_input, spanned::Spanned};
 
-use parse::{CacheSpec, Kind, handler_shape, is_handler, service_args, take_kind};
+use parse::{
+    Args, CacheSpec, Kind, Shape, handler_shape, is_handler, schema_of, service_args, take_kind,
+};
 
 /// Turns an `impl` block into a Moleculer service (`impl From<T> for Service`).
 ///
 /// Methods marked `#[action]`, `#[event("name")]`, `#[started]`, `#[stopped]`, or the hooks
 /// `#[before("*")]`, `#[after("add|sub")]` and `#[error("*")]` become
-/// handlers. Action and event handlers take `&self`, a `Context` and optionally typed params;
-/// an action returns a `Result` of its reply and an event handler `Result<()>`.
+/// handlers. An action returns a `Result` of its reply and an event handler `Result<()>`.
+///
+/// Action and event handlers take `&self`, then the `Context` when they need it, then the params:
+///
+/// - `(&self, a: i64, b: Option<String>)`: each argument is the param of its name, checked before
+///   the method runs (`Option` for one that may be missing). Text is read as the number or
+///   boolean that an argument needs, so path and query params work. The names and types are
+///   published as the `params` of the action, unless the attribute has its own.
+/// - `(&self, p: AddParams)`: a single argument of a type of yours is read from all the params.
+///   Use it for names in camel case (`#[serde(rename_all = "camelCase")]`) and for many params.
 ///
 /// The other methods have these signatures, all `async fn`:
 ///
@@ -61,8 +71,8 @@ use parse::{CacheSpec, Kind, handler_shape, is_handler, service_args, take_kind}
 /// #[service(name = "math", version = 1)]
 /// impl Math {
 ///     #[action(timeout = 2000, fallback = "add_failed")]
-///     async fn add(&self, _ctx: Context, p: AddParams) -> Result<i64> {
-///         Ok(p.a + p.b)
+///     async fn add(&self, a: i64, b: i64) -> Result<i64> {
+///         Ok(a + b)
 ///     }
 ///
 ///     async fn add_failed(&self, _ctx: Context, _err: Error) -> Result<i64> {
@@ -157,7 +167,8 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                 hooks,
                 options,
             } => {
-                let call = invoke(ident, handler_shape(method)?);
+                let shape = handler_shape(method)?;
+                let call = invoke(ident, &shape);
                 let name = name.map_or_else(|| ident.unraw().to_string(), |n| n.value());
                 // Methods under `#[cfg]` may be alternatives of which one is compiled.
                 if cfg.is_empty() {
@@ -177,7 +188,18 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                 let timeout =
                     timeout.map(|ms| quote!(.timeout(::std::time::Duration::from_millis(#ms))));
                 let cache = cache.map(|spec| cache_call(*spec));
-                let params = params.map(|schema| quote!(.params(#schema)));
+                let params = match (params, &shape.args) {
+                    (Some(schema), _) => Some(quote!(.params(#schema))),
+                    (None, Args::Named(args)) => {
+                        let schema = schema_of(args);
+                        Some(quote!(.prop(
+                            "params",
+                            ::moleculer_rs::serde_json::from_str::<::moleculer_rs::Value>(#schema)
+                                .expect("made at compile time")
+                        )))
+                    }
+                    (None, _) => None,
+                };
                 let fallback = fallback
                     .map(|f| f.parse::<syn::Ident>().map(|f| fallback_call(&f)))
                     .transpose()?;
@@ -210,7 +232,7 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                 throttle,
                 options,
             } => {
-                let call = invoke(ident, handler_shape(method)?);
+                let call = invoke(ident, &handler_shape(method)?);
                 let group = group.map(|g| quote!(.group(#g)));
                 let debounce =
                     debounce.map(|ms| quote!(.debounce(::std::time::Duration::from_millis(#ms))));
@@ -305,13 +327,33 @@ fn fallback_call(ident: &syn::Ident) -> Tokens {
     }))
 }
 
-/// The handler call; typed params are read from the context first.
-fn invoke(ident: &syn::Ident, params: Option<syn::Type>) -> Tokens {
-    match params {
-        Some(ty) => quote!({
+/// The handler call; the params are read from the context first.
+fn invoke(ident: &syn::Ident, shape: &Shape) -> Tokens {
+    let ctx = shape.ctx.then(|| quote!(ctx,));
+    match &shape.args {
+        Args::None => quote!(this.#ident(#ctx).await),
+        Args::Whole(ty) => quote!({
             let params: #ty = ctx.params_as()?;
-            this.#ident(ctx, params).await
+            this.#ident(#ctx params).await
         }),
-        None => quote!(this.#ident(ctx).await),
+        Args::Named(args) => {
+            let vars: Vec<_> = (0..args.len())
+                .map(|i| quote::format_ident!("param_{i}"))
+                .collect();
+            let reads = args.iter().zip(&vars).map(|((name, ty), var)| {
+                // `call("math.square", 5)`: the only param may also be sent bare.
+                match args.len() {
+                    1 => quote!(let #var: #ty = match ctx.params.is_object() || ctx.params.is_null() {
+                        true => ctx.param(#name)?,
+                        false => ctx.params_as()?,
+                    };),
+                    _ => quote!(let #var: #ty = ctx.param(#name)?;),
+                }
+            });
+            quote!({
+                #(#reads)*
+                this.#ident(#ctx #(#vars),*).await
+            })
+        }
     }
 }

@@ -31,6 +31,38 @@ fn last_forwarded(headers: &HeaderMap) -> Option<IpAddr> {
         .or_else(|| last.parse::<SocketAddr>().ok().map(|a| a.ip()))
 }
 
+/// Whether the request comes from this machine and asks for it by a loopback name. A page of
+/// another site can point its own host name at 127.0.0.1, so the address alone is not enough.
+/// What a proxy says it forwards is not local.
+pub(crate) fn is_local(req: &Request) -> bool {
+    let peer = req
+        .remote_addr
+        .is_some_and(|a| a.ip().to_canonical().is_loopback());
+    let forwarded = [
+        "forwarded",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-real-ip",
+        "via",
+    ];
+    peer && !forwarded.iter().any(|h| req.headers.contains_key(*h)) && loopback_host(&req.headers)
+}
+
+/// The one `Host` header names this machine. HTTP/2 sends `:authority` in its place, which the
+/// hooks do not see, so such a request is refused.
+fn loopback_host(headers: &HeaderMap) -> bool {
+    let mut hosts = headers.get_all("host").iter();
+    let (Some(host), None) = (hosts.next(), hosts.next()) else {
+        return false;
+    };
+    let host = host.to_str().unwrap_or_default().to_ascii_lowercase();
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next(),
+        None => host.split(':').next(),
+    };
+    matches!(name, Some("localhost" | "127.0.0.1" | "::1"))
+}
+
 pub(crate) fn log_at(level: Level, msg: &str) {
     match level {
         Level::ERROR => tracing::error!("{msg}"),

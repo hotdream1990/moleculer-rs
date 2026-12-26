@@ -2,53 +2,28 @@
 
 use std::{fs, path::Path};
 
-const MAIN_RS: &str = r#"use moleculer_rs::prelude::*;
-
-struct Greeter;
-
-#[service(name = "__NAME__")]
-impl Greeter {
-    /// `mol call __NAME__.hello '{"name":"Rust"}'`
-    #[action]
-    async fn hello(&self, ctx: Context) -> Result<String> {
-        let name = ctx.params["name"].as_str().unwrap_or("world");
-        Ok(format!("Hello, {name}!"))
-    }
-
-    /// `mol emit __NAME__.greeted '{"name":"Rust"}'`
-    #[event("__NAME__.greeted")]
-    async fn greeted(&self, ctx: Context) -> Result<()> {
-        println!("greeted: {}", ctx.params);
-        Ok(())
-    }
-}
-
-#[tokio::main]
-async fn main() -> Result<()> {
-    let broker = ServiceBroker::builder()
-        .transporter(moleculer_rs::nats::Nats::new("nats://127.0.0.1:4222"))
-        .service(Greeter)
-        .build();
-    broker.run().await
-}
-"#;
-
-const README: &str = "# __NAME__
-
-A Moleculer service written with moleculer-rs.
-
-```sh
-cargo run                                  # needs NATS on 127.0.0.1:4222
-mol call __NAME__.hello '{\"name\":\"Rust\"}'  # from another terminal
-mol emit __NAME__.greeted '{\"name\":\"Rust\"}'
-```
-";
+/// The files of a new project, apart from its `Cargo.toml`. `main.rs` is an example of this crate
+/// too, so that it is compiled and linted.
+const FILES: &[(&str, &str)] = &[
+    ("src/main.rs", include_str!("../template/main.rs")),
+    ("README.md", include_str!("../template/README.md")),
+    (
+        "public/index.html",
+        include_str!("../template/public/index.html"),
+    ),
+    (
+        "public/main.css",
+        include_str!("../template/public/main.css"),
+    ),
+    ("public/main.js", include_str!("../template/public/main.js")),
+    (".gitignore", "/target\n"),
+];
 
 fn cargo_toml(name: &str) -> String {
     let version = moleculer_rs::VERSION;
     format!(
         "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
-         [dependencies]\nmoleculer-rs = {{ version = \"{version}\", features = [\"macros\", \"nats\"] }}\n\
+         [dependencies]\nmoleculer-rs = {{ version = \"{version}\", features = [\"logging\", \"web\"] }}\n\
          tokio = {{ version = \"1\", features = [\"macros\", \"rt-multi-thread\"] }}\n"
     )
 }
@@ -87,15 +62,21 @@ pub fn run(dir: &Path, name: Option<&str>) -> Result<(), String> {
             "Cargo refuses the name `{name}`: pass another --name"
         ));
     }
-    let write = |path: &Path, text: String| {
+    let write = |path: &Path, text: &str| {
         fs::write(path, text.replace("__NAME__", &name))
             .map_err(|e| format!("{}: {e}", path.display()))
     };
-    fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
-    write(&dir.join("Cargo.toml"), cargo_toml(&name))?;
-    write(&dir.join("src/main.rs"), MAIN_RS.into())?;
-    write(&dir.join("README.md"), README.into())?;
+    for sub in ["src", "public"] {
+        fs::create_dir_all(dir.join(sub)).map_err(|e| e.to_string())?;
+    }
+    write(&dir.join("Cargo.toml"), &cargo_toml(&name))?;
+    for (path, text) in FILES {
+        write(&dir.join(path), text)?;
+    }
     println!("Created {} in {}", name, dir.display());
-    println!("Next: cd {} && cargo run", dir.display());
+    println!(
+        "Next: cd {} && cargo run, then open http://localhost:3000",
+        dir.display()
+    );
     Ok(())
 }

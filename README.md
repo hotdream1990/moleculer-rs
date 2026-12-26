@@ -20,83 +20,66 @@ moleculer-rs is an independent Rust implementation of the Moleculer microservice
 - **Compatible** with Moleculer 0.15 (protocol v5) and 0.14 (protocol v4): add Rust services to a running cluster one at a time, or build a new cluster without Node.js. See Compatibility below.
 - **Small footprint**: low memory, fast startup, a single binary.
 - **Modular**: compile only the transporters and features you enable.
-- **Typed**: a handler can take its params as a Rust struct and return one; params that do not fit are refused before the handler runs.
+- **Typed**: a handler takes its params as arguments or as a Rust struct; params that do not fit are refused before the handler runs.
 
 ## Quick start
 
-One process, no server to run:
-
 ```sh
-cargo new math && cd math
+cargo install moleculer-rs-cli
+mol init my-app && cd my-app
+cargo run
 ```
+
+Open <http://localhost:3000>: a page shows the configuration, the nodes and the services of the project and calls its actions. No server is needed. `src/main.rs` is the whole project: a `greeter` service and an HTTP gateway.
+
+### By hand
 
 ```toml
 # Cargo.toml
 [dependencies]
-moleculer-rs = { version = "1", features = ["logging"] }
-serde = { version = "1", features = ["derive"] }
+moleculer-rs = { version = "1.5", features = ["logging"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
 ```rust,ignore
 // src/main.rs
-use moleculer_rs::{init_logging, prelude::*};
-use serde::Deserialize;
-
-#[derive(Deserialize)]
-struct AddParams {
-    a: i64,
-    b: i64,
-}
-
-struct Math;
-
-#[service(name = "math")]
-impl Math {
-    #[action]
-    async fn add(&self, _ctx: Context, p: AddParams) -> Result<i64> {
-        Ok(p.a + p.b)
-    }
-}
-
-#[tokio::main]
-async fn main() -> Result<()> {
-    init_logging()?; // without it, errors of the background work are not shown
-    let broker = ServiceBroker::builder().service(Math).build();
-    broker.start().await?;
-    println!("1 + 2 = {}", broker.call("math.add", json!({ "a": 1, "b": 2 })).await?);
-    broker.run().await // until Ctrl+C or SIGTERM
-}
-```
-
-`cargo run` prints `1 + 2 = 3`. `cargo install moleculer-rs-cli && mol init my-service` writes a project for you.
-
-### Several nodes
-
-Nodes find each other through a transporter. With a NATS server (`docker run -p 4222:4222 nats`), give the builder one; a second process with the same transporter can call `math.add` (`broker.wait_for_services(&["math"], ..)` waits until it is there).
-
-```rust,no_run
 use moleculer_rs::prelude::*;
 
 struct Math;
 
 #[service(name = "math")]
 impl Math {
-    #[action(params = r#"{ "a": "number", "b": "number" }"#)]
-    async fn add(&self, ctx: Context) -> Result<f64> {
-        Ok(ctx.params["a"].as_f64().unwrap_or(0.0) + ctx.params["b"].as_f64().unwrap_or(0.0))
+    #[action]
+    async fn add(&self, a: i64, b: i64) -> Result<i64> {
+        Ok(a + b)
+    }
+
+    #[action]
+    async fn double(&self, ctx: Context, n: i64) -> Result<i64> {
+        ctx.call_as("math.add", json!({ "a": n, "b": n })).await
     }
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let broker = ServiceBroker::builder()
-        .transporter(moleculer_rs::nats::Nats::new("nats://127.0.0.1:4222"))
-        .service(Math)
-        .build();
-    broker.run().await
+    init_logging()?;
+    BrokerBuilder::from_env()?.service(Math).run().await // until Ctrl+C or SIGTERM
 }
 ```
+
+An argument is the param of its name, checked before the method runs; `ctx` is there when you need it, and a struct can take all the params. [More on params and results](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/calling-actions.md).
+
+### Several nodes
+
+Nodes find each other through a transporter. Start the same program with one, on as many machines as you like, and call it from anywhere in the cluster:
+
+```sh
+docker run -d -p 4222:4222 nats
+TRANSPORTER=nats://127.0.0.1:4222 cargo run
+mol call math.add '{"a":1,"b":2}'   # in another terminal
+```
+
+In code it is `.transporter(moleculer_rs::nats::Nats::new("nats://127.0.0.1:4222"))` on the builder.
 
 More in [examples](https://github.com/hotdream1990/moleculer-rs/tree/main/crates/moleculer-rs/examples).
 
