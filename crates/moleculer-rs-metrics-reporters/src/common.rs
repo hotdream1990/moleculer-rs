@@ -3,7 +3,7 @@
 use std::{collections::HashMap, future::Future, sync::Arc, sync::Mutex, time::Duration};
 
 use serde_json::Value;
-use tokio::task::JoinHandle;
+use tokio::{task::JoinHandle, time::MissedTickBehavior};
 
 pub(crate) type Formatter = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
@@ -141,6 +141,8 @@ impl Ticker {
         }
         let task = tokio::spawn(async move {
             let mut ticks = tokio::time::interval(interval);
+            // a job slower than the interval must not be followed by a burst
+            ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
             ticks.tick().await;
             loop {
                 ticks.tick().await;

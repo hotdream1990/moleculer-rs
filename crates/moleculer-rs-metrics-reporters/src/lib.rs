@@ -8,6 +8,7 @@ mod csv_row;
 #[cfg(feature = "datadog")]
 mod datadog;
 #[cfg(feature = "http")]
+#[doc(hidden)]
 pub mod http;
 mod statsd;
 
