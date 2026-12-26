@@ -67,6 +67,9 @@ moleculer-rs = { version = "1", features = ["redis-cacher", "prometheus", "loggi
 | `TRANSIT_DISABLEVERSIONCHECK` | `true` accepts other protocol versions |
 | `TRANSIT_PROTOCOLVERSION` | `4` or `5` |
 
+Over `amqp://` and `amqp10://` a node handles one request of a queue at a time, as Moleculer JS does. For more, set the transporter
+after `from_env`: `.transporter(Amqp::new(url).prefetch(20))`.
+
 ## Calls and balancing
 
 | Variable | Meaning |
