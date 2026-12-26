@@ -4,8 +4,7 @@ use moleculer_rs_core::Error;
 
 use crate::{
     alias_spec::AliasSpec,
-    errors::plain_error,
-    errors::type_error,
+    errors::{plain_error, type_error},
     multipart::BusboyConfig,
     pattern::{PathToRegexpOptions, Pattern},
     settings::{AliasFn, Middleware, RouteConfig},

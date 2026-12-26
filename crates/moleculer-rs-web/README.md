@@ -36,6 +36,30 @@ through ALPN, or h2c) and `Settings::request_timeout`.
 
 Also: middlewares (`Settings::use_fn`, `RouteConfig::use_fn`; an async `MiddlewareCall -> Flow` that runs after the body parsers, global ones first, and may change the query, body, request and response headers and `ctx.meta`, answer with `reply(..)`, or fail with an `Error`; the error response keeps the response headers of the middlewares before it, not those that the failing one set; every response carries `X-Request-ID`, and a `use_fn` that removes it from `response_headers` leaves it out), CORS `origin` as a function (`Cors::origin_fn`), and client certificates for HTTPS (`Https::client_ca`, `client_cert_optional`); encrypted private keys (`passphrase`) are not supported.
 
+Who may call a route is decided by two hooks. `authentication` finds the user, who lands in `ctx.meta.user`; `authorization` refuses the request with an error:
+
+```rust,ignore
+use moleculer_rs::web::{RouteConfig, errors};
+
+let route = RouteConfig::new("/api")
+    .alias("REST users", "users")
+    .authentication(|ctx, req| async move {
+        let token = req.headers.get("authorization").and_then(|v| v.to_str().ok());
+        match token.and_then(|t| t.strip_prefix("Bearer ")) {
+            Some(token) => Ok(Some(ctx.call("auth.resolve", json!({ "token": token })).await?)),
+            None => Ok(None), // anonymous: `meta.user` is null
+        }
+    })
+    .authorization(|ctx, _req| async move {
+        match ctx.meta.get("user").is_some_and(|user| !user.is_null()) {
+            true => Ok(()),
+            false => Err(errors::unauthorized(Some(errors::ERR_NO_TOKEN), None)),
+        }
+    });
+```
+
+`meta.user` is `null` for an anonymous request, so test the value, not only that the key is there.
+
 `authentication` and `authorization` are set on a route, not on an alias. To leave a few aliases public, give them a route of their own, with names that tell the two apart:
 
 ```rust,ignore
@@ -50,7 +74,7 @@ private.name = Some("private".into());
 As in moleculer-web, `use` middlewares run only for requests that a route takes. A route at `/` takes all the others, so with one, `Settings::use_fn` also covers static files and 404 answers, for example to add security headers or check the host:
 
 ```rust,ignore
-use moleculer_rs_web::{MappingPolicy, RouteConfig, Settings, errors};
+use moleculer_rs::web::{MappingPolicy, RouteConfig, Settings, errors};
 
 // Takes what no other route does, and exposes no action.
 let mut rest = RouteConfig::new("/");
@@ -79,8 +103,8 @@ Stopping the broker stops accepting connections and waits for the open ones to f
 
 Responses are sent as they are unless compression is set, on the gateway, a route or the static files:
 
-```rust
-use moleculer_rs_web::{Compression, RouteConfig, Settings};
+```rust,ignore
+use moleculer_rs::web::{Compression, RouteConfig, Settings};
 
 let mut settings = Settings::default();
 settings.compression = Some(Compression::default()); // br, gzip or deflate, from 1024 bytes
@@ -91,8 +115,8 @@ It does what Express `compression` does: compressible types only; not for `HEAD`
 
 As in moleculer-web, the alias `GET health` does not answer `HEAD`. Declare `HEAD health` too where a client or a probe needs it:
 
-```rust
-use moleculer_rs_web::RouteConfig;
+```rust,ignore
+use moleculer_rs::web::RouteConfig;
 
 let route = RouteConfig::new("/api")
     .alias("GET health", "health.check")
@@ -101,8 +125,8 @@ let route = RouteConfig::new("/api")
 
 Alias paths ignore letter case, as in moleculer-web. A route's `pathToRegexpOptions` changes that:
 
-```rust
-use moleculer_rs_web::{PathToRegexpOptions, RouteConfig};
+```rust,ignore
+use moleculer_rs::web::{PathToRegexpOptions, RouteConfig};
 
 // `/api/V1/Health` answers 404.
 let route = RouteConfig::new("/api")
