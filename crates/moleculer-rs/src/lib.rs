@@ -37,6 +37,43 @@ pub use transporter::{AnyTransporter, transporter_from_url};
 /// the command line tool has a version of its own.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// # Example
+///
+/// ```
+/// use moleculer_rs::{Context, Result, Service, ServiceBroker, Value, json, service};
+///
+/// struct Users;
+///
+/// #[service(name = "users")]
+/// impl Users {
+///     #[started]
+///     async fn started(&self, _broker: ServiceBroker) -> Result<()> {
+///         Ok(())
+///     }
+///
+///     #[before("*")]
+///     async fn check(&self, ctx: Context) -> Result<Context> {
+///         Ok(ctx)
+///     }
+///
+///     #[after("get")]
+///     async fn wrap(&self, _ctx: Context, res: Value) -> Result<Value> {
+///         Ok(json!({ "data": res }))
+///     }
+///
+///     #[action(params = json!({ "id": "number" }))]
+///     async fn get(&self, ctx: Context) -> Result<Value> {
+///         Ok(ctx.params["id"].clone())
+///     }
+///
+///     #[stopped]
+///     async fn stopped(&self, _broker: ServiceBroker) -> Result<()> {
+///         Ok(())
+///     }
+/// }
+///
+/// let service = Service::from(Users);
+/// ```
 #[cfg(feature = "macros")]
 pub use moleculer_rs_macros::service;
 
