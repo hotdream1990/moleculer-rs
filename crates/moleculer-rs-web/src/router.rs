@@ -114,11 +114,6 @@ impl Router {
         register: Register,
     ) -> Result<Self, Error> {
         let log = |msg: &str| log_opt(settings.log_route_registration, msg);
-        let global = settings
-            .path
-            .as_deref()
-            .filter(|p| *p != "/")
-            .unwrap_or_default();
         let mut routes: Vec<Route> = Vec::new();
         let mut aliases: Vec<Alias> = Vec::new();
         for (n, config) in configs.iter().enumerate() {
@@ -127,11 +122,7 @@ impl Router {
             if logged {
                 log(&format!("Register route to '{}'", cfg.path));
             }
-            let route = compile(
-                config,
-                settings,
-                &normalize_path(&format!("{}{}", add_slashes(global), cfg.path)),
-            );
+            let route = compile(config, settings, &full_path(settings, &cfg.path));
             let same = |r: &Route| {
                 if r.name.is_some() && route.name.is_some() {
                     r.name == route.name
@@ -221,6 +212,16 @@ impl Router {
         }
         Ok(None)
     }
+}
+
+/// The path a route is served under: its own below the global one.
+pub(crate) fn full_path(settings: &Settings, path: &str) -> String {
+    let global = settings
+        .path
+        .as_deref()
+        .filter(|p| *p != "/")
+        .unwrap_or_default();
+    normalize_path(&format!("{}{path}", add_slashes(global)))
 }
 
 fn replaced_message(old: &Route, new: &Route) -> String {
