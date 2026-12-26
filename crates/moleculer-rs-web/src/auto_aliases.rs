@@ -108,6 +108,10 @@ fn collect(idx: usize, route: &Route, def: &Value, base: &str, out: &mut Vec<Ali
         Some(Value::String(s)) if s.is_empty() => return,
         Some(r) => r,
     };
+    // The route list of a moleculer-web gateway in the cluster: see `describes_system`.
+    if name.ends_with(".listAliases") && rest == "GET /list-aliases" {
+        return;
+    }
     if def
         .get("visibility")
         .and_then(Value::as_str)

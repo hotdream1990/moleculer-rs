@@ -36,9 +36,12 @@ pub struct Settings {
     pub ip: String,
     /// Path prefix of all routes.
     pub path: Option<String>,
-    /// Routes. When empty, one route at `/` serves every published action except the internal
-    /// ones (names starting with `$`, such as `$node.health`); behaviour change from
-    /// moleculer-web, which serves those too. Configure a route to serve them.
+    /// Routes. When empty, one route at `/` serves every published action by its name.
+    ///
+    /// No route serves an internal action (`$node.list` and the like) or the `listAliases` of a
+    /// gateway by its name, not even with a `whitelist`: they describe the nodes, settings and
+    /// routes of the system. An alias that names one serves it: guard that route. Behaviour change
+    /// from moleculer-web, which serves them.
     pub routes: Vec<RouteConfig>,
     /// Global CORS.
     pub cors: Option<Cors>,
