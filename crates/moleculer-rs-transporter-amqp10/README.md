@@ -6,6 +6,8 @@ Plugin crate of [moleculer-rs](https://github.com/hotdream1990/moleculer-rs): ad
 
 URLs: `amqp10://user:pass@host:5672` or `amqp://...`; percent-encode special characters of the user name and password (`@` is `%40`).
 
+RabbitMQ 4 refuses the plain queue names that Moleculer uses as addresses unless `rabbitmq.conf` has `deprecated_features.permit.amqp_address_v1 = true`.
+
 ## TLS
 
 Enable the `tls` feature (off by default) to use `amqps://` or `amqp10s://` URLs (default port 5671).
