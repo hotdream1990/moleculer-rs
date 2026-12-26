@@ -83,12 +83,13 @@ fn params_value(input: ParseStream) -> syn::Result<Tokens> {
         return Ok(quote!(#value));
     };
     match serde_json::from_str::<serde_json::Value>(&text.value()) {
-        Ok(serde_json::Value::Object(_)) => Ok(quote!(
+        // An array is a schema too: any of its rules may match the whole params.
+        Ok(serde_json::Value::Object(_) | serde_json::Value::Array(_)) => Ok(quote!(
             ::moleculer_rs::serde_json::from_str(#text).expect("checked at compile time")
         )),
         Ok(_) => Err(syn::Error::new(
             text.span(),
-            "`params` must be a JSON object",
+            "`params` must be a JSON object or array",
         )),
         Err(err) => Err(syn::Error::new(
             text.span(),
