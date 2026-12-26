@@ -26,7 +26,11 @@ fn strict_of(v: Option<&Value>) -> Strict {
 }
 
 pub(super) struct Obj {
+    /// The rules in the order they run: those that read a sibling (`equal` with a `field`)
+    /// last, so they see it converted and sanitized.
     props: Option<Vec<(String, Rule)>>,
+    /// The `label` of the last property in schema order.
+    end_label: Option<String>,
     /// What `strict` lets through, as `expected` of the error: `Object.keys(schema).join(", ")`.
     allowed: HashSet<String>,
     allowed_text: String,
@@ -35,7 +39,8 @@ pub(super) struct Obj {
     max_props: Limit,
 }
 
-/// `Object.keys` order: integer-like keys first, ascending, then the rest as they come.
+/// `Object.keys` order: integer-like keys first, ascending, then the rest as `Map` has them
+/// (by name, not as declared).
 fn js_order<'a>(keys: impl Iterator<Item = &'a String>) -> Vec<&'a String> {
     let index = |k: &str| {
         let canonical = k == "0" || !k.starts_with('0');
@@ -64,6 +69,13 @@ fn compile_props(map: &Map<String, Value>) -> Compiled<Vec<(String, Rule)>> {
         .collect()
 }
 
+/// The properties in the order they run, and the label of the last one as declared.
+fn ordered(mut props: Vec<(String, Rule)>) -> (Vec<(String, Rule)>, Option<String>) {
+    let end_label = props.last().and_then(|(_, rule)| rule.label.clone());
+    props.sort_by_cached_key(|(_, rule)| rule.wants_parent());
+    (props, end_label)
+}
+
 /// What `strict` lets through, and as `expected` of its error when it is not `remove`.
 fn allowed_of(
     props: &Map<String, Value>,
@@ -87,8 +99,10 @@ impl Obj {
     pub(super) fn root(map: &Map<String, Value>) -> Compiled<Self> {
         let strict = strict_of(map.get("$$strict"));
         let (allowed, allowed_text) = allowed_of(map, true, strict)?;
+        let (props, end_label) = ordered(compile_props(map)?);
         Ok(Self {
-            props: Some(compile_props(map)?),
+            props: Some(props),
+            end_label,
             allowed,
             allowed_text,
             strict,
@@ -113,8 +127,16 @@ impl Obj {
             Some(p) => allowed_of(p, false, strict)?,
             None => Default::default(),
         };
+        let (props, end_label) = match props.map(compile_props).transpose()? {
+            Some(props) => {
+                let (props, end_label) = ordered(props);
+                (Some(props), end_label)
+            }
+            None => (None, None),
+        };
         Ok(Self {
-            props: props.map(compile_props).transpose()?,
+            props,
+            end_label,
             allowed,
             allowed_text,
             strict,
@@ -147,9 +169,9 @@ impl Obj {
             }
         }
         // fastest-validator reuses the label variable of the last property for what follows.
-        let end = match self.props.as_deref().and_then(<[_]>::last) {
-            Some((_, last)) => path.labelled(last.label.as_deref()),
-            None => *path,
+        let end = match self.props.as_deref() {
+            Some([_, ..]) => path.labelled(self.end_label.as_deref()),
+            _ => *path,
         };
         let path = &end;
         if self.props.is_some() {
@@ -234,7 +256,7 @@ pub(super) struct Arr {
     unique: bool,
     /// The allowed values, and their joined text as `expected`.
     enumv: Option<(Vec<Value>, String)>,
-    items: Option<Box<Rule>>,
+    pub(super) items: Option<Box<Rule>>,
 }
 
 pub(super) fn join(list: &[Value]) -> String {

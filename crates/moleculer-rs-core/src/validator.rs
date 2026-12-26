@@ -1,3 +1,20 @@
+//! Parameter validation from a `params` schema, as fastest-validator does it.
+//!
+//! What differs from fastest-validator:
+//!
+//! - There are no custom checkers, aliases, `defaults`, global `messages`,
+//!   `considerNullAsAValue` or `haltOnFirstError`, and at most 100 errors are kept.
+//! - `\p{..}` in a `pattern` knows the General_Category values and a few binary properties, not
+//!   scripts; the `v` flag has no set notation. A pattern that backtracks too much counts as
+//!   not matching, with a warning in the log.
+//! - `date` with `convert` reads numbers, booleans and ISO 8601 strings only, not the other
+//!   formats `new Date()` accepts (`2024/01/05`, `March 7, 2024`, RFC 2822, `2024-1-5`). A time
+//!   without a zone (`2024-01-05T10:00`) is UTC, where JavaScript uses the server's local time.
+//! - Properties are checked by name, not in declaration order (those with `equal` and `field`
+//!   last), which shows in the order of the errors and in `expected` of `objectStrict`.
+//! - A schema that does not compile does not fail the service: every call of the action fails
+//!   with a `ServiceSchemaError`.
+
 // Ported from moleculerjs/moleculer src/validators/base.js and fastest-validator 1.19.1: the
 // rules any, string, number, boolean, date, object, array, email, enum, equal, forbidden, uuid,
 // url, multi, record, tuple, mac, luhn, currency and objectID, with `$$type`, `$$root`,
@@ -205,11 +222,14 @@ pub(crate) fn wrap_event(handler: EventHandler, def: &EventDef) -> EventHandler 
 }
 
 impl Rule {
-    /// Whether the rule reads its parent object (`equal` with a `field`).
+    /// Whether the rule, or an item of it, reads the object around it (`equal` with a `field`).
+    /// Arrays and tuples hand that object on; objects and records give their own.
     fn wants_parent(&self) -> bool {
         match &self.kind {
             Kind::Equal(r) => r.has_field(),
             Kind::Multi(subs) => subs.iter().any(Rule::wants_parent),
+            Kind::Arr(r) => r.items.as_deref().is_some_and(Rule::wants_parent),
+            Kind::Tuple(r) => r.items.iter().flatten().any(Rule::wants_parent),
             _ => false,
         }
     }
