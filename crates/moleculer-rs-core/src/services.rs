@@ -124,7 +124,8 @@ impl ServiceBroker {
     /// Calls an action of a service on this node by its full name (`users.secret`), private
     /// actions included, as `this.actions.secret()` does in Moleculer. The call goes through
     /// the whole local pipeline (middlewares, hooks, validation, cache, fallback) but not the
-    /// registry: no balancing, no visibility check, no retry.
+    /// registry: no balancing, no visibility check, no retry, and `node_id` is ignored. An action
+    /// that answers with a stream fails the call.
     pub async fn call_local(
         &self,
         action: &str,

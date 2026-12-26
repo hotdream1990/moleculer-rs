@@ -3,7 +3,7 @@
 ## Stopping
 
 `broker.run()` starts the broker and stops it on Ctrl+C or SIGTERM: it tells the other nodes, runs the
-`stopped` hooks and disconnects. Do not wait for `ctrl_c()` yourself; Docker and Kubernetes send SIGTERM.
+`stopped` hooks and disconnects. A second signal makes `run` return without waiting for the rest. Do not wait for `ctrl_c()` yourself; Docker and Kubernetes send SIGTERM.
 
 ```rust,ignore
 let broker = ServiceBroker::builder()
