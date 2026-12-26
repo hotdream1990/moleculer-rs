@@ -13,7 +13,8 @@ use futures_util::{FutureExt, future::Either};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    CallOptions, CallRequest, CircuitBreaker, Context, Error, Meta, Result, ServiceBroker, Stream,
+    CallOptions, CallRequest, CircuitBreaker, Context, Error, FallbackHandler, Meta, Result,
+    ServiceBroker, Stream,
     context::Fallback,
     fault::{Change, FaultMetrics},
     metrics::Metric,
@@ -47,11 +48,7 @@ impl ServiceBroker {
         hooks: bool,
     ) -> impl Future<Output = Result<Value>> + Send + 'a {
         let call = self.call_full(action, params, opts, parent, hooks);
-        call.map(|res| match res {
-            Ok((value, None)) => Ok(value),
-            Ok(_) => Err(answered_with_stream()),
-            Err(err) => Err(err),
-        })
+        call.map(|res| res.and_then(without_stream))
     }
 
     /// Picks the endpoint right away, as Moleculer does, and returns the request. The common
@@ -68,6 +65,7 @@ impl ServiceBroker {
     ) -> impl Future<Output = Result<(Value, Option<Stream>)>> + Send + 'a {
         // Through the middlewares on the boxed path, so plain calls keep their future as is.
         if let Some(call) = self.0.outgoing.call.as_ref().filter(|_| hooks) {
+            let slot = opts.reply.clone();
             let req = CallRequest {
                 action: action.to_owned(),
                 params,
@@ -75,7 +73,11 @@ impl ServiceBroker {
                 parent: parent.cloned(),
             };
             let res = call(req);
-            return Either::Left(boxed(async move { Ok((res.await?, None)) }));
+            return Either::Left(boxed(async move {
+                let value = res.await?;
+                let stream = slot.and_then(|s| s.lock().unwrap_or_else(|e| e.into_inner()).take());
+                Ok((value, stream))
+            }));
         }
         // Moleculer calls without params get `{}`.
         let params = if params.is_null() {
@@ -134,7 +136,7 @@ impl ServiceBroker {
                 Err(err) => {
                     tracing::warn!(action, %err, "call failed, running action fallback");
                     self.count_fault(|f| &f.fallback, &[("service", &service), ("action", &name)]);
-                    Ok((fallback(copy, err).await?, None))
+                    recover(&fallback, copy, err, parent).await
                 }
                 res => res,
             }
@@ -154,6 +156,8 @@ impl ServiceBroker {
         // As in Moleculer, a falsy `fallbackResponse` is none.
         let fallback = opts.fallback.take().filter(Fallback::applies);
         let mut policy = self.0.options.retry_policy.filter(|p| p.enabled);
+        // A second attempt would send what the first one left of the stream.
+        let streamed = opts.stream.is_some();
         let mut attempt = 0;
         // Last endpoint that failed, with a copy of the context for its fallback.
         let mut failed = None;
@@ -178,6 +182,10 @@ impl ServiceBroker {
                     (ep, ctx)
                 }
             };
+            // Every attempt belongs to the same request.
+            if opts.request_id.is_none() {
+                opts.request_id = Some(ctx.request_id.clone());
+            }
             // The action's own policy replaces the broker's, as in Moleculer.
             if let Some(own) = ep.def.retry_policy {
                 policy = own.enabled.then_some(own);
@@ -190,7 +198,7 @@ impl ServiceBroker {
             };
             failed = Some((ep, copy));
             let retries = policy.map_or(0, |p| opts.retries.unwrap_or(p.retries));
-            let retry = policy.is_some_and(|p| (p.check)(&err));
+            let retry = !streamed && policy.is_some_and(|p| (p.check)(&err));
             if retry && let Some((ep, _)) = &failed {
                 let labels = [("service", &*ep.def.service), ("action", &*ep.def.name)];
                 self.count_fault(|f| &f.retry, &labels);
@@ -212,19 +220,20 @@ impl ServiceBroker {
         if let Some(fallback) = fallback {
             tracing::warn!(action, %err, "call failed, returning fallback response");
             self.count_fault(|f| &f.fallback, &[("action", &ep.def.name)]);
-            let value = match (fallback, copy) {
-                (Fallback::Value(value), _) => value,
-                (Fallback::Handler(handler), Some(ctx)) => handler(ctx, err).await?,
-                (Fallback::Handler(_), None) => return Err(err),
+            return match (fallback, copy) {
+                (Fallback::Value(value), _) => Ok((value, None)),
+                (Fallback::Handler(handler), Some(ctx)) => {
+                    recover(&handler, ctx, err, parent).await
+                }
+                (Fallback::Handler(_), None) => Err(err),
             };
-            return Ok((value, None));
         }
         match (&ep.fallback, copy) {
             (Some(fallback), Some(ctx)) => {
                 tracing::warn!(action, %err, "call failed, running action fallback");
                 let labels = [("service", &*ep.def.service), ("action", &*ep.def.name)];
                 self.count_fault(|f| &f.fallback, &labels);
-                Ok((fallback(ctx, err).await?, None))
+                recover(fallback, ctx, err, parent).await
             }
             _ => Err(err),
         }
@@ -288,17 +297,31 @@ impl ServiceBroker {
                     .or(self.0.options.request_timeout)
                     .filter(|t| !t.is_zero());
                 let started = Instant::now();
+                // A deadline of the parent cut this call shorter than the action allows.
+                let cut = timeout.is_some_and(|t| {
+                    let own = ep.def.timeout.or(self.0.options.request_timeout);
+                    own.filter(|o| !o.is_zero()).is_none_or(|own| t < own)
+                        && parent
+                            .and_then(|p| p.deadline)
+                            .is_some_and(|d| started + t >= d)
+                });
+                let local = ep.local;
                 let res = (ep.handler)(ctx).await;
                 let change = match &res {
                     Ok(_) => ep.circuit.record(&cb, false),
-                    // As in Moleculer, where Timeout wraps the breaker: a timeout that fired
-                    // here is neither a failure nor a success.
+                    // A timeout that fired here. In Moleculer a remote node times out too and
+                    // answers with an error that counts; its answer is dropped here, so the
+                    // timeout counts instead. A local one, or one the parent cut short, is
+                    // neither a failure nor a success.
                     Err(err)
                         if err.kind == "REQUEST_TIMEOUT"
                             && err.node_id.is_none()
                             && timeout.is_some_and(|t| started.elapsed() >= t) =>
                     {
-                        None
+                        match !local && !cut && (cb.check)(err) {
+                            true => ep.circuit.record(&cb, true),
+                            false => None,
+                        }
                     }
                     // Errors relayed from a third node do not count against this endpoint.
                     Err(err)
@@ -390,10 +413,33 @@ impl ServiceBroker {
     }
 }
 
-/// A plain call cannot carry the stream an action answered with.
+/// The value of an answer; a plain call cannot carry the stream an action answered with.
+#[inline]
+pub(crate) fn without_stream((value, stream): (Value, Option<Stream>)) -> Result<Value> {
+    match stream {
+        None => Ok(value),
+        Some(_) => Err(answered_with_stream()),
+    }
+}
+
 #[cold]
 fn answered_with_stream() -> Error {
     Error::server("The action answered with a stream; use call_stream to get it")
+}
+
+/// Runs a fallback for a failed request: its meta and reply stream reach the caller, as the
+/// handler's would.
+pub(crate) async fn recover(
+    fallback: &FallbackHandler,
+    ctx: Context,
+    err: Error,
+    parent: Option<&Context>,
+) -> Result<(Value, Option<Stream>)> {
+    let meta = ctx.meta.clone();
+    // A stream the failed handler set is not the fallback's answer.
+    meta.take_reply();
+    let res = fallback(ctx, err).await;
+    finish(res, &meta, parent)
 }
 
 type Boxed<'a> = Pin<Box<dyn Future<Output = Result<(Value, Option<Stream>)>> + Send + 'a>>;

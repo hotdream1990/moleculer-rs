@@ -154,6 +154,11 @@ impl ServiceBroker {
         params: Value,
         opts: CallOptions,
     ) -> Result<Value> {
+        use crate::{
+            call::{recover, without_stream},
+            context::Fallback,
+        };
+        // `node_id` does not apply: the action always runs here.
         let ep = self
             .local_endpoint(action)
             .ok_or_else(|| Error::service_not_found(action, Some(self.node_id())))?;
@@ -174,17 +179,32 @@ impl ServiceBroker {
         ctx.action = Some(ep.def.name.clone());
         ctx.service = Some(ep.def.service.clone());
         let meta = ctx.meta.clone();
-        let copy = ep.fallback.as_ref().map(|_| ctx.clone());
+        // The per-call fallback comes before the action's, as in `call`.
+        let per_call = opts.fallback.filter(Fallback::applies);
+        let fallback = match &per_call {
+            Some(Fallback::Value(_)) => None,
+            Some(Fallback::Handler(handler)) => Some(handler),
+            None => ep.fallback.as_ref(),
+        };
+        let copy = fallback.map(|_| ctx.clone());
         let res = (ep.handler)(ctx).await;
         if let Some(parent) = parent {
             parent.meta.extend(meta.to_map());
         }
-        match (res, &ep.fallback, copy) {
-            (Err(err), Some(fallback), Some(ctx)) => {
-                tracing::warn!(action, %err, "call failed, running action fallback");
-                fallback(ctx, err).await
+        let err = match res {
+            Ok(value) => return without_stream((value, meta.take_reply())),
+            Err(err) => err,
+        };
+        match (per_call.as_ref(), fallback, copy) {
+            (Some(Fallback::Value(value)), ..) => {
+                tracing::warn!(action, %err, "call failed, returning fallback response");
+                Ok(value.clone())
             }
-            (res, ..) => res,
+            (_, Some(fallback), Some(ctx)) => {
+                tracing::warn!(action, %err, "call failed, running fallback");
+                without_stream(recover(fallback, ctx, err, parent).await?)
+            }
+            _ => Err(err),
         }
     }
 

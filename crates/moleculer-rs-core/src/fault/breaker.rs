@@ -13,6 +13,10 @@ use crate::Error;
 ///
 /// State changes are broadcast as `$circuit-breaker.opened`, `.half-opened` and `.closed`.
 ///
+/// The breaker counts the calls made from this node; requests from other nodes are not counted
+/// or refused by it, unlike in Moleculer. A call to a remote node that times out counts as a
+/// failure, except when the deadline of a parent request cut it short.
+///
 /// `#[non_exhaustive]`: build it with `CircuitBreaker::default()` and the setters, or assign a
 /// public field on a value. A struct literal, or `..Default::default()`, does not compile
 /// outside this crate.
