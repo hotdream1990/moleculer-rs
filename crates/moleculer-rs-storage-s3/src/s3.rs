@@ -33,21 +33,18 @@ pub struct S3Storage {
     base: String,
 }
 
+impl std::fmt::Debug for S3Storage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("S3Storage")
+            .field("bucket", &self.bucket)
+            .finish_non_exhaustive()
+    }
+}
+
 impl S3Storage {
     /// Prepares the client; nothing connects until the first call. Fails with a 400 when an
     /// address or a name is empty or the endpoint is not an `http` or `https` address.
     pub fn new(options: S3Options) -> Result<Self> {
-        let address = |what: &str, value: &str| {
-            if value.starts_with("http://") || value.starts_with("https://") {
-                Ok(value.trim_end_matches('/').to_owned())
-            } else {
-                Err(Error::new(
-                    format!("The {what} '{value}' is not an http or https address"),
-                    400,
-                    "STORAGE_CONFIG",
-                ))
-            }
-        };
         let endpoint = address("endpoint", &options.endpoint)?;
         let base = match &options.public_url {
             Some(url) => address("public URL", url)?,
@@ -58,13 +55,7 @@ impl S3Storage {
             ("access key id", &options.access_key_id),
             ("secret access key", &options.secret_access_key),
         ] {
-            if value.is_empty() {
-                return Err(Error::new(
-                    format!("The {what} is empty"),
-                    400,
-                    "STORAGE_CONFIG",
-                ));
-            }
+            not_empty(what, value)?;
         }
         let config = aws_sdk_s3::config::Builder::new()
             .behavior_version(BehaviorVersion::latest())
@@ -86,6 +77,40 @@ impl S3Storage {
             bucket: options.bucket,
             base,
         })
+    }
+
+    /// The bucket `bucket` with a client of your own, for example one that gets its credentials
+    /// from an IAM role or uses a session token. Region, endpoint, addressing and checksum
+    /// settings are those of the client.
+    ///
+    /// [`url`](Storage::url) gives the AWS address of the bucket in the region of the client; for
+    /// another server or a CDN, set [`public_url`](Self::public_url). Fails with a 400 when the
+    /// bucket name is empty.
+    pub fn from_client(client: Client, bucket: impl Into<String>) -> Result<Self> {
+        let bucket = bucket.into();
+        not_empty("bucket", &bucket)?;
+        let host = match client.config().region() {
+            Some(region) => format!("s3.{region}.amazonaws.com"),
+            None => "s3.amazonaws.com".to_owned(),
+        };
+        // A dot in the name would not match the certificate of a `bucket.host` address.
+        let base = if bucket.contains('.') {
+            format!("https://{host}/{bucket}")
+        } else {
+            format!("https://{bucket}.{host}")
+        };
+        Ok(Self {
+            client,
+            bucket,
+            base,
+        })
+    }
+
+    /// The address the objects are served at, which [`url`](Storage::url) gives out. Fails with a
+    /// 400 when it is not an `http` or `https` address.
+    pub fn public_url(mut self, url: impl AsRef<str>) -> Result<Self> {
+        self.base = address("public URL", url.as_ref())?;
+        Ok(self)
     }
 
     /// The client, for what this crate does not wrap.
@@ -212,6 +237,29 @@ impl S3Storage {
             },
         }
     }
+}
+
+fn address(what: &str, value: &str) -> Result<String> {
+    if value.starts_with("http://") || value.starts_with("https://") {
+        Ok(value.trim_end_matches('/').to_owned())
+    } else {
+        Err(Error::new(
+            format!("The {what} '{value}' is not an http or https address"),
+            400,
+            "STORAGE_CONFIG",
+        ))
+    }
+}
+
+fn not_empty(what: &str, value: &str) -> Result<()> {
+    if value.is_empty() {
+        return Err(Error::new(
+            format!("The {what} is empty"),
+            400,
+            "STORAGE_CONFIG",
+        ));
+    }
+    Ok(())
 }
 
 /// Removes a download that did not end. Only a plain file, never a device or a link.
