@@ -2,10 +2,7 @@
 
 use std::{
     future::Future,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64},
-    },
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -21,8 +18,9 @@ use crate::{
     metrics::{MetricRegistry, MetricsMiddleware, MetricsOptions, MetricsReporter},
     middleware::Timeout,
     pattern::matches,
-    prepare::prepare_with,
+    prepare::{Prepared, prepare_with},
     registry::Registry,
+    services::SHARED_NAME,
     tracer::TracingMiddleware,
     tracker::{Tracker, Tracking},
     transit::Transit,
@@ -410,7 +408,8 @@ impl BrokerBuilder {
                     &self.options,
                 ))
             })
-            .collect();
+            .collect::<Vec<_>>();
+        warn_shared_names(&services);
         let registry = Registry::new(self.options.strategy.clone(), self.options.prefer_local);
         let balances = self.transporter.as_ref().is_some_and(|tx| tx.balances());
         if self.options.disable_balancer && !balances {
@@ -449,12 +448,25 @@ impl BrokerBuilder {
             started: AtomicBool::new(false),
             starting: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
-            stops: AtomicU64::new(0),
+            stops: watch::channel(0).0,
+            start_turn: Default::default(),
+            stop_turn: Default::default(),
+            linked: AtomicBool::new(false),
+            reporting: AtomicBool::new(false),
             stopped: watch::channel(false).0,
             fatal: Mutex::new(None),
         }));
         broker.run_created();
         broker
+    }
+}
+
+fn warn_shared_names(services: &[Arc<Prepared>]) {
+    let mut seen = std::collections::HashSet::new();
+    for svc in services {
+        if !seen.insert(&*svc.entry.name) {
+            tracing::warn!(service = %svc.entry.name, "{SHARED_NAME}");
+        }
     }
 }
 

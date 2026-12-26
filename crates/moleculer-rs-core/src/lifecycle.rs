@@ -1,12 +1,26 @@
 // Ported from moleculerjs/moleculer src/service-broker.js (start, stop, waitForServices),
 // src/service.js (_start, _stop) and src/middlewares/context-tracker.js
 
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{
+    future::Future,
+    pin::pin,
+    sync::{Arc, Mutex, atomic::Ordering},
+    time::Duration,
+};
 
 use futures_util::future::{join_all, try_join_all};
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
-use crate::{Error, Result, ServiceBroker, prepare::Prepared, services::ServiceHook};
+use crate::{
+    Error, Result, ServiceBroker, dispatch::CatchPanic, prepare::Prepared, services::ServiceHook,
+};
+
+tokio::task_local! {
+    /// The broker this task is stopping, so a `stop` from one of its hooks does not wait for
+    /// itself.
+    static STOPPING: usize;
+}
 
 /// Whether a service waited for by [`ServiceBroker::wait_for_services`] is published by some
 /// node.
@@ -25,45 +39,79 @@ impl ServiceBroker {
     ///
     /// Without `disable_reconnect`, a transporter that does not connect is tried again every
     /// 5 s, so `start` waits until it does or [`stop`](Self::stop) is called. A `stop` called
-    /// before `start` has finished makes it end with an error.
+    /// before `start` has finished makes it end with an error. A `start` called while another
+    /// one runs waits for it.
+    ///
+    /// When a service does not start, `start` waits for the `started` hooks already running,
+    /// gives up on the services still waiting for dependencies and returns the first error.
+    /// What has started keeps running: call [`stop`](Self::stop) to release it. Calling
+    /// `start` again instead starts only what is not started yet.
     pub async fn start(&self) -> Result<()> {
+        let stops = *self.0.stops.borrow();
+        let _turn = match self.is_started() {
+            true => None,
+            false => Some(self.0.start_turn.lock().await),
+        };
         if self.is_started() {
             tracing::warn!("the broker is already started");
             return Ok(());
         }
-        let result = self.start_all().await;
+        if *self.0.stops.borrow() != stops {
+            return Err(start_interrupted());
+        }
+        let result = self.start_all(stops).await;
         self.0.starting.store(false, Ordering::Release);
         result
     }
 
-    async fn start_all(&self) -> Result<()> {
+    async fn start_all(&self, stops: u64) -> Result<()> {
         tracing::info!(node_id = self.node_id(), "starting broker");
-        let stops = self.0.stops.load(Ordering::SeqCst);
         *self.0.fatal.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.0.stopped.send_replace(false);
         if let Some(transit) = self.transit() {
             transit.reset_interrupt();
         }
         self.run_starting().await?;
-        if let Some(registry) = self.metrics() {
-            try_join_all(
-                self.0
-                    .reporters
-                    .iter()
-                    .map(|r| r.start(registry.clone(), self.clone())),
-            )
-            .await?;
+        // A `start` retried without a `stop` finds these running: started twice, they would
+        // leave a second set of timers and subscriptions.
+        if !self.0.reporting.load(Ordering::Acquire) {
+            if let Some(registry) = self.metrics() {
+                try_join_all(
+                    self.0
+                        .reporters
+                        .iter()
+                        .map(|r| r.start(registry.clone(), self.clone())),
+                )
+                .await?;
+            }
+            if let Some(tracer) = self.tracer() {
+                tracer.init(self);
+            }
+            self.0.reporting.store(true, Ordering::Release);
         }
-        if let Some(tracer) = self.tracer() {
-            tracer.init(self);
-        }
-        if let Some(transit) = self.transit() {
+        if let Some(transit) = self.transit()
+            && !self.0.linked.load(Ordering::Acquire)
+        {
             transit.connect(self).await?;
+            self.0.linked.store(true, Ordering::Release);
         }
         self.check_not_stopped(stops)?;
         let services = self.begin_starting();
-        try_join_all(services.iter().map(|svc| self.start_service(svc))).await?;
+        // Not `try_join_all`: it would drop the other `started` hooks half way.
+        let failed = watch::Sender::new(false);
+        let first_error = Mutex::new(None);
+        join_all(services.iter().map(|svc| async {
+            if let Err(err) = self.start_service(svc, stops, Some(&failed)).await {
+                let mut first = first_error.lock().unwrap_or_else(|e| e.into_inner());
+                first.get_or_insert(err);
+                failed.send_replace(true);
+            }
+        }))
+        .await;
         self.check_not_stopped(stops)?;
+        if let Some(err) = first_error.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            return Err(err);
+        }
         // Without the balancer, join the queues before any INFO lists the services.
         if let Some(transit) = self.transit().filter(|_| self.options().disable_balancer) {
             transit
@@ -76,10 +124,8 @@ impl ServiceBroker {
         self.check_not_stopped(stops)?;
         self.emit_internal("$broker.started", Value::Null).await;
         self.check_not_stopped(stops)?;
-        if let Some(transit) = self.transit() {
-            transit.services_changed();
-            self.send_info(None).await?;
-        }
+        // Joins the queues of the services added while the others were starting, too.
+        self.send_services().await?;
         for mw in self.middlewares() {
             mw.started(self).await?;
         }
@@ -89,7 +135,7 @@ impl ServiceBroker {
 
     /// Fails a `start` that a `stop` has overtaken since `stops` was read.
     fn check_not_stopped(&self, stops: u64) -> Result<()> {
-        if self.0.stops.load(Ordering::SeqCst) == stops {
+        if *self.0.stops.borrow() == stops {
             return Ok(());
         }
         self.0.started.store(false, Ordering::SeqCst);
@@ -102,15 +148,24 @@ impl ServiceBroker {
                     .unregister(&svc.entry.node_id, &svc.entry.name);
             }
         }
-        Err(Error::new(
-            "The broker was stopped while starting.",
-            500,
-            "START_INTERRUPTED",
-        ))
+        Err(start_interrupted())
     }
 
     /// Waits for the dependencies, runs the `started` hooks, then registers the service.
-    pub(crate) async fn start_service(&self, svc: &Prepared) -> Result<()> {
+    /// `stops` is what the stop count was when this was asked for: a later `stop` ends it
+    /// with an error. `failed` ends the wait for dependencies once another service failed.
+    pub(crate) async fn start_service(
+        &self,
+        svc: &Prepared,
+        stops: u64,
+        failed: Option<&watch::Sender<bool>>,
+    ) -> Result<()> {
+        // Started since the last `stop`: a retried `start` leaves it alone.
+        if svc.up.load(Ordering::Acquire) == stops + 1 {
+            return Ok(());
+        }
+        let mut stopping = self.0.stops.subscribe();
+        let mut removed = svc.removed.subscribe();
         self.run_service_hook(svc, ServiceHook::Starting).await?;
         if !svc.dependencies.is_empty() {
             let deps: Vec<&str> = svc.dependencies.iter().map(String::as_str).collect();
@@ -121,13 +176,37 @@ impl ServiceBroker {
             let interval = svc
                 .dependency_interval
                 .unwrap_or(self.options().dependency_interval);
-            self.wait_for_services_every(&deps, timeout, interval)
-                .await?;
+            let other_failed = async {
+                let Some(failed) = failed else {
+                    return std::future::pending().await;
+                };
+                let _ = failed.subscribe().wait_for(|failed| *failed).await;
+            };
+            tokio::select! {
+                result = self.wait_for_services_every(&deps, timeout, interval) => {
+                    result?;
+                }
+                _ = stopping.wait_for(|now| *now != stops) => return Err(start_interrupted()),
+                _ = removed.wait_for(|removed| *removed) => return Ok(()),
+                () = other_failed => return Ok(()),
+            }
         }
         for hook in &svc.started {
+            if *self.0.stops.borrow() != stops {
+                return Err(start_interrupted());
+            }
+            if *svc.removed.borrow() {
+                return Ok(());
+            }
             hook(self.clone()).await?;
         }
-        self.0.registry.register(svc.entry.clone());
+        if *self.0.stops.borrow() != stops {
+            return Err(start_interrupted());
+        }
+        if !self.register_unless_removed(svc) {
+            return Ok(());
+        }
+        svc.up.store(stops + 1, Ordering::Release);
         self.run_service_hook(svc, ServiceHook::Started).await?;
         let changed = json!({ "localService": true });
         self.emit_internal("$services.changed", changed).await;
@@ -139,13 +218,26 @@ impl ServiceBroker {
     ///
     /// As in Moleculer, it always finishes the stop and resolves: a failing `stopped` hook
     /// is logged and sent as `$broker.error` (type `failedServicesStop`), other failures are
-    /// logged. A `start` still trying to connect to the transporter ends with an error. Does
-    /// nothing when the broker is already stopped.
+    /// logged, and a panicking hook counts as a failing one. A `start` that has not finished
+    /// ends with an error. Does nothing when the broker is already stopped or when one of
+    /// its own stop hooks calls it; while another `stop` runs, waits for it.
     pub async fn stop(&self) -> Result<()> {
         if *self.0.stopped.borrow() {
             return Ok(());
         }
-        self.0.stops.fetch_add(1, Ordering::SeqCst);
+        let this = Arc::as_ptr(&self.0) as usize;
+        if STOPPING.try_with(|broker| *broker == this).unwrap_or(false) {
+            return Ok(());
+        }
+        let _turn = self.0.stop_turn.lock().await;
+        if *self.0.stopped.borrow() {
+            return Ok(());
+        }
+        STOPPING.scope(this, self.stop_all()).await
+    }
+
+    async fn stop_all(&self) -> Result<()> {
+        self.0.stops.send_modify(|stops| *stops += 1);
         self.0.started.store(false, Ordering::SeqCst);
         self.0.starting.store(false, Ordering::Release);
         if let Some(transit) = self.transit() {
@@ -156,7 +248,7 @@ impl ServiceBroker {
             tokio::time::sleep(self.options().stop_delay).await;
         }
         self.0.stopping.store(true, Ordering::Release);
-        if let Err(err) = self.run_stopping().await {
+        if let Err(err) = guarded(self.run_stopping()).await {
             tracing::error!(%err, "a middleware stopping hook failed");
         }
         // `stopping` hook: the outgoing remote requests; the services wait for their own in
@@ -184,7 +276,8 @@ impl ServiceBroker {
             self.emit_internal("$broker.error", payload).await;
         }
         // Reporters stop first: a last report must not hit a closed transporter.
-        let reporters = join_all(self.0.reporters.iter().map(|r| r.stop())).await;
+        let reporters = self.0.reporters.iter();
+        let reporters = join_all(reporters.map(|r| guarded(async { r.stop().await }))).await;
         for err in reporters.into_iter().filter_map(Result::err) {
             tracing::error!(%err, "unable to stop a metrics reporter");
         }
@@ -193,11 +286,13 @@ impl ServiceBroker {
         {
             tracing::error!(%err, "unable to disconnect the transporter");
         }
+        self.0.linked.store(false, Ordering::Release);
+        self.0.reporting.store(false, Ordering::Release);
         if let Some(tracer) = self.tracer() {
             tracer.stop();
         }
         for mw in self.middlewares().iter().rev() {
-            if let Err(err) = mw.stopped(self).await {
+            if let Err(err) = guarded(async { mw.stopped(self).await }).await {
                 tracing::error!(%err, "a middleware failed to stop");
             }
         }
@@ -229,6 +324,10 @@ impl ServiceBroker {
     /// Runs the `stopped` hooks of a service one after another, the last added (the service's
     /// own) first, then the mixins'; stops at the first failure, as Moleculer.
     pub(crate) async fn run_stopped(&self, svc: &Prepared) -> Result<()> {
+        guarded(self.run_stopped_hooks(svc)).await
+    }
+
+    async fn run_stopped_hooks(&self, svc: &Prepared) -> Result<()> {
         self.run_service_hook(svc, ServiceHook::Stopping).await?;
         // `serviceStopping`: wait for the service's own contexts, up to `$shutdownTimeout`.
         if let Some(tracker) = &self.0.tracker {
@@ -318,6 +417,9 @@ impl ServiceBroker {
     /// stops itself: with an error when another node has the same node ID, which Moleculer
     /// answers by exiting the process.
     ///
+    /// A second signal while the broker is stopping makes `run` return without waiting for
+    /// the stop, so that the process can exit when a `stopped` hook hangs.
+    ///
     /// With [`skip_process_event_registration`](crate::BrokerBuilder::skip_process_event_registration)
     /// the signals are left to the application, and `run` returns once the broker stops.
     ///
@@ -330,20 +432,39 @@ impl ServiceBroker {
             return Err(err);
         }
         let mut stopped = self.0.stopped.subscribe();
-        let signal = shutdown_signal(self.options().skip_process_event_registration);
+        let skip = self.options().skip_process_event_registration;
+        let signal = shutdown_signal(skip);
         tokio::pin!(signal);
         if !self.is_started() {
+            let stops = *self.0.stops.borrow();
             // A signal while starting (e.g. the transporter does not connect) also stops.
             tokio::select! {
-                // A broker that stopped itself while starting reports why.
-                result = self.start() => result.map_err(|err| self.fatal_error().unwrap_or(err))?,
-                () = &mut signal => return self.stop().await,
+                result = self.start() => if let Err(err) = result {
+                    // A `stop` overtook the start: `main` must not exit before it is done.
+                    if *self.0.stops.borrow() != stops {
+                        self.stop_unless_signalled(skip).await?;
+                    }
+                    // A broker that stopped itself while starting reports why.
+                    return Err(self.fatal_error().unwrap_or(err));
+                },
+                () = &mut signal => return self.stop_unless_signalled(skip).await,
             }
         }
         tokio::select! {
-            () = &mut signal => self.stop().await,
+            () = &mut signal => self.stop_unless_signalled(skip).await,
             _ = stopped.wait_for(|stopped| *stopped) => {
                 self.fatal_error().map_or(Ok(()), Err)
+            }
+        }
+    }
+
+    /// [`stop`](Self::stop), given up when another signal comes.
+    async fn stop_unless_signalled(&self, skip: bool) -> Result<()> {
+        tokio::select! {
+            result = self.stop() => result,
+            () = shutdown_signal(skip) => {
+                tracing::warn!("signalled again, not waiting for the broker to stop");
+                Ok(())
             }
         }
     }
@@ -358,6 +479,24 @@ impl ServiceBroker {
             .take();
         fatal.map(|reason| Error::new(reason, 500, "NODEID_CONFLICT"))
     }
+}
+
+fn start_interrupted() -> Error {
+    Error::new(
+        "The broker was stopped while starting.",
+        500,
+        "START_INTERRUPTED",
+    )
+}
+
+/// Runs a hook; a panic in it becomes its error, so `stop` goes on.
+async fn guarded<T>(hook: impl Future<Output = Result<T>>) -> Result<T> {
+    CatchPanic(pin!(hook)).await.unwrap_or_else(|payload| {
+        let text = payload.downcast_ref::<String>().map(String::as_str);
+        let reason = text.or_else(|| payload.downcast_ref::<&str>().copied());
+        let reason = reason.unwrap_or("unknown reason");
+        Err(Error::new(format!("A hook panicked: {reason}"), 500, ""))
+    })
 }
 
 async fn shutdown_signal(skip: bool) {
