@@ -28,7 +28,9 @@ const DEFAULT_MAX_PACKET_SIZE: usize = 16 * 1024 * 1024;
 /// NATS transporter, wire-compatible with the Moleculer JS `NatsTransporter`.
 ///
 /// `user:pass@` in the URL authenticates, as in JS; [`auth`](Self::auth) and
-/// [`token`](Self::token) take precedence over it.
+/// [`token`](Self::token) take precedence over it. A name without a colon (`token@host`) is a
+/// token, as in the other NATS clients (Moleculer JS sends it as a user name); write `user:@host`
+/// for a user with an empty password.
 pub struct Nats {
     url: String,
     credentials: Option<(String, String)>,
@@ -39,8 +41,9 @@ pub struct Nats {
     max_packet_size: usize,
     state: Arc<Mutex<Option<State>>>,
     cluster: Arc<Mutex<Option<Cluster>>>,
-    /// Set on our own `disconnect`, so the client closing is not a lost connection.
-    closing: Arc<AtomicBool>,
+    /// Set on our own `disconnect`, so the client closing is not a lost connection. Each
+    /// `connect` has its own: while the server is down, the client of an earlier one keeps trying.
+    closing: Mutex<Arc<AtomicBool>>,
 }
 
 struct State {
@@ -69,7 +72,7 @@ impl Nats {
             max_packet_size: DEFAULT_MAX_PACKET_SIZE,
             state: Arc::default(),
             cluster: Arc::default(),
-            closing: Arc::default(),
+            closing: Mutex::default(),
         }
     }
 
@@ -141,7 +144,12 @@ impl Nats {
         if let Some((user, pass)) = self.credentials.clone() {
             options = options.user_and_password(user, pass);
         } else if let Some(user) = user {
-            options = options.user_and_password(user, pass.unwrap_or_default());
+            // The parsed address cannot tell `user:@` from `user@`, so this reads the text.
+            if pass.is_none() && !self.url.split(',').any(has_password_field) {
+                options = options.token(user);
+            } else {
+                options = options.user_and_password(user, pass.unwrap_or_default());
+            }
         }
         if let Some(token) = self.token.clone() {
             options = options.token(token);
@@ -179,10 +187,11 @@ impl Transporter for Nats {
         incoming: Incoming,
     ) -> BoxFuture<Result<()>> {
         let slot = self.state.clone();
-        let (cluster, closing) = (self.cluster.clone(), self.closing.clone());
+        let cluster = self.cluster.clone();
+        let closing = Arc::new(AtomicBool::new(false));
+        *self.closing.lock().unwrap_or_else(|e| e.into_inner()) = closing.clone();
         let setup = self.options();
         let max = self.max_packet_size;
-        self.closing.store(false, Ordering::Release);
         Box::pin(async move {
             let reporter = cluster.clone();
             let result = async {
@@ -304,7 +313,10 @@ impl Transporter for Nats {
     }
 
     fn disconnect(&self) -> BoxFuture<Result<()>> {
-        self.closing.store(true, Ordering::Release);
+        self.closing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .store(true, Ordering::Release);
         let state = self.state().take();
         Box::pin(async move {
             let Some(state) = state else { return Ok(()) };
@@ -377,6 +389,15 @@ fn read(
 
 fn nats_error(err: impl fmt::Display) -> Error {
     Error::server(format!("NATS: {err}"))
+}
+
+/// Whether the user info of the URL has a `:`, even with nothing after it.
+fn has_password_field(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    authority
+        .rsplit_once('@')
+        .is_some_and(|(user_info, _)| user_info.contains(':'))
 }
 
 /// `%40` to `@`: user info of a URL is percent-encoded.
