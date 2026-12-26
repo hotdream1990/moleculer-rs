@@ -6,14 +6,17 @@
 
 mod state;
 
-use std::{sync::Arc, sync::OnceLock, time::Duration};
+use std::{
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
 
 use moleculer_rs_core::{
     BoxFuture, Cacher, Error, Keygen, Result, Serializer, ServiceBroker, Unlock, Value,
     metrics::{CacherMetrics, CacherTimer},
 };
 use redis::{
-    Client, Cmd, RedisFuture,
+    Client, Cmd, RedisFuture, RedisResult,
     aio::{ConnectionLike, ConnectionManager, ConnectionManagerConfig},
     cluster::ClusterClient,
     cluster_async::ClusterConnection,
@@ -21,7 +24,7 @@ use redis::{
     cmd,
 };
 use state::State;
-use tokio::sync::OnceCell;
+use tokio::sync::watch;
 
 const SCAN_COUNT: usize = 100;
 const LOCK_TTL: Duration = Duration::from_secs(15);
@@ -36,7 +39,9 @@ const UNLOCK: &str = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis
 /// the prefix `MOL-<namespace>-`, so Moleculer nodes with the same namespace share the cache.
 ///
 /// After a connection error actions run without the cache, as in Moleculer, until Redis
-/// answers again. A `$cacher.error` event is broadcast locally then.
+/// answers again. A `$cacher.error` event is broadcast locally then. The same happens when a
+/// call is cancelled (e.g. by the request timeout) while waiting for Redis and Redis does not
+/// answer a `PING` within a second.
 #[derive(Clone)]
 pub struct RedisCacher {
     conn: Conn,
@@ -67,7 +72,8 @@ impl RedisCacher {
         let client = Client::open(url).map_err(fail)?;
         let lazy = Lazy {
             client,
-            manager: OnceCell::new(),
+            manager: OnceLock::new(),
+            attempt: Mutex::default(),
         };
         Ok(Self::with_conn(Conn::Lazy(Arc::new(lazy))))
     }
@@ -87,11 +93,12 @@ impl RedisCacher {
     }
 
     fn with_conn(conn: Conn) -> Self {
+        let state = State::new(conn.clone());
         Self {
             conn,
             prefix: Default::default(),
             metrics: Default::default(),
-            state: State::new(),
+            state,
             custom_prefix: None,
             ttl: None,
             max_params_length: None,
@@ -147,31 +154,18 @@ impl RedisCacher {
         let token = format!("{:x}", fastrand::u128(..));
         let ttl = ttl.unwrap_or(LOCK_TTL).as_millis().max(1) as u64;
         let mut conn = self.conn.clone();
-        let set = cmd("SET")
-            .arg(&key)
-            .arg(&token)
-            .arg("NX")
-            .arg("PX")
-            .arg(ttl)
-            .query_async::<Option<String>>(&mut conn)
-            .await;
-        let set = set.map_err(|e| self.state.failed(e, &conn))?;
-        Ok(set.map(|_| {
-            Unlock::new(move || {
-                // best effort: the lock expires by itself anyway
-                if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                    handle.spawn(async move {
-                        let _ = cmd("EVAL")
-                            .arg(UNLOCK)
-                            .arg(1)
-                            .arg(key)
-                            .arg(token)
-                            .query_async::<i64>(&mut conn)
-                            .await;
-                    });
-                }
-            })
-        }))
+        let mut set = cmd("SET");
+        set.arg(&key).arg(&token).arg("NX").arg("PX").arg(ttl);
+        // Armed before the command is sent: a call cancelled while it waits may have the lock.
+        let mut held = Held(Some((key, token, self.conn.clone())));
+        let pending = self.state.pending();
+        let set = set.query_async::<Option<String>>(&mut conn).await;
+        pending.answered();
+        if set.map_err(|e| self.state.failed(e, &conn))?.is_none() {
+            held.0 = None;
+            return Ok(None);
+        }
+        Ok(Some(Unlock::new(move || drop(held))))
     }
 
     fn prefix_str(&self) -> String {
@@ -222,6 +216,7 @@ impl Cacher for RedisCacher {
         let (mut conn, key) = (self.conn.clone(), self.prefix_str() + key);
         let (state, format) = (self.state.clone(), self.serializer);
         Box::pin(async move {
+            let pending = state.pending();
             let got = redis::pipe()
                 .cmd("GET")
                 .arg(&key)
@@ -229,6 +224,7 @@ impl Cacher for RedisCacher {
                 .arg(&key)
                 .query_async::<(Option<Vec<u8>>, i64)>(&mut conn)
                 .await;
+            pending.answered();
             let (data, ttl) = got.map_err(|e| state.failed(e, &conn))?;
             // TTL is -1 without expiry and -2 for a missing key. Moleculer passes -1 on and its
             // stale refresh treats it as below `stale_time`, so it is a zero TTL here.
@@ -270,10 +266,12 @@ impl Cacher for RedisCacher {
         let timer = metrics.as_ref().map(CacherMetrics::get);
         let (state, format) = (self.state.clone(), self.serializer);
         Box::pin(async move {
+            let pending = state.pending();
             let got = cmd("GET")
                 .arg(&key)
                 .query_async::<Option<Vec<u8>>>(&mut conn)
                 .await;
+            pending.answered();
             let data = got.map_err(|e| state.failed(e, &conn));
             if let (Some(m), Ok(Some(_))) = (&metrics, &data) {
                 m.found();
@@ -295,7 +293,9 @@ impl Cacher for RedisCacher {
             if let Some(ttl) = ttl {
                 set.arg("PX").arg(ttl.as_millis().max(1) as u64);
             }
+            let pending = state.pending();
             let res = set.query_async::<()>(&mut conn).await;
+            pending.answered();
             end(timer);
             res.map_err(|e| state.failed(e, &conn))
         })
@@ -328,10 +328,7 @@ impl Cacher for RedisCacher {
         Box::pin(async move {
             let mut res = Ok(());
             for pattern in patterns {
-                res = conn.scan_del(&pattern).await;
-                if res.is_err() {
-                    break;
-                }
+                res = res.and(conn.scan_del(&pattern).await);
             }
             end(timer);
             res
@@ -350,15 +347,72 @@ enum Conn {
 /// A single server that is connected by the first command.
 struct Lazy {
     client: Client,
-    manager: OnceCell<ConnectionManager>,
+    manager: OnceLock<ConnectionManager>,
+    /// The connection attempt that is running, or the last one.
+    attempt: Mutex<Option<Attempt>>,
 }
 
+/// The outcome of a connection attempt, `None` while it runs.
+type Attempt = watch::Receiver<Option<RedisResult<ConnectionManager>>>;
+
 impl Lazy {
-    async fn manager(&self) -> redis::RedisResult<ConnectionManager> {
-        let manager = self.manager.get_or_try_init(|| {
-            ConnectionManager::new_with_config(self.client.clone(), manager_config())
+    /// Commands that arrive while connecting share one attempt and its error, instead of
+    /// connecting one after the other.
+    async fn manager(self: &Arc<Self>) -> RedisResult<ConnectionManager> {
+        if let Some(manager) = self.manager.get() {
+            return Ok(manager.clone());
+        }
+        let mut attempt = self.attempt();
+        let done = attempt.wait_for(Option::is_some).await;
+        match done.ok().and_then(|outcome| outcome.clone()) {
+            Some(outcome) => outcome,
+            None => Err(std::io::Error::from(std::io::ErrorKind::ConnectionAborted).into()),
+        }
+    }
+
+    /// Runs in a task of its own, so a cancelled command does not cancel it.
+    fn attempt(self: &Arc<Self>) -> Attempt {
+        let mut slot = self.attempt.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(running) = slot.as_ref()
+            && running.borrow().is_none()
+            && running.has_changed().is_ok()
+        {
+            return running.clone();
+        }
+        let (done, attempt) = watch::channel(None);
+        let lazy = self.clone();
+        tokio::spawn(async move {
+            let made = ConnectionManager::new_with_config(lazy.client.clone(), manager_config());
+            let made = made.await;
+            if let Ok(manager) = &made {
+                let _ = lazy.manager.set(manager.clone());
+            }
+            let _ = done.send(Some(made));
         });
-        manager.await.cloned()
+        *slot = Some(attempt.clone());
+        attempt
+    }
+}
+
+/// A lock in Redis with our token, released on drop.
+struct Held(Option<(String, String, Conn)>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // best effort: the lock expires by itself anyway
+        if let Some((key, token, mut conn)) = self.0.take()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn(async move {
+                let _ = cmd("EVAL")
+                    .arg(UNLOCK)
+                    .arg(1)
+                    .arg(key)
+                    .arg(token)
+                    .query_async::<i64>(&mut conn)
+                    .await;
+            });
+        }
     }
 }
 
@@ -419,7 +473,7 @@ impl Conn {
     fn is_connected_single(&self) -> bool {
         match self {
             Self::Single(_) => true,
-            Self::Lazy(l) => l.manager.initialized(),
+            Self::Lazy(l) => l.manager.get().is_some(),
             Self::Cluster(_) => false,
         }
     }
@@ -435,10 +489,12 @@ impl Conn {
             .query_async(cluster)
             .await
             .map_err(fail)?;
-        for (host, port) in master_nodes(&nodes) {
-            self.scan_del_node(pattern, Some((host, port))).await?;
+        // A node that fails does not keep the others from being cleaned.
+        let mut res = Ok(());
+        for node in master_nodes(&nodes) {
+            res = res.and(self.scan_del_node(pattern, Some(node)).await);
         }
-        Ok(())
+        res
     }
 
     /// SCAN with MATCH on one node (the only one when `node` is `None`), deleting each batch.
@@ -485,7 +541,9 @@ fn master_nodes(reply: &str) -> Vec<(String, u16)> {
             let mut fields = line.split_whitespace();
             let addr = fields.nth(1)?;
             let flags = fields.next()?;
-            if !flags.split(',').any(|f| f == "master") || flags.contains("fail") {
+            // `fail?` is only suspected by this node, so it is still cleaned
+            let has = |flag| flags.split(',').any(|f| f == flag);
+            if !has("master") || has("fail") {
                 return None;
             }
             // `ip:port@cport[,hostname]`; the ip is empty when the node has only a hostname

@@ -14,6 +14,8 @@ use tokio::task::JoinHandle;
 
 use crate::{Conn, fail};
 
+/// How long Redis may take to answer the `PING` after a cancelled command.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 /// Pause between two pings that look for the server after a connection error.
 const RECOVER_POLL: Duration = Duration::from_secs(1);
 const CLIENT_ERROR: &str = "clientError";
@@ -26,6 +28,8 @@ pub(crate) struct State {
     connected: AtomicBool,
     recovering: AtomicBool,
     closed: AtomicBool,
+    probing: AtomicBool,
+    conn: Conn,
     broker: Mutex<Option<ServiceBroker>>,
     ping: Mutex<Option<JoinHandle<()>>>,
 }
@@ -35,11 +39,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl State {
-    pub fn new() -> Arc<Self> {
+    pub fn new(conn: Conn) -> Arc<Self> {
         Arc::new(Self {
             connected: AtomicBool::new(true),
             recovering: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            probing: AtomicBool::new(false),
+            conn,
             broker: Mutex::default(),
             ping: Mutex::default(),
         })
@@ -47,6 +53,37 @@ impl State {
 
     pub fn is_connected(&self) -> bool {
         self.connected.load(SeqCst)
+    }
+
+    /// Watches a command that is about to be sent.
+    pub fn pending(self: &Arc<Self>) -> Pending<'_> {
+        Pending(Some(self))
+    }
+
+    /// A command was cancelled before Redis answered: a server that hangs never reports an
+    /// error to it, so asks with a `PING` and marks the cacher down if that is not answered.
+    fn probe(self: &Arc<Self>) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if self.closed.load(SeqCst) || !self.is_connected() || self.probing.swap(true, SeqCst) {
+            return;
+        }
+        let state = self.clone();
+        handle.spawn(async move {
+            let mut conn = state.conn.clone();
+            let ping = cmd("PING");
+            let pong = tokio::time::timeout(PROBE_TIMEOUT, ping.query_async::<String>(&mut conn));
+            match pong.await {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => drop(state.failed(err, &conn)),
+                Err(_) => {
+                    let err = std::io::Error::from(std::io::ErrorKind::TimedOut).into();
+                    state.down(&err, CLIENT_ERROR, &conn);
+                }
+            }
+            state.probing.store(false, SeqCst);
+        });
     }
 
     /// The error of a failed command; a connection problem also marks the cacher down.
@@ -130,6 +167,23 @@ impl State {
             }
             state.recovering.store(false, SeqCst);
         });
+    }
+}
+
+/// A command in flight. Dropped before [`answered`](Self::answered), it probes Redis.
+pub(crate) struct Pending<'a>(Option<&'a Arc<State>>);
+
+impl Pending<'_> {
+    pub fn answered(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        if let Some(state) = self.0 {
+            state.probe();
+        }
     }
 }
 
