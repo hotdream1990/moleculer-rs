@@ -5,8 +5,15 @@
 //! `use moleculer_rs_sqlx`.
 //!
 //! It is on sqlx 0.9 and needs Rust 1.94 (the rest of the workspace needs 1.91). [`sqlx`] is that
-//! sqlx, so a library that shares the pool with it (SeaORM 2 is on sqlx 0.9) must be on the same
-//! major. sqlx 0.9 takes only a literal as SQL text; text built at run time (a table name from
+//! sqlx. The pool of this crate is its own type, not a `sqlx::PgPool`: a library that takes a
+//! `PgPool` (SeaORM 2, a session or job store) needs a pool of its own, on the same major of sqlx:
+//!
+//! ```ignore
+//! let for_library = moleculer_rs_sqlx::sqlx::PgPool::connect(&url).await?;
+//! let db = sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool(for_library);
+//! ```
+//!
+//! sqlx 0.9 takes only a literal as SQL text; text built at run time (a table name from
 //! your configuration, the SQL of a [`Filter`]) goes in as `sqlx::AssertSqlSafe(text)`, which
 //! says that you have seen what went into it.
 //!
@@ -115,7 +122,8 @@
 //! The password and the url are never in a payload. [`PgOptions::health_interval`] checks the
 //! database at an interval with a connection of its own, so the events come while nobody uses the
 //! service; without it only [`Pg::acquire`], [`Pg::begin`], [`Pg::transaction`] and [`Pg::ping`]
-//! notice a lost database.
+//! notice a lost database, and any query that needs a new connection while the server refuses
+//! them.
 //!
 //! With metrics on in the broker (`ServiceBroker::builder().metrics(true)`) the pool is in the
 //! registry, labelled `host`, `port` and `database`:

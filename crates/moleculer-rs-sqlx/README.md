@@ -6,8 +6,15 @@ after-commit hooks and typed dynamic filters.
 Plugin crate of [moleculer-rs](https://github.com/hotdream1990/moleculer-rs): add it next to `moleculer-rs`.
 
 It is on sqlx 0.9 and needs Rust 1.94 (the rest of the workspace needs 1.91). `moleculer_rs_sqlx::sqlx`
-is that sqlx, so a library that shares the pool with it (SeaORM 2 is on sqlx 0.9) must be on the
-same major. sqlx 0.9 takes only a literal as SQL text; text built at run time (a table name from
+is that sqlx. The pool of this crate is its own type, not a `sqlx::PgPool`: a library that takes a
+`PgPool` (SeaORM 2, a session or job store) needs a pool of its own, on the same major of sqlx:
+
+```rust,ignore
+let for_library = moleculer_rs_sqlx::sqlx::PgPool::connect(&url).await?;
+let db = sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool(for_library);
+```
+
+sqlx 0.9 takes only a literal as SQL text; text built at run time (a table name from
 your configuration, the SQL of a `Filter`) goes in as `sqlx::AssertSqlSafe(text)`, which says that
 you have seen what went into it.
 
@@ -160,8 +167,8 @@ let service = Service::new("users")
 `PgOptions::new(url).health_interval(Duration::from_secs(5))` checks the database every 5 s
 with a connection of its own (opened, pinged and closed, outside the pool), so the events also
 come while nobody uses the service. Without it only `pg.acquire()`, `begin()`, `transaction()`
-and `ping()` notice a lost database; a query run directly on `pg.pool()` does not. It is off by
-default.
+and `ping()` notice a lost database; a query run directly on `pg.pool()` does only when it needs a
+new connection and the server refuses it. It is off by default.
 
 With metrics on in the broker (`ServiceBroker::builder().metrics(true)`) the pool is in the
 registry, labelled `host`, `port` and `database`:

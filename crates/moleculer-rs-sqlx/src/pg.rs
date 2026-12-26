@@ -31,8 +31,8 @@ const SAMPLE_EVERY: Duration = Duration::from_secs(1);
 pub struct PgOptions {
     /// `postgres://user:password@host:5432/database`.
     pub url: String,
-    /// Most connections. Default 10. For very short queries the pool is what limits throughput:
-    /// in a measured service a pool of 50 gave 30 percent more requests per second than 20.
+    /// Most connections. Default 10. For very short queries the pool can be what limits
+    /// throughput.
     pub max_connections: u32,
     /// Connections kept open. Default 0.
     pub min_connections: u32,
@@ -60,12 +60,10 @@ pub struct PgOptions {
     pub retry_delay: Duration,
     /// Ping a connection that was idle before a query uses it, and replace it when it is dead.
     /// Default true; see [`test_after_idle`](Self::test_after_idle) for which connections it
-    /// pings. A ping is one more round trip to the database. Turning it off altogether took a
-    /// 1.5 ms query from 2.2 ms to 1.5 ms and gave 30 to 40 percent more requests per second in
-    /// a measured service; then a query that finds a connection the server has closed (restart,
-    /// failover, a firewall that drops idle connections) fails once with 503 and the next one
-    /// gets a new connection. Keep `idle_timeout` below the time after which the network drops
-    /// idle connections.
+    /// pings. A ping is one more round trip to the database. With it off, a query that finds a
+    /// connection the server has closed (restart, failover, a firewall that drops idle
+    /// connections) fails once with 503 and the next one gets a new connection. Keep
+    /// `idle_timeout` below the time after which the network drops idle connections.
     pub test_before_acquire: bool,
     /// With `test_before_acquire`: ping only a connection that was idle at least this long.
     /// Default 1 s; `None` pings every idle connection.
@@ -100,7 +98,8 @@ pub struct PgOptions {
     /// metrics follow a service that nobody calls. Default: off. A few seconds is enough
     /// (`Some(Duration::from_secs(5))`); it costs one short connection per check. Without it a
     /// lost database is noticed by the calls that go through [`Pg::acquire`], [`Pg::begin`],
-    /// [`Pg::transaction`] and [`Pg::ping`], not by a query run on [`Pg::pool`].
+    /// [`Pg::transaction`] and [`Pg::ping`]; a query run on [`Pg::pool`] notices it only when it
+    /// needs a new connection and the server refuses it.
     pub health_interval: Option<Duration>,
 }
 
@@ -328,7 +327,8 @@ impl Pg {
     ///
     /// The password and the url are never in a payload. Without [`PgOptions::health_interval`]
     /// only [`acquire`](Self::acquire), [`begin`](Self::begin), [`transaction`](Self::transaction)
-    /// and [`ping`](Self::ping) notice a lost database.
+    /// and [`ping`](Self::ping) notice a lost database, and any query that needs a new connection
+    /// while the server refuses them.
     ///
     /// With metrics on in the broker (`BrokerBuilder::metrics`), labelled `host`, `port` and
     /// `database`: gauges `moleculer.pg.connected` and `moleculer.pg.pool.{size,idle,active}`
@@ -495,8 +495,7 @@ impl Pg {
     /// sqlx pings every connection that returns to its pool: a round trip while the connection is
     /// still held, so a query costs two, and no option of sqlx turns it off. This pool trusts a
     /// connection whose query ended normally and only checks one that may be in a state nobody
-    /// knows (see [`Pool`]). In a measured service that doubled the queries per second of a route
-    /// that reads with one short query.
+    /// knows (see [`Pool`]).
     ///
     /// It is a stopgap: it goes when sqlx can skip that ping, and `pool()` then gives sqlx's own
     /// `PgPool` under the same name `Pool`.
