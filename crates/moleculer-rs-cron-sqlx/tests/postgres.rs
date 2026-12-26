@@ -56,7 +56,7 @@ async fn old_claims_are_swept_and_recent_ones_stay() {
     let (pg, node) = lock().await;
     let pool = pg.pool().unwrap();
     let (old, recent) = (unique("old"), unique("recent"));
-    sqlx::query("INSERT INTO cron_claims (job, slot, claimed_at) VALUES ($1, 1, now() - interval '2 days'), ($2, 1, now() - interval '1 hour')")
+    sqlx::query("INSERT INTO cron_claims (job, slot, claimed_at) VALUES ($1, 1, now() - interval '3 days'), ($1, 2, now() - interval '2 days'), ($2, 1, now() - interval '1 hour')")
         .bind(&old)
         .bind(&recent)
         .execute(&pool)
@@ -77,7 +77,11 @@ async fn old_claims_are_swept_and_recent_ones_stay() {
                 .unwrap()
         }
     };
-    assert_eq!(left(old).await, 0, "a claim older than a day is deleted");
+    assert_eq!(
+        left(old).await,
+        1,
+        "claims older than a day are deleted, but for the latest of the job"
+    );
     assert_eq!(left(recent).await, 1);
     assert_eq!(left(busy).await, 250);
 }
