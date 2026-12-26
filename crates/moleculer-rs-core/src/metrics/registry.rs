@@ -17,6 +17,15 @@ use super::{
 #[derive(Clone)]
 pub struct MetricRegistry(Arc<Shared>);
 
+impl std::fmt::Debug for MetricRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MetricRegistry")
+            .field("namespace", &self.0.namespace)
+            .field("node_id", &self.0.node_id)
+            .finish_non_exhaustive()
+    }
+}
+
 struct Shared {
     namespace: String,
     node_id: String,

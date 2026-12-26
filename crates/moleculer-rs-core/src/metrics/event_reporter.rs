@@ -18,6 +18,17 @@ pub struct EventReporter {
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
+impl std::fmt::Debug for EventReporter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EventReporter")
+            .field("event", &self.event)
+            .field("broadcast", &self.broadcast)
+            .field("groups", &self.groups)
+            .field("interval", &self.interval)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for EventReporter {
     fn default() -> Self {
         Self {

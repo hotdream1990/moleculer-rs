@@ -8,6 +8,7 @@ mod builder;
 mod cacher;
 mod call;
 mod context;
+mod debug;
 mod debugging;
 mod dispatch;
 mod error;

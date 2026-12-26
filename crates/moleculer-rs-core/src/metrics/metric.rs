@@ -192,6 +192,16 @@ pub struct Metric {
     overflow: OnceLock<Arc<Series>>,
 }
 
+impl std::fmt::Debug for Metric {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Metric")
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("label_names", &self.label_names)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Point-in-time state of a [`Metric`].
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]

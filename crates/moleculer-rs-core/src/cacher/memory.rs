@@ -324,6 +324,15 @@ impl MemoryCacher {
     }
 }
 
+impl std::fmt::Debug for MemoryCacher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryCacher")
+            .field("max", &self.store.max)
+            .field("ttl", &self.store.ttl)
+            .finish_non_exhaustive()
+    }
+}
+
 memory_cacher!(MemoryCacher);
 
 /// Cache in process memory that drops the least recently used entries beyond `max`.
@@ -353,6 +362,15 @@ impl MemoryLruCacher {
 
     fn rebuild(&self, ttl: Option<Duration>) -> Arc<Store> {
         Store::new(self.store.max, ttl, true)
+    }
+}
+
+impl std::fmt::Debug for MemoryLruCacher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryLruCacher")
+            .field("max", &self.store.max)
+            .field("ttl", &self.store.ttl)
+            .finish_non_exhaustive()
     }
 }
 
