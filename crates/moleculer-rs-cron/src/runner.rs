@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use moleculer_rs_core::{Service, ServiceBroker};
 use tokio::{sync::watch, task::JoinHandle, time::timeout};
 
@@ -20,6 +20,9 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Startup runs of a cron expression in the same window of the epoch clock are one run to a lock.
 const START_WINDOW_MS: u64 = 60_000;
+
+/// A wall clock further behind the time waited for than this was set back, not just drifting.
+const MAX_CLOCK_LAG: TimeDelta = TimeDelta::minutes(5);
 
 /// How often a `run_on_start` job looks whether the broker has started.
 const START_POLL: Duration = Duration::from_millis(10);
@@ -202,7 +205,10 @@ async fn run(
                 } else {
                     let now = Utc::now();
                     // Never the occurrence that just ran, even if the clock says it is ahead.
-                    let from = last.map_or(now, |last| now.max(last)).with_timezone(zone);
+                    let from = last
+                        .filter(|last| *last - now <= MAX_CLOCK_LAG)
+                        .map_or(now, |last| now.max(last))
+                        .with_timezone(zone);
                     match expression.find_next_occurrence(&from, false) {
                         Ok(next) => {
                             let next = next.with_timezone(&Utc);
@@ -220,15 +226,24 @@ async fn run(
             }
         };
         first = false;
+        let mut set_back = false;
         while !wait.is_zero() {
             tokio::select! {
                 _ = tokio::time::sleep(wait) => {}
                 _ = stop.changed() => return,
             }
             // The sleep follows the monotonic clock, which may end before the wall clock is there.
-            wait = at.map_or(Duration::ZERO, |at| {
-                (at - Utc::now()).to_std().unwrap_or_default()
-            });
+            let left = at.map_or(TimeDelta::zero(), |at| at - Utc::now());
+            // The clock was set back: plan again from it, or the job would wait out the whole step.
+            set_back = left > MAX_CLOCK_LAG;
+            if set_back {
+                break;
+            }
+            wait = left.to_std().unwrap_or_default();
+        }
+        if set_back {
+            last = None;
+            continue;
         }
         if *stop.borrow() {
             return;
