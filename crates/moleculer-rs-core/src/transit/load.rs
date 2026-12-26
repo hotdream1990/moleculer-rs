@@ -3,13 +3,13 @@
 use std::{
     collections::{HashMap, VecDeque},
     future::Future,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use tokio::task::JoinHandle;
 
-use super::lock;
+use super::{Transit, lock};
 use crate::{
     ServiceBroker,
     packets::{PacketType, PingPacket},
@@ -26,6 +26,8 @@ pub(super) struct Load {
     pub cpu: Mutex<(Option<f64>, u64)>,
     /// Recent latencies in ms, per host name.
     latency: Mutex<HashMap<String, VecDeque<f64>>>,
+    /// Host name of this machine, shared with the other nodes on it.
+    hostname: OnceLock<String>,
 }
 
 impl ServiceBroker {
@@ -39,7 +41,14 @@ impl ServiceBroker {
                 false => lock(&transit.nodes).get(node_id)?.cpu,
             };
         }
-        let host = lock(&transit.nodes).get(node_id)?.hostname.clone();
+        let host = match node_id == self.node_id() {
+            true => transit
+                .load
+                .hostname
+                .get_or_init(|| gethostname::gethostname().to_string_lossy().into_owned())
+                .clone(),
+            false => lock(&transit.nodes).get(node_id)?.hostname.clone(),
+        };
         let latency = lock(&transit.load.latency);
         let samples = latency.get(&host).filter(|s| !s.is_empty())?;
         Some(samples.iter().sum::<f64>() / samples.len() as f64)
@@ -114,6 +123,19 @@ impl ServiceBroker {
             samples.pop_front();
         }
         samples.push_back(now_ms().saturating_sub(pong.time) as f64);
+    }
+}
+
+impl Transit {
+    /// Drops the latency samples of a host with no available node left, as Moleculer, so a
+    /// restarted one is measured anew.
+    pub(super) fn forget_latency(&self, host: &str) {
+        let in_use = lock(&self.nodes)
+            .values()
+            .any(|n| n.available && n.hostname == host);
+        if !in_use {
+            lock(&self.load.latency).remove(host);
+        }
     }
 }
 

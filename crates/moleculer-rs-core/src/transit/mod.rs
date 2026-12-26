@@ -1,5 +1,6 @@
 // Ported from moleculerjs/moleculer src/transit.js
 
+mod announce;
 mod balanced;
 mod changed;
 mod cluster;
@@ -25,7 +26,7 @@ use std::{
 
 use serde::Serialize;
 use tokio::{
-    sync::{oneshot, watch},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
@@ -37,6 +38,7 @@ use crate::{
     transporter::{Incoming, Subscription},
 };
 
+use announce::Announcement;
 pub use cluster::{Cluster, ClusterNode};
 pub(crate) use info::{client as client_info, describe};
 pub(crate) use remote::remote_handler;
@@ -70,6 +72,11 @@ pub(crate) struct Transit {
     req_streams: Mutex<HashMap<Arc<str>, streams::Inbound<crate::packets::RequestPacket>>>,
     res_streams: Mutex<HashMap<Arc<str>, streams::Inbound<ResponsePacket>>>,
     nodes: Mutex<HashMap<Arc<str>, nodes::Node>>,
+    /// Held while an INFO or a disconnect changes a node and the registry, so they apply one at
+    /// a time: a transporter may read their topics in parallel. Taken before `nodes`.
+    catalog: Mutex<()>,
+    /// Queue of the node events, so local handlers see them in the order of the changes.
+    announcements: OnceLock<mpsc::UnboundedSender<Announcement>>,
     pings: Mutex<HashMap<Arc<str>, oneshot::Sender<serde_json::Value>>>,
     load: load::Load,
     /// Set on connect when metrics are enabled.
@@ -122,6 +129,8 @@ impl Transit {
             req_streams: Mutex::default(),
             res_streams: Mutex::default(),
             nodes: Mutex::default(),
+            catalog: Mutex::default(),
+            announcements: OnceLock::new(),
             pings: Mutex::default(),
             load: load::Load::default(),
             metrics: OnceLock::new(),
@@ -189,27 +198,19 @@ impl Transit {
         }
         let data = self.serializer.encode(packet)?;
         if let Some(registry) = self.metrics.get() {
-            self.count_sent(registry, kind, data.len());
+            registry.core().transit.sent(kind, data.len());
         }
         Ok(self.tx.publish(topic, data))
     }
 
-    fn count_sent(&self, registry: &MetricRegistry, kind: PacketType, bytes: usize) {
-        let m = &registry.core().transit;
-        m.sent(kind, bytes);
-        let size = |len: Option<usize>| len.map_or(0.0, |n| n as f64);
-        match kind {
-            // try_lock: never wait for a lock a caller may hold while publishing
-            PacketType::Request => m
-                .requests_active
-                .set(size(self.pending.try_lock().ok().map(|p| p.len()))),
-            PacketType::Response => {
-                let streams = |n: Option<usize>, o: Option<usize>| size(n) + size(o);
-                let req = self.req_streams.try_lock().ok().map(|s| s.len());
-                let res = self.res_streams.try_lock().ok().map(|s| s.len());
-                m.streams_active.set(streams(req, res));
-            }
-            _ => {}
+    /// Waiting requests and open incoming streams. Read on a timer: they fall as answers and
+    /// streams end, not only when something is sent.
+    fn set_active(&self) {
+        if let Some(registry) = self.metrics.get() {
+            let m = &registry.core().transit;
+            m.requests_active.set(lock(&self.pending).len() as f64);
+            let streams = lock(&self.req_streams).len() + lock(&self.res_streams).len();
+            m.streams_active.set(streams as f64);
         }
     }
 
@@ -264,7 +265,7 @@ impl Transit {
         let weak = Arc::downgrade(&broker.0);
         let incoming: Incoming = Arc::new(move |kind, data| {
             if let Some(inner) = weak.upgrade() {
-                // The transporter calls this from one reader task: a panic on one packet from a
+                // The transporter calls this from a reader task: a panic on one packet from a
                 // peer must not end that task and with it everything the node would still hear.
                 let handled = panic::catch_unwind(AssertUnwindSafe(|| {
                     ServiceBroker(inner).receive(kind, data)
@@ -281,6 +282,9 @@ impl Transit {
         self.set_gauges(1.0, 0.0);
         let discovery = self.tx.discovery();
         lock(&self.tasks).extend(load::spawn_timers(broker, discovery));
+        if self.metrics.get().is_some() {
+            lock(&self.tasks).push(spawn_gauges(broker));
+        }
         if discovery {
             // The discoverer finds the nodes and their heartbeats; offline ones still go.
             lock(&self.tasks).push(nodes::spawn_cleaner(broker));
@@ -361,6 +365,10 @@ impl Transit {
             false => Ok(()),
         };
         self.connected.store(false, Ordering::Release);
+        // Nothing more arrives: waiting calls and incoming streams end now.
+        lock(&self.pending).clear();
+        self.close_all_streams();
+        self.set_active();
         self.set_gauges(0.0, 0.0);
         let event = serde_json::json!({ "graceFul": true });
         broker
@@ -368,6 +376,24 @@ impl Transit {
             .await;
         closed
     }
+}
+
+/// How often the gauges of active requests and streams are read.
+const GAUGE_PERIOD: Duration = Duration::from_secs(1);
+
+/// Ends when the broker is dropped.
+fn spawn_gauges(broker: &ServiceBroker) -> JoinHandle<()> {
+    let weak = Arc::downgrade(&broker.0);
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(GAUGE_PERIOD);
+        loop {
+            tick.tick().await;
+            let Some(inner) = weak.upgrade() else { break };
+            if let Some(transit) = ServiceBroker(inner).transit() {
+                transit.set_active();
+            }
+        }
+    })
 }
 
 async fn interrupted(interrupt: &mut watch::Receiver<bool>) {

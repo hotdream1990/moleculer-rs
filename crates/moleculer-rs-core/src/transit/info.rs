@@ -87,6 +87,7 @@ impl ServiceBroker {
             tracing::warn!(node = %sender, reason, "node INFO dropped");
             return;
         }
+        let catalog = lock(&transit.catalog);
         let register = {
             let mut nodes = lock(&transit.nodes);
             match self.admit_info(&mut nodes, &info) {
@@ -102,6 +103,7 @@ impl ServiceBroker {
                     let first = (nodes.get_mut(&sender))
                         .is_some_and(|n| n.deferred.replace(info).is_none());
                     drop(nodes);
+                    drop(catalog);
                     if first {
                         self.apply_info_later(sender, wait);
                     }
@@ -145,10 +147,10 @@ impl ServiceBroker {
         }
         // As Moleculer: the services first, then the node event.
         if register {
-            self.spawn_internal("$services.changed", json!({ "localService": false }));
+            self.announce("$services.changed", json!({ "localService": false }));
         }
         event["node"] = node;
-        self.spawn_internal(name, event);
+        self.announce(name, event);
     }
 
     fn remote_entries(&self, node_id: &Arc<str>, services: &[ServiceInfo]) -> Vec<ServiceEntry> {
