@@ -46,7 +46,7 @@ logging = ["dep:tracing-subscriber"]
 
 # The crates here are at 1.0, apart from the optional ones behind the features above.
 [dependencies]
-moleculer-rs-core = { path = "../moleculer-rs-core", version = "1.5", default-features = false }
+moleculer-rs-core.workspace = true
 moleculer-rs-macros = { workspace = true, optional = true }
 moleculer-rs-cacher-redis = { workspace = true, optional = true }
 moleculer-rs-discoverer-etcd = { workspace = true, optional = true }

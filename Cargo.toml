@@ -10,7 +10,7 @@ authors = ["moleculer-rs contributors"]
 repository = "https://github.com/hotdream1990/moleculer-rs"
 
 [workspace.dependencies]
-moleculer-rs-core = { path = "crates/moleculer-rs-core", version = "1.3", default-features = false }
+moleculer-rs-core = { path = "crates/moleculer-rs-core", version = "1.5", default-features = false }
 moleculer-rs-macros = { path = "crates/moleculer-rs-macros", version = "1.3" }
 moleculer-rs-discoverer-etcd = { path = "crates/moleculer-rs-discoverer-etcd", version = "0.7" }
 moleculer-rs-cacher-redis = { path = "crates/moleculer-rs-cacher-redis", version = "0.7" }
