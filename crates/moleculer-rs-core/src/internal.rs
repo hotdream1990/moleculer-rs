@@ -164,8 +164,8 @@ fn options(broker: &ServiceBroker) -> Value {
         "hotReload": false,
         "metadata": o.metadata,
         "skipProcessEventRegistration": o.skip_process_event_registration,
+        "logLevel": log_level(),
         // Moleculer's hooks and factories, as the JSON of an unset one
-        "logLevel": null,
         "errorRegenerator": null,
         "uidGenerator": null,
         "errorHandler": null,
@@ -190,6 +190,13 @@ fn discoverer(o: &BrokerOptions) -> Value {
             "cleanOfflineNodesTimeout": o.clean_offline_nodes_timeout.as_secs_f64(),
         },
     })
+}
+
+/// The most verbose level that the `tracing` subscriber of the process lets through; `None` when
+/// nothing is logged.
+fn log_level() -> Option<String> {
+    let level = tracing::level_filters::LevelFilter::current();
+    level.into_level().map(|l| l.as_str().to_ascii_lowercase())
 }
 
 /// The type name without its path and generics, e.g. `MemoryCacher`.
