@@ -6,7 +6,15 @@ use moleculer_rs_core::{Action, Context, Map, Value};
 
 use crate::server::Server;
 
-/// `GET /list-aliases` of the gateway service.
+/// Whether an action describes the inside of the system: the internal services (`$node.*`,
+/// `$services`, ...) give the nodes, addresses, settings and process arguments, and `listAliases`
+/// of a gateway gives all its routes with their params. HTTP reaches these only through an alias
+/// that names them; behaviour change from moleculer-web, which serves both.
+pub(crate) fn describes_system(action: &str) -> bool {
+    action.starts_with('$') || action.ends_with(".listAliases")
+}
+
+/// The routes of the gateway service. No `rest`, so that `auto_aliases` does not publish it.
 pub(crate) fn action(server: &Arc<Server>) -> Action {
     let server = server.clone();
     Action::new("listAliases", move |ctx: Context| {
@@ -58,7 +66,6 @@ pub(crate) fn action(server: &Arc<Server>) -> Action {
             ))
         }
     })
-    .rest("GET /list-aliases")
 }
 
 /// A boolean param that may arrive as a query string.

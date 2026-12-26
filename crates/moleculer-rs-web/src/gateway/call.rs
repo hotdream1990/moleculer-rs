@@ -11,6 +11,7 @@ use crate::{
     alias::AliasKind,
     errors::{call_error, plain_error},
     hooks::{self, Ended},
+    list_aliases::describes_system,
     multipart::{self, Upload},
     pattern::{Mask, any_match},
     rate_limit::hit_all,
@@ -46,7 +47,8 @@ impl Gateway {
         let blocked = |masks: &Option<Vec<Mask>>, want: bool| {
             !action.is_empty() && masks.as_ref().is_some_and(|m| any_match(m, action) == want)
         };
-        if blocked(&route.whitelist, false) || blocked(&route.blacklist, true) {
+        let hidden = !defined && describes_system(action);
+        if hidden || blocked(&route.whitelist, false) || blocked(&route.blacklist, true) {
             return Err(Error::service_not_found(action, None));
         }
         hit_all(
