@@ -17,6 +17,7 @@ pub use discoverer::RedisDiscoverer;
 use std::{
     fmt,
     sync::{Arc, Mutex, MutexGuard, OnceLock},
+    time::Duration,
 };
 
 use moleculer_rs_core::{BoxFuture, Cluster, Error, Incoming, Result, Subscription, Transporter};
@@ -26,6 +27,10 @@ use links::{Attached, Link};
 use publisher::Publisher;
 
 const DEFAULT_MAX_PACKET_SIZE: usize = 16 * 1024 * 1024;
+
+/// How long the packets that `stop` waits for may take (DISCONNECT and the INFO without
+/// services): a server that hangs must not hold it up for a whole command timeout.
+const FAREWELL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Redis transporter, wire-compatible with the Moleculer JS `RedisTransporter`.
 pub struct Redis {
@@ -145,10 +150,18 @@ impl Transporter for Redis {
 
     fn publish(&self, topic: String, data: Vec<u8>) -> BoxFuture<Result<()>> {
         let publisher = self.state().as_ref().map(|s| s.publisher.clone());
-        Box::pin(async move {
+        let farewell = topic.ends_with(".DISCONNECT") || topic.ends_with(".INFO");
+        let sent = async move {
             let publisher =
                 publisher.ok_or_else(|| Error::server("Redis transporter is not connected"))?;
             publisher.publish(topic, data).await.map_err(redis_error)
+        };
+        if !farewell {
+            return Box::pin(sent);
+        }
+        Box::pin(async move {
+            let sent = tokio::time::timeout(FAREWELL_TIMEOUT, sent).await;
+            sent.unwrap_or_else(|_| Err(redis_error("publishing timed out")))
         })
     }
 
