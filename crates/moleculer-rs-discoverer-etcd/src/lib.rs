@@ -24,6 +24,9 @@ const INFO_LEASE_SECS: i64 = 60;
 /// How long a round waits for etcd to answer a keep-alive.
 const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Bound of every etcd request and connect, and of the cleanup on disconnect.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Wraps a transporter so nodes find each other through keys in etcd instead of DISCOVER,
 /// INFO and HEARTBEAT packets. Requests and events still go through the wrapped transporter.
 /// Every node of the cluster must use it, with the same etcd.
@@ -46,8 +49,8 @@ impl<T: std::fmt::Debug> std::fmt::Debug for EtcdDiscoverer<T> {
     }
 }
 
-/// The discovery task and its etcd client, for `disconnect`.
-type Running = (JoinHandle<()>, Client);
+/// The discovery task, its etcd client and its stop signal, for `disconnect`.
+type Running = (JoinHandle<()>, Client, Arc<Notify>);
 
 impl<T> EtcdDiscoverer<T> {
     /// Discovers through etcd at `endpoints`: `etcd3://host:2379` (as in Moleculer) or
@@ -122,17 +125,23 @@ impl<T: Transporter> Transporter for EtcdDiscoverer<T> {
             if every.is_zero() {
                 return Err(etcd_error("the heartbeat interval must be above zero"));
             }
-            let options =
-                credentials.map(|(user, pass)| ConnectOptions::new().with_user(user, pass));
+            let mut options = ConnectOptions::new()
+                .with_timeout(REQUEST_TIMEOUT)
+                .with_connect_timeout(REQUEST_TIMEOUT);
+            if let Some((user, pass)) = credentials {
+                // A token is lost when etcd restarts, and a JWT expires.
+                options = options.with_user(user, pass).with_auto_token_refresh(true);
+            }
             // Before the transporter: a failed attempt is tried again, and the wrapped
             // transporter must not be connected twice.
-            let client = Client::connect(endpoints, options)
+            let client = Client::connect(endpoints, Some(options))
                 .await
                 .map_err(etcd_error)?;
             inner.await?;
             let round = Round::new(client.clone(), cluster, full_check, timeout);
-            let task = tokio::spawn(round.run(wake, every));
-            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((task, client));
+            let stop = Arc::new(Notify::new());
+            let task = tokio::spawn(round.run(wake, stop.clone(), every));
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((task, client, stop));
             Ok(())
         })
     }
@@ -150,13 +159,29 @@ impl<T: Transporter> Transporter for EtcdDiscoverer<T> {
         let running = self.task.lock().unwrap_or_else(|e| e.into_inner()).take();
         let (inner, cluster) = (self.inner.disconnect(), self.cluster.get().cloned());
         Box::pin(async move {
-            if let (Some((task, mut client)), Some(cluster)) = (running, cluster) {
-                task.abort();
+            if let (Some((mut task, mut client, stop)), Some(cluster)) = (running, cluster) {
+                // The running round ends first, so no write of it lands after the delete.
+                stop.notify_one();
+                if tokio::time::timeout(REQUEST_TIMEOUT, &mut task)
+                    .await
+                    .is_err()
+                {
+                    task.abort();
+                    let _ = task.await;
+                }
                 // As JS `localNodeDisconnected`: drop this node's INFO and heartbeat keys.
                 let keys = Keys::new(&cluster);
-                let _ = client.delete(keys.info.as_str(), None).await;
-                let prefix = Some(etcd_client::DeleteOptions::new().with_prefix());
-                let _ = client.delete(format!("{}/", keys.beat), prefix).await;
+                let cleanup = async {
+                    let _ = client.delete(keys.info.as_str(), None).await;
+                    let prefix = Some(etcd_client::DeleteOptions::new().with_prefix());
+                    let _ = client.delete(format!("{}/", keys.beat), prefix).await;
+                };
+                if tokio::time::timeout(REQUEST_TIMEOUT, cleanup)
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("etcd did not answer, the keys of this node stay until expiry");
+                }
             }
             inner.await
         })
@@ -243,10 +268,12 @@ impl Round {
         }
     }
 
-    async fn run(mut self, wake: Arc<Notify>, every: Duration) {
+    async fn run(mut self, wake: Arc<Notify>, stop: Arc<Notify>, every: Duration) {
         let mut tick = tokio::time::interval(every);
         loop {
             tokio::select! {
+                biased;
+                _ = stop.notified() => return,
                 _ = tick.tick() => {}
                 _ = wake.notified() => {}
             }
@@ -264,7 +291,7 @@ impl Round {
         let key = self.keys.info.clone();
         let current = self.info.take();
         self.info = self
-            .write(current, key, info.to_string(), seq, INFO_LEASE_SECS)
+            .write(current, key, info.to_string(), seq, INFO_LEASE_SECS, false)
             .await?;
         let cpu = self
             .cluster
@@ -276,13 +303,14 @@ impl Round {
         let key = format!("{}/{seq}", self.keys.beat);
         let current = self.beat.take();
         self.beat = self
-            .write(current, key, body.to_string(), seq, self.beat_ttl)
+            .write(current, key, body.to_string(), seq, self.beat_ttl, true)
             .await?;
         self.collect().await
     }
 
     /// Keeps a leased key alive, or writes it under a new lease when `seq` changed: revoking
-    /// the old lease drops the old key, as in JS.
+    /// the old lease drops the old key, as in JS. With `rewrite` the value is put again every
+    /// time, as JS does for the heartbeat, whose CPU usage changes.
     async fn write(
         &mut self,
         current: Option<Leased>,
@@ -290,9 +318,14 @@ impl Round {
         value: String,
         seq: u64,
         ttl: i64,
+        rewrite: bool,
     ) -> Result<Option<Leased>> {
         if let Some(mut leased) = current {
             if leased.seq == seq && leased.keep_alive().await {
+                let options = Some(PutOptions::new().with_lease(leased.id));
+                if rewrite && let Err(err) = self.client.put(key, value, options).await {
+                    tracing::warn!(%err, "etcd heartbeat not updated");
+                }
                 return Ok(Some(leased));
             }
             let _ = self.client.lease_revoke(leased.id).await;
