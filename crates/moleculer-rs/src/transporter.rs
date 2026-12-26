@@ -12,6 +12,12 @@ use moleculer_rs_core::{
 #[derive(Clone)]
 pub struct AnyTransporter(Arc<dyn Transporter>);
 
+impl std::fmt::Debug for AnyTransporter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnyTransporter").finish_non_exhaustive()
+    }
+}
+
 impl AnyTransporter {
     /// Wraps a transporter.
     pub fn new(transporter: impl Transporter) -> Self {
