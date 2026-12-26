@@ -4,6 +4,17 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.13.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-cli-v0.12.0...moleculer-rs-cli-v0.13.0) - 2026-12-26
+
+### Added
+
+- *(cli)* the project page in the look of the docs, with nodes and services as tables
+- *(cli)* the project page shows the log level and says how many services it leaves out
+- *(core)* publish the version of moleculer-rs and the protocol of each node
+- *(cli)* the moleculer-rs version and the protocol of each node on the project page
+- *(cli)* docs links and Moleculer JS nodes on the project page
+- *(cli)* redesign the project page of mol init
+
 ## [0.11.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-cli-v0.11.0...moleculer-rs-cli-v0.11.1) - 2026-12-26
 
 ### Fixed
