@@ -16,14 +16,11 @@ name = "mol"
 path = "src/main.rs"
 
 [dependencies]
-moleculer-rs = { path = "../moleculer-rs", version = "1", default-features = false, features = ["nats", "redis-tls", "tcp", "msgpack", "cbor"] }
-moleculer-rs-transporter-amqp = { workspace = true, features = ["tls"] }
-moleculer-rs-transporter-amqp10 = { workspace = true, features = ["tls"] }
-moleculer-rs-transporter-kafka = { workspace = true, features = ["tls"] }
-moleculer-rs-transporter-mqtt = { workspace = true, features = ["tls"] }
+moleculer-rs = { path = "../moleculer-rs", version = "1", default-features = false, features = ["nats", "redis-tls", "tcp", "msgpack", "cbor", "mqtt-tls", "amqp-tls", "amqp10-tls", "kafka-tls"] }
 clap = { version = "4", features = ["derive", "env"] }
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "io-std", "io-util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "io-std", "io-util", "time"] }
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

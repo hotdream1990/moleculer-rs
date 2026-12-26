@@ -80,6 +80,13 @@ pub fn run(dir: &Path, name: Option<&str>) -> Result<(), String> {
     if name.is_empty() {
         return Err("pass --name: no usable name in the directory".into());
     }
+    // Cargo refuses these as the name of a package or of its binary.
+    let reserved = ["build", "deps", "examples", "incremental"];
+    if name.starts_with(|c: char| c.is_ascii_digit()) || reserved.contains(&name.as_str()) {
+        return Err(format!(
+            "Cargo refuses the name `{name}`: pass another --name"
+        ));
+    }
     let write = |path: &Path, text: String| {
         fs::write(path, text.replace("__NAME__", &name))
             .map_err(|e| format!("{}: {e}", path.display()))

@@ -2948,12 +2948,9 @@ version = "0.11.0"
 dependencies = [
  "clap",
  "moleculer-rs",
- "moleculer-rs-transporter-amqp",
- "moleculer-rs-transporter-amqp10",
- "moleculer-rs-transporter-kafka",
- "moleculer-rs-transporter-mqtt",
  "serde_json",
  "tokio",
+ "tracing-subscriber",
 ]
 
 [[package]]

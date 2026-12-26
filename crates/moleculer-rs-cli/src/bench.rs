@@ -49,5 +49,8 @@ pub async fn run(broker: &ServiceBroker, plan: Plan) -> Result<(), String> {
     println!("Average: {:.3} ms", ms(total) / done.max(1) as f64);
     println!("Min:     {:.3} ms", if done == 0 { 0.0 } else { ms(min) });
     println!("Max:     {:.3} ms", ms(worst));
-    Ok(())
+    match done > 0 && errors == done {
+        true => Err(String::new()),
+        false => Ok(()),
+    }
 }

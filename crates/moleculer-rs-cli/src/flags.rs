@@ -30,7 +30,9 @@ Params are JSON, flags, or both (flags win):
   --#key value                       meta
   --$timeout ms  --$nodeID id  --$retries n  --$groups a,b   options
   --meta JSON  --node ID  --timeout ms  --group NAME         the same, as named flags
-  --@name value                      a param, as moleculer-cli writes it";
+  --@name value                      a param, as moleculer-cli writes it
+The options of mol (--transporter, --namespace, --wait, ...) may end the line; a param of
+such a name is --@name there.";
 
 /// A flag that may or may not carry a file name.
 pub type FileFlag = Option<Option<String>>;
@@ -63,14 +65,18 @@ pub fn parse(words: &[String]) -> Result<Parsed, String> {
             Some((n, v)) => (n, Some(v.to_owned())),
             None => (flag, None),
         };
-        // `broadcast` never takes a value; a file flag takes a plain word, never JSON.
+        // `broadcast` takes only a boolean; a file flag takes a plain word, never JSON.
         let takes = match name {
-            "broadcast" | "b" => false,
+            "broadcast" | "b" => words
+                .peek()
+                .is_some_and(|w| matches!(w.as_str(), "true" | "false")),
             n if n.starts_with("no-") => false,
             "save" | "load" => words
                 .peek()
                 .is_some_and(|w| !w.starts_with(['-', '{', '[', '\'', '"'])),
-            _ => words.peek().is_some_and(|w| !w.starts_with("--")),
+            _ => words
+                .peek()
+                .is_some_and(|w| !w.starts_with("--") && flag_name(w).is_none()),
         };
         if value.is_none() && takes {
             value = words.next().cloned();
@@ -80,7 +86,14 @@ pub fn parse(words: &[String]) -> Result<Parsed, String> {
     let mut it = positional.into_iter();
     let base = it.next().map(|w| parse_json(Some(w))).transpose()?;
     if let Some(meta) = it.next() {
-        out.meta.extend(object(parse_json(Some(meta))?, "meta")?);
+        // The meta flags win over the meta word.
+        let flags = std::mem::replace(&mut out.meta, object(parse_json(Some(meta))?, "meta")?);
+        out.meta.extend(flags);
+    }
+    if let Some(extra) = it.next() {
+        return Err(format!(
+            "unexpected `{extra}` after the params and the meta"
+        ));
     }
     out.params = match base {
         Some(base) if params.is_empty() => base,

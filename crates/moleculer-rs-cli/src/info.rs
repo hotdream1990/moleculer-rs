@@ -106,6 +106,7 @@ pub async fn ping(broker: &ServiceBroker, node: Option<String>) -> Result<(), St
         }
         None => broker.ping_all(PING_TIMEOUT).await.into_iter().collect(),
     };
+    let mut lost = false;
     for (id, pong) in results {
         match pong["elapsedTime"].as_f64() {
             Some(ms) => println!(
@@ -113,8 +114,15 @@ pub async fn ping(broker: &ServiceBroker, node: Option<String>) -> Result<(), St
                 clean(&id),
                 clean(&pong["timeDiff"].to_string())
             ),
-            None => println!("{}: timeout", clean(&id)),
+            None => {
+                lost = true;
+                println!("{}: timeout", clean(&id));
+            }
         }
     }
-    Ok(())
+    // The exit code tells a health check that a node did not answer.
+    match lost {
+        true => Err(String::new()),
+        false => Ok(()),
+    }
 }

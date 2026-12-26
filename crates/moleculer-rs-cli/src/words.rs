@@ -15,7 +15,12 @@ pub fn split(line: &str) -> Result<Vec<String>, String> {
             ('\'' | '"', None) => (quote, started) = (Some(c), true),
             (q, Some(open)) if q == open => quote = None,
             ('\\', Some('"') | None) => {
-                word.push(chars.next().ok_or("dangling backslash")?);
+                let next = chars.next().ok_or("dangling backslash")?;
+                // In double quotes it escapes only a quote or itself, as in a shell.
+                if quote.is_some() && !matches!(next, '"' | '\\') {
+                    word.push('\\');
+                }
+                word.push(next);
                 started = true;
             }
             (c, None) if c.is_whitespace() => {
