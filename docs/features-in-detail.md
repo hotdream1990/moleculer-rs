@@ -1,6 +1,6 @@
 # Features in detail
 
-The full lists behind the short entries in the [README](../README.md).
+The full lists behind the short entries in the [README](../README.md). How-to pages: [calling actions](calling-actions.md), [errors](errors.md), [hooks and middlewares](middleware-and-hooks.md), [testing](testing-services.md), [deployment](deployment.md), [differences from Moleculer JS](differences-from-moleculer-js.md).
 
 ## Services
 
@@ -143,7 +143,7 @@ The `web` feature answers as moleculer-web does: routes (also added and removed 
 Common questions when porting an API, answered as moleculer-web does:
 
 - **Authentication per action**: `authentication` and `authorization` are set on a route. To treat actions differently, read `req.action_props` (the custom properties of the action, such as `auth`) or `req.alias` in the hook, or use two routes.
-- **The body apart from the params**: `merge_params(false)` calls the action with `{ body, query, params }`. With merged params, `req.body` is there in `on_before_call`, which can put it in `ctx.meta`.
+- **The body apart from the params**: with `route.merge_params = false;` the action is called with `{ body, query, params }`. With merged params, `req.body` is there in `on_before_call`, which can put it in `ctx.meta`.
 - **Client address and headers in an action**: `on_before_call` gets the request (`req.remote_addr`, `req.headers`); put what the action needs into `ctx.meta`. Behind a reverse proxy the client is the last entry of `X-Forwarded-For`.
 - **Invalid JSON** answers 400 with the type `entity.parse.failed`; `on_error` can change the reply.
 - **Numbers**: a whole `f64` is written as `1200`, not `1200.0`, as JavaScript writes it. A client that tells integers from floats has to convert.
@@ -163,7 +163,7 @@ See [the crate](../crates/moleculer-rs-openapi/README.md) for what goes into the
 
 ## Options types
 
-The options and settings structs of the core, web and tcp crates (`CallOptions`, `RetryPolicy`, `BodyParsers`, `RateLimit`, `TcpOptions` and the like) are `#[non_exhaustive]`, so a field added in a later release never breaks your code. Build them with `Type::default()` (or `Type::new(..)`) and the chained setters, which are named like the fields; a field stays public, so `let mut o = Type::default(); o.field = value;` works too. A struct literal, and `..Default::default()`, do not compile outside the crate. The data the library hands you (`ActionDef`, `SpanData`, `ClusterNode`, `Request`...) and the enums that may get a variant (`Strategy`, `Serializer`, `PacketType`, `Etag`...) are `#[non_exhaustive]` too: read their fields, and end a `match` with a `_` arm. [Migrating from 0.8 to 0.9](migrating-to-0.9.md) lists the old and the new form of each.
+The options and settings structs of the core, web and tcp crates (`CallOptions`, `RetryPolicy`, `BodyParsers`, `RateLimit`, `TcpOptions` and the like, except `PathToRegexpOptions`) are `#[non_exhaustive]`, so a field added in a later release never breaks your code. Build them with `Type::default()` (or `Type::new(..)`) and the chained setters, which are named like the fields; a field stays public, so `let mut o = Type::default(); o.field = value;` works too. A struct literal, and `..Default::default()`, do not compile outside the crate. The data the library hands you (`ActionDef`, `SpanData`, `ClusterNode`, `Request`...) and the enums that may get a variant (`Strategy`, `Serializer`, `PacketType`, `Etag`...) are `#[non_exhaustive]` too: read their fields, and end a `match` with a `_` arm. [Migrating from 0.8 to 0.9](migrating-to-0.9.md) lists the old and the new form of each.
 
 ## Postgres
 
