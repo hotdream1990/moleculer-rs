@@ -33,7 +33,8 @@ const DEFAULT_MAX_PACKET_SIZE: usize = 16 * 1024 * 1024;
 /// Kafka transporter, wire-compatible with the Moleculer JS `KafkaTransporter`.
 ///
 /// Every topic has one partition. Each node reads all its topics from the latest offset,
-/// like a consumer group of its own.
+/// like a consumer group of its own. As in Moleculer JS, a message is not read again: what a node
+/// had when it died, or was sent while it was away, is lost.
 pub struct Kafka {
     brokers: Vec<String>,
     replication_factor: i16,
