@@ -7,6 +7,7 @@ Plugin crate of [moleculer-rs](https://github.com/hotdream1990/moleculer-rs): ad
 URLs: `amqp10://user:pass@host:5672` or `amqp://...`; percent-encode special characters of the user name and password (`@` is `%40`).
 
 RabbitMQ 4 refuses the plain queue names that Moleculer uses as addresses unless `rabbitmq.conf` has `deprecated_features.permit.amqp_address_v1 = true`.
+Its topics are at `/topic/`, so also set `Amqp10::new(url).topic_prefix("/topic/")`, and `topicPrefix` on the JS nodes.
 
 ## TLS
 
@@ -15,6 +16,12 @@ The server certificate is checked against the native roots (rustls with ring);
 `Amqp10::new(url).tls_ca_file("ca.pem")` trusts the PEM certificates in that file instead.
 Without the feature a TLS URL fails to connect with an error.
 
-As with the AMQP 0.9 transporter, a request is accepted once it is handed to the broker, so
-`prefetch` bounds deliveries in flight rather than handlers running, and a request is not
-redelivered if the node stops while handling it.
+## Acknowledgement
+
+As in Moleculer JS, a request is acknowledged once its answer is sent, and an event of a `disable_balancer` queue once its handlers are done:
+
+- If the node dies before that, the broker delivers the message again, with `disable_balancer` to another node of the service. If only the connection is lost, this node gets it again when it is back. A handler can run twice, so make it safe to repeat.
+- Without `disable_balancer` a request is for one node: one that restarts with the same node ID answers what was left in its queue before its services start, so the caller gets a `ServiceNotFoundError`.
+- `prefetch` (default 1) is how many requests of a queue the node handles at once; the next one waits. Raise it for handlers that wait for a database or for other services, and keep it above the depth of calls that come back to the node: with 1, a handler that calls another node, which calls this one, waits for itself. 0 is no limit. Events have none.
+- A request with a stream is acknowledged when it starts, since its chunks come in later messages. A streamed answer is acknowledged when it starts too.
+- A handler that fails or panics is not run again: the caller gets the error, and the message is acknowledged.

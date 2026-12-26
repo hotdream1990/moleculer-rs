@@ -4,29 +4,33 @@ use std::{
     collections::HashMap,
     fmt,
     sync::{
-        Arc,
+        Arc, Mutex as StdMutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use fe2o3_amqp::{
     Receiver, Sender,
-    link::{DEFAULT_CREDIT, RecvError, delivery::DeliveryInfo, receiver::CreditMode},
+    link::{
+        DEFAULT_CREDIT, IllegalLinkStateError, RecvError, delivery::DeliveryInfo,
+        receiver::CreditMode,
+    },
     session::SessionHandle,
     types::{
         messaging::{Body, Header, Message},
         primitives::{Binary, Value},
     },
 };
-use moleculer_rs_core::{Cluster, Error, Incoming, PacketType, Result};
+use moleculer_rs_core::{Cluster, Error, Incoming, PacketType, Result, receive_tracked};
 use tokio::{
     sync::{Mutex, oneshot},
-    task::JoinHandle,
+    task::JoinSet,
 };
 
 /// Bound of attaching a sender and of one send, on a broker that does not answer or that gives
 /// no credit.
-const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Sender links kept open; beyond this an arbitrary one is closed, since peers pick addresses.
 const MAX_SENDERS: usize = 2048;
@@ -38,24 +42,17 @@ pub(crate) fn amqp_error(err: impl fmt::Display) -> Error {
     Error::server(format!("AMQP 1.0: {err}"))
 }
 
-/// A running receiver: stop it to detach the link.
+/// A running receiver. Dropping it stops the receiver: it takes no more messages, and detaches
+/// once those it took are settled.
 pub(crate) struct Consumer {
-    stop: oneshot::Sender<()>,
-    task: JoinHandle<()>,
-}
-
-impl Consumer {
-    pub(crate) async fn stop(self) {
-        let _ = self.stop.send(());
-        let _ = self.task.await;
-    }
+    _stop: oneshot::Sender<()>,
 }
 
 /// Opens links with unique names.
 pub(crate) struct Links {
     pub(crate) session: Session,
     id: String,
-    /// Told about settle failures.
+    /// Told about settle failures, and asked when to start.
     cluster: Option<Cluster>,
     /// Set when a receiver ended on its own, e.g. the broker detached it or ended the session.
     pub(crate) broken: Arc<AtomicBool>,
@@ -63,6 +60,8 @@ pub(crate) struct Links {
     max_message_size: u64,
     count: AtomicU64,
     senders: Mutex<HashMap<String, Arc<Mutex<Sender>>>>,
+    /// The tasks of the receivers, stopped ones included until they are detached.
+    receivers: StdMutex<JoinSet<()>>,
 }
 
 impl Links {
@@ -80,6 +79,7 @@ impl Links {
             max_message_size,
             count: AtomicU64::new(0),
             senders: Mutex::default(),
+            receivers: StdMutex::default(),
         }
     }
 
@@ -91,41 +91,81 @@ impl Links {
         )
     }
 
-    /// Receives from `address`. A requests receiver (`ack`) settles a message only after
-    /// `incoming` returned; `credit` messages are in flight at most (0: library default).
+    /// Receives from `address`. With `ack` a message is settled once it is handled, and `limit`
+    /// of them are handled at once at most (0: no limit); without, as soon as it is received.
     pub(crate) async fn consume(
         &self,
         address: String,
         kind: PacketType,
         ack: bool,
-        credit: u32,
+        limit: u32,
         incoming: Incoming,
     ) -> Result<Consumer> {
-        let mode = CreditMode::Auto(if credit == 0 { DEFAULT_CREDIT } else { credit });
         let mut receiver = Receiver::builder()
             .name(self.name("r"))
             .source(address.clone())
-            .credit_mode(mode)
+            .credit_mode(if ack {
+                // The automatic one counts settled messages, not the ones being handled.
+                CreditMode::Manual
+            } else {
+                CreditMode::Auto(DEFAULT_CREDIT)
+            })
             .auto_accept(!ack)
             .attach(&mut *self.session.lock().await)
             .await
             .map_err(amqp_error)?;
-        let (stop, mut stopped) = oneshot::channel();
+        if ack {
+            grant(&mut receiver, limit, 0).await.map_err(amqp_error)?;
+        }
+        let (stop, mut stopped) = oneshot::channel::<()>();
         let cluster = self.cluster.clone();
         let broken = self.broken.clone();
         // Checked here: the library's own limit detaches the link without settling, and the
         // broker then delivers the same message again after every rebuild.
         let max = usize::try_from(self.max_message_size).unwrap_or(usize::MAX);
-        let task = tokio::spawn(async move {
-            loop {
+        let task = async move {
+            // The messages being handled.
+            let mut running = JoinSet::<DeliveryInfo>::new();
+            let mut stopping = false;
+            if let (true, Some(cluster)) = (ack, &cluster) {
+                // The queue may hold requests already.
+                cluster.until_connected().await;
+            }
+            let accepted = |result: std::result::Result<(), _>| {
+                if let Err(e) = result {
+                    tracing::warn!("AMQP 1.0 accept failed: {e}");
+                    if let Some(cluster) = &cluster {
+                        cluster.transporter_error_of("requestAck", &e);
+                    }
+                }
+            };
+            while !stopping || !running.is_empty() {
                 let delivery = tokio::select! {
-                    _ = &mut stopped => break,
+                    _ = &mut stopped, if !stopping => {
+                        stopping = true;
+                        if ack {
+                            let _ = receiver.set_credit(0).await;
+                        }
+                        continue;
+                    }
+                    Some(done) = running.join_next() => {
+                        if let Ok(delivery) = done {
+                            accepted(receiver.accept(delivery).await);
+                        }
+                        if !stopping {
+                            let _ = grant(&mut receiver, limit, running.len()).await;
+                        }
+                        continue;
+                    }
                     d = receiver.recv::<Body<Value>>() => match d {
                         Ok(d) => d,
                         Err(RecvError::MessageDecode(e)) => {
                             tracing::warn!("AMQP 1.0 message for {address} rejected: {e}");
                             // `auto_accept` does not cover a delivery `recv` could not return.
                             reject(&receiver, e.info).await;
+                            if ack && !stopping {
+                                let _ = grant(&mut receiver, limit, running.len()).await;
+                            }
                             continue;
                         }
                         Err(e) => {
@@ -135,6 +175,13 @@ impl Links {
                         }
                     },
                 };
+                if stopping {
+                    // Sent before the broker saw that this receiver takes no more.
+                    if ack {
+                        let _ = receiver.release(&delivery).await;
+                    }
+                    continue;
+                }
                 let data = payload(delivery.body());
                 if max > 0 && data.len() > max {
                     tracing::warn!(
@@ -145,19 +192,41 @@ impl Links {
                     if ack {
                         reject(&receiver, &delivery).await;
                     }
-                    continue;
+                } else if !ack {
+                    incoming(kind, &data);
+                } else if let Some(handled) = receive_tracked(&incoming, kind, &data) {
+                    let delivery = DeliveryInfo::from(&delivery);
+                    running.spawn(async move {
+                        handled.await;
+                        delivery
+                    });
+                } else {
+                    accepted(receiver.accept(&delivery).await);
                 }
-                incoming(kind, &data);
-                if ack && let Err(e) = receiver.accept(&delivery).await {
-                    tracing::warn!("AMQP 1.0 accept failed: {e}");
-                    if let Some(cluster) = &cluster {
-                        cluster.transporter_error_of("requestAck", &e);
-                    }
+                if ack {
+                    let _ = grant(&mut receiver, limit, running.len()).await;
                 }
             }
             let _ = receiver.close().await;
-        });
-        Ok(Consumer { stop, task })
+        };
+        let mut receivers = self.receivers();
+        while receivers.try_join_next().is_some() {}
+        receivers.spawn(task);
+        Ok(Consumer { _stop: stop })
+    }
+
+    fn receivers(&self) -> std::sync::MutexGuard<'_, JoinSet<()>> {
+        self.receivers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits up to `wait` for the stopped receivers to settle their messages, and leaves the
+    /// messages still being handled to the broker.
+    pub(crate) async fn close_receivers(&self, wait: Duration) {
+        let mut receivers = std::mem::take(&mut *self.receivers());
+        let closing = async { while receivers.join_next().await.is_some() {} };
+        let _ = tokio::time::timeout(wait, closing).await;
     }
 
     /// Sends `data` to `address` over a sender kept per address.
@@ -219,6 +288,24 @@ impl Links {
             }
         }
     }
+}
+
+/// Lets the broker send as many messages as may be handled besides the `running` ones.
+async fn grant(
+    receiver: &mut Receiver,
+    limit: u32,
+    running: usize,
+) -> std::result::Result<(), IllegalLinkStateError> {
+    let credit = if limit == 0 {
+        DEFAULT_CREDIT
+    } else {
+        limit.saturating_sub(u32::try_from(running).unwrap_or(u32::MAX))
+    };
+    // Without a limit, topped up by halves to save frames.
+    if receiver.credit() == credit || (limit == 0 && receiver.credit() > credit / 2) {
+        return Ok(());
+    }
+    receiver.set_credit(credit).await
 }
 
 async fn reject(receiver: &Receiver, delivery: impl Into<DeliveryInfo>) {
