@@ -36,6 +36,29 @@ impl MemoryJobStore {
         self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Marks failed the running jobs that are still kept and that `matches`.
+    fn fail_where(
+        &self,
+        error: &JobError,
+        ttl: Duration,
+        matches: impl Fn(&Job) -> bool,
+    ) -> Vec<Job> {
+        let now = Instant::now();
+        let mut failed = Vec::new();
+        for entry in self.lock().values_mut() {
+            if now < entry.expires + ORPHAN_KEEP
+                && entry.job.status == Status::Running
+                && matches(&entry.job)
+            {
+                entry.job.status = Status::Failed;
+                entry.job.error = Some(error.clone());
+                entry.expires = now + ttl;
+                failed.push(entry.job.clone());
+            }
+        }
+        failed
+    }
+
     /// Applies `change` to the job `id` if it is running; `false` when it is not.
     fn change_running(&self, id: &str, change: impl FnOnce(&mut Entry)) -> bool {
         let mut jobs = self.lock();
@@ -170,21 +193,29 @@ impl JobStore for MemoryJobStore {
         error: JobError,
         ttl: Duration,
     ) -> JobFuture<'a, Vec<Job>> {
+        Box::pin(async move { Ok(self.fail_where(&error, ttl, |job| job.node_id == node_id)) })
+    }
+
+    fn fail_node_except<'a>(
+        &'a self,
+        node_id: &'a str,
+        keep: &'a [String],
+        error: JobError,
+        ttl: Duration,
+    ) -> JobFuture<'a, Vec<Job>> {
         Box::pin(async move {
-            let now = Instant::now();
-            let mut failed = Vec::new();
-            for entry in self.lock().values_mut() {
-                if now < entry.expires + ORPHAN_KEEP
-                    && entry.job.status == Status::Running
-                    && entry.job.node_id == node_id
-                {
-                    entry.job.status = Status::Failed;
-                    entry.job.error = Some(error.clone());
-                    entry.expires = now + ttl;
-                    failed.push(entry.job.clone());
-                }
-            }
-            Ok(failed)
+            Ok(self.fail_where(&error, ttl, |job| {
+                job.node_id == node_id && !keep.contains(&job.id)
+            }))
         })
+    }
+
+    fn fail_jobs<'a>(
+        &'a self,
+        ids: &'a [String],
+        error: JobError,
+        ttl: Duration,
+    ) -> JobFuture<'a, Vec<Job>> {
+        Box::pin(async move { Ok(self.fail_where(&error, ttl, |job| ids.contains(&job.id))) })
     }
 }
