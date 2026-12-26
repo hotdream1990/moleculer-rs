@@ -25,7 +25,7 @@ use crate::{
     query::parse_query,
     request::{State, log_lazy, request_of, split_url},
     response::{Resp, error_response, set_header},
-    router::{Register, Router},
+    router::{Config, Register, Router},
     settings::{Cors, MiddlewareCall, RouteConfig, Settings},
 };
 
@@ -33,7 +33,7 @@ pub(crate) struct Gateway {
     settings: Settings,
     router: RwLock<Arc<Router>>,
     /// The route configs in use: those of the settings, plus `addRoute`, minus `removeRoute`.
-    configs: RwLock<Vec<RouteConfig>>,
+    configs: RwLock<Vec<Config>>,
     /// The last `$node.services` list the auto aliases were made from.
     services: RwLock<Value>,
     /// Why the routes of the settings did not compile; the gateway fails to start.
@@ -66,10 +66,14 @@ struct Target<'a> {
 
 impl Gateway {
     pub(crate) fn new(settings: &Settings) -> Self {
-        let configs = match settings.routes.is_empty() {
+        let routes = match settings.routes.is_empty() {
             true => vec![default_route()],
             false => settings.routes.clone(),
         };
+        let configs: Vec<Config> = routes
+            .into_iter()
+            .map(|route| Config::new(route, settings))
+            .collect();
         let (router, init_error) =
             match Router::build(settings, &configs, &Value::Null, Register::All) {
                 Ok(router) => (router, None),

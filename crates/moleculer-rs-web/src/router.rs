@@ -1,6 +1,6 @@
 // Ported from moleculer-web src/alias.js and the route and alias setup of src/index.js.
 
-use std::{cmp::Ordering, time::Duration};
+use std::{cmp::Ordering, sync::Arc, time::Duration};
 
 use moleculer_rs_core::{CallOptions, Error, Value, json};
 
@@ -18,7 +18,7 @@ use crate::{
     request::log_opt,
     settings::{
         AfterCall, Authenticate, Authorize, BeforeCall, BodyParsers, Cors, MappingPolicy,
-        Middleware, RouteConfig, Settings,
+        Middleware, RateLimit, RouteConfig, Settings,
     },
 };
 
@@ -36,7 +36,7 @@ pub(crate) struct Route {
     pub call_options: Option<CallOptions>,
     pub cors: Option<Cors>,
     /// Limits counted before `authenticate`, and after `authorize` (those with `ctx_key`).
-    pub limiters: Vec<RateLimiter>,
+    pub limiters: Arc<[RateLimiter]>,
     pub before: Option<BeforeCall>,
     pub after: Option<AfterCall>,
     pub authenticate: Option<Authenticate>,
@@ -63,6 +63,32 @@ pub(crate) enum Register {
     One(usize),
 }
 
+/// The config of a route with its rate limit counters, which a rebuild of the router keeps.
+#[derive(Clone)]
+pub(crate) struct Config {
+    pub route: RouteConfig,
+    limiters: Arc<[RateLimiter]>,
+}
+
+impl Config {
+    pub(crate) fn new(route: RouteConfig, settings: &Settings) -> Self {
+        let limiters = limits(&route, settings)
+            .cloned()
+            .map(RateLimiter::new)
+            .collect();
+        Self { route, limiters }
+    }
+}
+
+/// The limits that apply to a route.
+fn limits<'a>(cfg: &'a RouteConfig, settings: &'a Settings) -> impl Iterator<Item = &'a RateLimit> {
+    cfg.rate_limit
+        .as_ref()
+        .or(settings.rate_limit.as_ref())
+        .into_iter()
+        .chain(&cfg.rate_limits)
+}
+
 pub(crate) struct Router {
     pub routes: Vec<Route>,
     pub aliases: Vec<Alias>,
@@ -83,7 +109,7 @@ impl Router {
     /// Compiles the routes; `services` is the `$node.services` list that auto aliases come from.
     pub(crate) fn build(
         settings: &Settings,
-        configs: &[RouteConfig],
+        configs: &[Config],
         services: &Value,
         register: Register,
     ) -> Result<Self, Error> {
@@ -95,13 +121,14 @@ impl Router {
             .unwrap_or_default();
         let mut routes: Vec<Route> = Vec::new();
         let mut aliases: Vec<Alias> = Vec::new();
-        for (n, cfg) in configs.iter().enumerate() {
+        for (n, config) in configs.iter().enumerate() {
+            let cfg = &config.route;
             let logged = register == Register::All || register == Register::One(n);
             if logged {
                 log(&format!("Register route to '{}'", cfg.path));
             }
             let route = compile(
-                cfg,
+                config,
                 settings,
                 &normalize_path(&format!("{}{}", add_slashes(global), cfg.path)),
             );
@@ -206,22 +233,13 @@ fn replaced_message(old: &Route, new: &Route) -> String {
     )
 }
 
-fn compile(cfg: &RouteConfig, settings: &Settings, path: &str) -> Route {
+fn compile(config: &Config, settings: &Settings, path: &str) -> Route {
+    let cfg = &config.route;
     let restrict = match cfg.mapping_policy {
         Some(policy) => policy == MappingPolicy::Restrict,
         None => !cfg.aliases.is_empty() || !cfg.specs.is_empty() || cfg.auto_aliases,
     };
-    let limit = cfg
-        .rate_limit
-        .clone()
-        .or_else(|| settings.rate_limit.clone());
-    let limits: Vec<crate::RateLimit> = limit
-        .into_iter()
-        .chain(cfg.rate_limits.iter().cloned())
-        .collect();
-    let limit_key = limits
-        .iter()
-        .any(|l| l.key.is_some() || l.ctx_key.is_some());
+    let limit_key = limits(cfg, settings).any(|l| l.key.is_some() || l.ctx_key.is_some());
     Route {
         name: cfg.name.clone(),
         path: path.to_owned(),
@@ -234,7 +252,7 @@ fn compile(cfg: &RouteConfig, settings: &Settings, path: &str) -> Route {
         parsers: cfg.body_parsers.clone(),
         call_options: cfg.call_options.clone(),
         cors: cors::resolve(settings.cors.as_ref(), cfg.cors.as_ref()),
-        limiters: limits.into_iter().map(RateLimiter::new).collect(),
+        limiters: config.limiters.clone(),
         before: cfg.before.clone(),
         after: cfg.after.clone(),
         authenticate: cfg.authenticate.clone(),
