@@ -68,6 +68,9 @@ mod traces;
 /// Environment variables win over the file. Keys that moleculer-rs has no option for are
 /// logged and ignored.
 ///
+/// In the file, `metrics.reporter` and `tracing.exporter` may also list one `{ type, options }`
+/// object, or several names and objects without `options`.
+///
 /// Empty variables are ignored. Booleans are `true`, `false`, `1` or `0`. Times are in the
 /// units of Moleculer: milliseconds, except `heartbeatInterval`, `heartbeatTimeout`,
 /// `circuitBreaker.windowTime`, `registry.strategyOptions.pingInterval`,
@@ -82,7 +85,9 @@ pub trait BrokerBuilderEnv: Sized + sealed::Sealed {
     fn from_env() -> Result<Self>;
 
     /// Applies the environment variables over the options already set, as the runner lets
-    /// them overwrite its config file.
+    /// them overwrite its config file. A variable of the retry policy, circuit breaker,
+    /// bulkhead, tracking, tracing or strategy changes only its own field; only an `_ENABLED`
+    /// variable turns one of these on or off.
     fn with_env(self) -> Result<Self>;
 
     /// Applies the JSON file at `path`, then the environment variables over it, over the
@@ -155,7 +160,7 @@ impl Env {
         if !json.is_object() {
             return Err(fail(&"expected a JSON object"));
         }
-        flatten(&json, "", &shown.to_string(), &mut self.file);
+        flatten(&json, "", &shown.to_string(), &mut self.file).map_err(|e| fail(&e))?;
         Ok(())
     }
 
@@ -266,8 +271,14 @@ impl Env {
 
 /// Puts every scalar of `json` in `out` under its lower case dotted path, with its value as
 /// text and its name in the file (`circuitBreaker.enabled in moleculer.config.json`) for
-/// messages. A list of scalars becomes one comma separated text; `null` is skipped.
-fn flatten(json: &Value, path: &str, file: &str, out: &mut HashMap<String, (String, String)>) {
+/// messages. A list of scalars becomes one comma separated text; `null` is skipped. A list
+/// with objects is read by [`flatten_plugins`].
+fn flatten(
+    json: &Value,
+    path: &str,
+    file: &str,
+    out: &mut HashMap<String, (String, String)>,
+) -> std::result::Result<(), String> {
     let text = match json {
         Value::Object(map) => {
             for (key, value) in map {
@@ -276,11 +287,14 @@ fn flatten(json: &Value, path: &str, file: &str, out: &mut HashMap<String, (Stri
                 } else {
                     format!("{path}.{key}")
                 };
-                flatten(value, &path, file, out);
+                flatten(value, &path, file, out)?;
             }
-            return;
+            return Ok(());
         }
         Value::Array(items) => {
+            if items.iter().any(|i| i.is_object() || i.is_array()) {
+                return flatten_plugins(items, path, file, out);
+            }
             let texts: Vec<_> = items.iter().filter_map(scalar_text).collect();
             texts.join(",")
         }
@@ -289,6 +303,44 @@ fn flatten(json: &Value, path: &str, file: &str, out: &mut HashMap<String, (Stri
     if !text.is_empty() {
         out.insert(path.to_lowercase(), (format!("{path} in {file}"), text));
     }
+    Ok(())
+}
+
+/// `metrics.reporter` and `tracing.exporter` as a list of `{ type, options }`. One entry reads
+/// as the object form; several share their options here, so they may only have names.
+fn flatten_plugins(
+    items: &[Value],
+    path: &str,
+    file: &str,
+    out: &mut HashMap<String, (String, String)>,
+) -> std::result::Result<(), String> {
+    let plugins = ["metrics.reporter", "tracing.exporter"];
+    if !plugins.iter().any(|p| p.eq_ignore_ascii_case(path)) {
+        tracing::warn!(key = %path, "a list of objects is not supported here, ignored");
+        return Ok(());
+    }
+    if let [item @ Value::Object(map)] = items
+        && map.get("type").is_some_and(Value::is_string)
+    {
+        return flatten(item, path, file, out);
+    }
+    let name = |item: &Value| match item {
+        Value::String(name) => Some(name.clone()),
+        Value::Object(map) if map.keys().all(|k| k == "type") => {
+            map.get("type").and_then(Value::as_str).map(str::to_owned)
+        }
+        _ => None,
+    };
+    let Some(names) = items.iter().map(name).collect::<Option<Vec<_>>>() else {
+        return Err(format!(
+            "{path}: expected one {{ type, options }} object, or a list of names"
+        ));
+    };
+    out.insert(
+        path.to_lowercase(),
+        (format!("{path} in {file}"), names.join(",")),
+    );
+    Ok(())
 }
 
 fn scalar_text(value: &Value) -> Option<String> {
@@ -366,28 +418,19 @@ fn feature_off(var: &str, what: &str, feature: &str) -> Error {
     Error::new(message, 500, "INVALID_CONFIG")
 }
 
-/// `text` with the user and password of every `scheme://user:pass@host` masked, so that a
-/// message never carries a credential.
+/// `text` with the user and password before every `@` of a URL masked, with or without a
+/// scheme and in comma separated lists, so that a message never carries a credential.
 pub(crate) fn redact(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find("://") {
-        let (head, tail) = rest.split_at(at + 3);
-        out.push_str(head);
-        let end =
-            tail.find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '\'' | '"'));
-        let (authority, after) = tail.split_at(end.unwrap_or(tail.len()));
-        match authority.rfind('@') {
-            Some(i) => {
-                out.push_str(MASK);
-                out.push_str(&authority[i..]);
-            }
-            None => out.push_str(authority),
-        }
-        rest = after;
-    }
-    out.push_str(rest);
-    out
+    let mask = |piece: &str| match piece.rfind('@') {
+        Some(i) => format!("{MASK}{}", &piece[i..]),
+        None => piece.to_owned(),
+    };
+    text.split_inclusive(|c: char| c.is_whitespace() || matches!(c, '\'' | '"'))
+        .map(|word| {
+            let pieces: Vec<_> = word.split("://").map(mask).collect();
+            pieces.join("://")
+        })
+        .collect()
 }
 
 fn apply(builder: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
@@ -532,8 +575,12 @@ fn timing(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
 }
 
 fn fault_tolerance(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
-    // Off unless enabled, as in Moleculer's defaults.
-    let mut retry = RetryPolicy::default().enabled(false);
+    // Each variable changes its own field. Without options in the builder, they are off unless
+    // enabled, as in Moleculer's defaults.
+    let options = b.options_mut();
+    let mut retry = options
+        .retry_policy
+        .unwrap_or_else(|| RetryPolicy::default().enabled(false));
     let mut set = false;
     if let Some(on) = env.flag("retryPolicy.enabled")? {
         (retry.enabled, set) = (on, true);
@@ -551,10 +598,12 @@ fn fault_tolerance(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder>
         (retry.factor, set) = (factor, true);
     }
     if set {
-        b = b.retry_policy(retry);
+        options.retry_policy = Some(retry);
     }
 
-    let mut breaker = CircuitBreaker::default().enabled(false);
+    let mut breaker = options
+        .circuit_breaker
+        .unwrap_or_else(|| CircuitBreaker::default().enabled(false));
     let mut set = false;
     if let Some(on) = env.flag("circuitBreaker.enabled")? {
         (breaker.enabled, set) = (on, true);
@@ -572,10 +621,12 @@ fn fault_tolerance(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder>
         (breaker.half_open_time, set) = (time, true);
     }
     if set {
-        b = b.circuit_breaker(breaker);
+        options.circuit_breaker = Some(breaker);
     }
 
-    let mut bulkhead = Bulkhead::default().enabled(false);
+    let mut bulkhead = options
+        .bulkhead
+        .unwrap_or_else(|| Bulkhead::default().enabled(false));
     let mut set = false;
     if let Some(on) = env.flag("bulkhead.enabled")? {
         (bulkhead.enabled, set) = (on, true);
@@ -587,18 +638,20 @@ fn fault_tolerance(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder>
         (bulkhead.max_queue_size, set) = (size, true);
     }
     if set {
-        b = b.bulkhead(bulkhead);
+        options.bulkhead = Some(bulkhead);
     }
 
-    let shutdown = env.millis("tracking.shutdownTimeout")?;
-    if env.flag("tracking.enabled")? == Some(true) {
-        b = b.tracking(shutdown.unwrap_or(Duration::from_secs(5)));
+    if let Some(timeout) = env.millis("tracking.shutdownTimeout")? {
+        options.shutdown_timeout = timeout;
+    }
+    if let Some(on) = env.flag("tracking.enabled")? {
+        options.tracking = on;
     }
     Ok(b)
 }
 
 fn registry(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
-    if let Some(strategy) = strategy(env)? {
+    if let Some(strategy) = strategy(env, &b.options_mut().strategy)? {
         b = b.strategy(strategy);
     }
     if let Some(on) = env.flag("registry.preferLocal")? {
@@ -619,8 +672,9 @@ fn registry(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
     Ok(b)
 }
 
-/// `registry.strategy` with its `registry.strategyOptions`.
-fn strategy(env: &mut Env) -> Result<Option<Strategy>> {
+/// `registry.strategy` with its `registry.strategyOptions`. The options of `current` stay when
+/// it is the same strategy.
+fn strategy(env: &mut Env, current: &Strategy) -> Result<Option<Strategy>> {
     let sample_count = env.number("registry.strategyOptions.sampleCount")?;
     let low_cpu = env.ratio("registry.strategyOptions.lowCpuUsage")?;
     let low_latency = env.millis("registry.strategyOptions.lowLatency")?;
@@ -637,30 +691,34 @@ fn strategy(env: &mut Env) -> Result<Option<Strategy>> {
         "roundrobin" => Strategy::RoundRobin,
         "random" => Strategy::Random,
         "cpuusage" => {
-            let o = CpuUsageOptions::default();
-            Strategy::CpuUsage(
-                CpuUsageOptions::default()
-                    .sample_count(sample_count.unwrap_or(o.sample_count))
-                    .low_cpu_usage(low_cpu.unwrap_or(o.low_cpu_usage)),
-            )
+            let mut o = match current {
+                Strategy::CpuUsage(o) => o.clone(),
+                _ => CpuUsageOptions::default(),
+            };
+            o.sample_count = sample_count.unwrap_or(o.sample_count);
+            o.low_cpu_usage = low_cpu.unwrap_or(o.low_cpu_usage);
+            Strategy::CpuUsage(o)
         }
         "latency" => {
-            let o = LatencyOptions::default();
-            Strategy::Latency(
-                LatencyOptions::default()
-                    .sample_count(sample_count.unwrap_or(o.sample_count))
-                    .low_latency(low_latency.unwrap_or(o.low_latency))
-                    .collect_count(collect_count.unwrap_or(o.collect_count))
-                    .ping_interval(ping_interval.unwrap_or(o.ping_interval)),
-            )
+            let mut o = match current {
+                Strategy::Latency(o) => o.clone(),
+                _ => LatencyOptions::default(),
+            };
+            o.sample_count = sample_count.unwrap_or(o.sample_count);
+            o.low_latency = low_latency.unwrap_or(o.low_latency);
+            o.collect_count = collect_count.unwrap_or(o.collect_count);
+            o.ping_interval = ping_interval.unwrap_or(o.ping_interval);
+            Strategy::Latency(o)
         }
         "shard" => {
-            let o = ShardOptions::default();
-            let mut shard = ShardOptions::default()
-                .key(shard_key.unwrap_or(o.key))
-                .vnodes(vnodes.unwrap_or(o.vnodes));
-            shard.ring_size = ring_size.or(o.ring_size);
-            Strategy::Shard(shard)
+            let mut o = match current {
+                Strategy::Shard(o) => o.clone(),
+                _ => ShardOptions::default(),
+            };
+            o.key = shard_key.unwrap_or(o.key);
+            o.vnodes = vnodes.unwrap_or(o.vnodes);
+            o.ring_size = ring_size.or(o.ring_size);
+            Strategy::Shard(o)
         }
         _ => {
             return Err(invalid(
