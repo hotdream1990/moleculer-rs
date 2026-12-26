@@ -25,7 +25,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
 /// `(kind, code, message)` of the error that building the sender gave.
 fn failure(result: moleculer_rs_core::Result<Smtp>) -> (String, u16, String) {
-    let e = result.err().expect("an error");
+    let e = result.expect_err("an error");
     (e.kind.clone(), e.code, e.message.clone())
 }
 

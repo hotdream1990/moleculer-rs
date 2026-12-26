@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::attachment::Attachment;
 
 /// A message: who gets it, its subject and its body as HTML and as plain text. The sender comes
-/// from the [`Smtp`](crate::Smtp) that sends it.
+/// from the [`Smtp`](crate::Smtp) that sends it, unless [`from`](Self::from) says otherwise.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Mail {
@@ -14,6 +14,13 @@ pub struct Mail {
     /// Name shown for the recipient.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_name: Option<String>,
+    /// More recipients next to [`to`](Self::to), written as [`cc`](Self::cc).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_to: Vec<String>,
+    /// Sender of this message, written as [`cc`](Self::cc); overrides the address and name of the
+    /// [`Smtp`](crate::Smtp). The server has to allow sending from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     /// Subject; line breaks are replaced by spaces.
     pub subject: String,
     /// HTML body. With `text` empty, the message is HTML only.
@@ -59,6 +66,20 @@ impl Mail {
     #[must_use]
     pub fn to_name(mut self, name: impl Into<String>) -> Self {
         self.to_name = Some(name.into());
+        self
+    }
+
+    /// Adds a recipient.
+    #[must_use]
+    pub fn also_to(mut self, address: impl Into<String>) -> Self {
+        self.also_to.push(address.into());
+        self
+    }
+
+    /// Sets the sender of this message.
+    #[must_use]
+    pub fn from(mut self, address: impl Into<String>) -> Self {
+        self.from = Some(address.into());
         self
     }
 

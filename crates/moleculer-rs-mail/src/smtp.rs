@@ -168,6 +168,16 @@ pub struct Smtp {
     reply_to: Option<Mailbox>,
 }
 
+impl std::fmt::Debug for Smtp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Smtp")
+            .field("from", &self.from)
+            .field("reply_to", &self.reply_to)
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Smtp {
     /// Prepares the sender; nothing connects until the first [`send`](Self::send). Fails with a
     /// client error when an address or the TLS name of the server is not valid.
