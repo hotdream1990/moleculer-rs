@@ -3,7 +3,7 @@
 Transporter wrappers that match the Moleculer JS `Compression` and `Encryption` transmit middlewares.
 
 - `Compression`: `deflate`, `deflateRaw` or `gzip`, with a 1-byte flag prefix and a size threshold.
-- `Encryption`: `aes-256-cbc` with a 32-byte key and a 16-byte IV, PKCS7 padding.
+- `Encryption`: AES-128, -192 or -256 in CBC mode (a 16, 24 or 32-byte key) with a 16-byte IV, PKCS7 padding.
 
 ```rust
 let packed = Compression::new(Nats::new(url), CompressionMethod::Gzip)
