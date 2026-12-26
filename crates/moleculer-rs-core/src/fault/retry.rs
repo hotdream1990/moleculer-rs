@@ -8,6 +8,9 @@ use crate::Error;
 /// Enable it with [`BrokerBuilder::retry_policy`](crate::BrokerBuilder::retry_policy), or per
 /// action with [`Action::retry_policy`](crate::Action::retry_policy).
 ///
+/// A call that sends a stream ([`CallOptions::stream`](crate::CallOptions::stream)) is never
+/// retried: the stream can be read only once.
+///
 /// `#[non_exhaustive]`: build it with `RetryPolicy::default()` and the setters, or assign a
 /// public field on a value. A struct literal, or `..Default::default()`, does not compile
 /// outside this crate.

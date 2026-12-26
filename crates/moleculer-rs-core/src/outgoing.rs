@@ -21,9 +21,18 @@ impl Outgoing {
             Box::pin(async move {
                 let broker = broker.ok_or_else(gone)?;
                 let parent = req.parent.as_ref();
-                broker
-                    .call_inner(&req.action, req.params, req.opts, parent, false)
-                    .await
+                let mut opts = req.opts;
+                let Some(slot) = opts.reply.take() else {
+                    return broker
+                        .call_inner(&req.action, req.params, opts, parent, false)
+                        .await;
+                };
+                let (value, stream) = broker
+                    .call_full(&req.action, req.params, opts, parent, false)
+                    .await?;
+                // A hook may call more than once: the last answer is the one returned.
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = stream;
+                Ok(value)
             })
         });
         let event = |kind: EventType| -> EmitHandler {

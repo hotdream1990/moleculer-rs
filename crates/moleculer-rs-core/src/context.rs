@@ -3,7 +3,7 @@
 use std::{
     fmt,
     future::Future,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -67,7 +67,8 @@ pub struct CallOptions {
     pub node_id: Option<String>,
     /// Meta merged over the parent meta.
     pub meta: Option<Map<String, Value>>,
-    /// Stream sent with the request, read by the handler from [`Context::stream`].
+    /// Stream sent with the request, read by the handler from [`Context::stream`]. A stream
+    /// can be read only once, so a call with one is never retried; its fallback still applies.
     pub stream: Option<Stream>,
     /// Retries for this call. Needs a broker [`RetryPolicy`](crate::RetryPolicy).
     pub retries: Option<u32>,
@@ -83,7 +84,12 @@ pub struct CallOptions {
     pub caller: Option<Arc<str>>,
     /// Track this call for the graceful stop, over the broker's `tracking` setting.
     pub tracking: Option<bool>,
+    /// Carries the reply stream through the middlewares' `call` hooks, which return a value.
+    pub(crate) reply: Option<ReplySlot>,
 }
+
+/// Where the call behind the `call` hooks leaves the stream its action answered with.
+pub(crate) type ReplySlot = Arc<Mutex<Option<Stream>>>;
 
 impl CallOptions {
     /// Sets the request timeout. Default: none, the action or broker timeout applies.
@@ -514,7 +520,10 @@ impl Context {
         params: impl Into<Value>,
         opts: CallOptions,
     ) -> Result<(Value, Option<Stream>)> {
-        let opts = self.child_options(action, opts)?;
+        let mut opts = self.child_options(action, opts)?;
+        if self.broker.0.outgoing.call.is_some() {
+            opts.reply = Some(ReplySlot::default());
+        }
         self.broker
             .call_full(action, params.into(), opts, Some(self), true)
             .await
