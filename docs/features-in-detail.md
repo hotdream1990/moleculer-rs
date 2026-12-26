@@ -328,5 +328,5 @@ let reader = storage.get_reader("library/a.png").await?;                        
 
 - **Metrics** with Prometheus, Event (`$metrics.snapshot`), Console, CSV, StatsD and Datadog reporters.
 - **Debugging**: `ActionLogger` and `TransitLogger`.
-- **Tracing** with Console, Event, Zipkin, NewRelic and Datadog exporters and an OpenTelemetry bridge whose trace and span IDs match the Moleculer Jaeger exporter, so mixed traces join. Span tags are set per broker or per action and event.
+- **Tracing** with Console, Event, Zipkin, NewRelic and Datadog exporters and an OpenTelemetry bridge that gives a request the same trace ID on every node, taken from the Moleculer trace ID; parent links are exact inside a node only. Span tags are set per broker or per action and event.
 - **Logs** go through `tracing`: set levels per module with `RUST_LOG`, as Moleculer's `logLevel` per module. `init_logging()` (feature `logging`) reads `LOGLEVEL`, `RUST_LOG` and `LOGGER`, and sets the format with `LOGFORMAT=json` (one JSON object per line, default `full`) and the colors with `LOGCOLORS=true|false|auto` (`auto`: only on a terminal; `NO_COLOR` is honored), so `docker logs` stays readable by a machine.

@@ -1,6 +1,6 @@
 # moleculer-rs
 
-[![CI](https://github.com/hotdream1990/moleculer-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/hotdream1990/moleculer-rs/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/hotdream1990/moleculer-rs/release.yml?branch=main&label=CI)](https://github.com/hotdream1990/moleculer-rs/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/hotdream1990/moleculer-rs/blob/main/LICENSE)
 [![MSRV](https://img.shields.io/badge/rustc-1.91+-orange.svg)](https://github.com/hotdream1990/moleculer-rs/blob/main/Cargo.toml)
 
@@ -136,7 +136,7 @@ A cluster that mixes 0.14 and 0.15 nodes needs the version check off on every no
 - **Storage** (`moleculer-rs-storage`, `moleculer-rs-storage-s3`): one trait for files over a local directory or an S3/R2 bucket, with signed and multipart uploads (the S3 one needs Rust 1.94.1). [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#storage).
 - **CLI** (`mol`, crate `moleculer-rs-cli`): joins any cluster to `call`, `emit`, `broadcast`, `ping`, `bench` and list nodes, services, actions and events, one command at a time or at a prompt, like moleculer-repl; `mol init` starts a project.
 - **Streams** (`Stream::channel`; `StreamSender` sends with `send`, or `try_send` from code that cannot wait, and `closed` tells a producer on the reader's node that nobody reads; the protocol cannot cancel a stream of another node; needs `moleculer-rs-core` 1.1), `mcall`, `ping`, internal events and the `$node` service (`list`, `services`, `actions`, `events`, `health`, `options`, `metrics`).
-- **Observability**: metrics (Prometheus, Console, CSV, StatsD, Datadog), tracing (Zipkin, NewRelic, Datadog and an OpenTelemetry bridge whose IDs match the Moleculer Jaeger exporter, so mixed traces join), and logs through `tracing` with `RUST_LOG` levels per module. The `Datadog` tracing exporter is Moleculer's `DatadogSimple`; there is no Jaeger exporter (use the bridge). [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#observability).
+- **Observability**: metrics (Prometheus, Console, CSV, StatsD, Datadog), tracing (Zipkin, NewRelic, Datadog and an OpenTelemetry bridge that keeps the Moleculer trace ID on every node), and logs through `tracing` with `RUST_LOG` levels per module. The `Datadog` tracing exporter is Moleculer's `DatadogSimple`; there is no Jaeger exporter (use the bridge). [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#observability).
 
 ### Features of `moleculer-rs`
 
