@@ -41,6 +41,7 @@ use crate::{
     body::Deadline,
     errors::service_unavailable,
     gateway::Gateway,
+    request_body::RequestBody,
     response::{Body, Resp, error_response, to_json},
     settings::{RouteConfig, Settings},
     tls::Https,
@@ -58,7 +59,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
 /// A request waiting for the `rest` action.
 struct Job {
     parts: Parts,
-    body: Incoming,
+    body: RequestBody,
     remote: SocketAddr,
     reply: oneshot::Sender<Resp>,
 }
@@ -378,10 +379,11 @@ async fn handle(
     req: hyper::Request<Incoming>,
 ) -> Result<Response<Out>, Infallible> {
     let (mut parts, body) = req.into_parts();
-    if !server.request_timeout.is_zero() {
-        parts
-            .extensions
-            .insert(Deadline(Instant::now() + server.request_timeout));
+    let deadline =
+        (!server.request_timeout.is_zero()).then(|| Instant::now() + server.request_timeout);
+    let body = RequestBody::new(body, &parts, deadline);
+    if let Some(at) = deadline {
+        parts.extensions.insert(Deadline(at));
     }
     let correlation: Option<std::sync::Arc<str>> = request_id(&parts.headers).map(Into::into);
     let id = server.next_id();

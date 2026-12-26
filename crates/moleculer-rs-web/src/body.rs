@@ -6,7 +6,6 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Limited};
 use hyper::{
     HeaderMap,
-    body::Incoming,
     header::{CONTENT_LENGTH, CONTENT_TYPE},
     http::request::Parts,
 };
@@ -16,6 +15,7 @@ use crate::{
     errors::body_error,
     inflate, mime,
     query::{self, Mode, QsOptions},
+    request_body::RequestBody,
     settings::{BodyParsers, VerifyFn},
 };
 
@@ -40,7 +40,7 @@ pub(crate) fn deadline(parts: &Parts) -> Option<Instant> {
 pub(crate) async fn parse(
     parsers: &BodyParsers,
     headers: &HeaderMap,
-    body: &mut Option<Incoming>,
+    body: &mut Option<RequestBody>,
     deadline: Option<Instant>,
 ) -> Result<Option<Value>, Error> {
     let has_body = headers.contains_key("transfer-encoding")
@@ -374,7 +374,7 @@ fn content_encoding(headers: &HeaderMap) -> String {
 
 /// Reads the body up to `limit` bytes before `deadline`.
 async fn collect(
-    incoming: Incoming,
+    incoming: RequestBody,
     limit: usize,
     deadline: Option<Instant>,
 ) -> Result<Bytes, Error> {

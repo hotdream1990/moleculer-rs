@@ -14,7 +14,6 @@ use bytes::Bytes;
 use http_body_util::{BodyDataStream, BodyExt, Limited};
 use hyper::{
     HeaderMap,
-    body::Incoming,
     header::{CONTENT_LENGTH, CONTENT_TYPE},
 };
 use moleculer_rs_core::{
@@ -27,6 +26,7 @@ use tokio::task::{JoinError, JoinSet};
 use crate::{
     callback::Callback,
     errors::{body_error, call_error, client_error, payload_too_large, plain_error, type_error},
+    request_body::RequestBody,
     upload::STREAM_CAPACITY,
 };
 
@@ -363,7 +363,7 @@ impl HeaderGate {
 /// gate is watching and more than `HEADER_LIMIT` bytes arrive, and with `BodyTooLarge` when more
 /// than `max` bytes arrive.
 fn data_stream(
-    body: Incoming,
+    body: RequestBody,
     deadline: Option<Instant>,
     gate: Arc<HeaderGate>,
     max: u64,
@@ -418,7 +418,7 @@ fn data_stream(
 pub(crate) async fn handle(
     up: Upload<'_>,
     headers: &HeaderMap,
-    body: Option<Incoming>,
+    body: Option<RequestBody>,
     deadline: Option<Instant>,
 ) -> Result<Value, Error> {
     let mut run = Run::default();
@@ -462,7 +462,7 @@ impl Run {
         &mut self,
         up: &Upload<'_>,
         headers: &HeaderMap,
-        body: Option<Incoming>,
+        body: Option<RequestBody>,
         deadline: Option<Instant>,
     ) -> Result<Value, Error> {
         let max = up.config.limits.body_size.unwrap_or(u64::MAX);
@@ -762,7 +762,7 @@ fn is_urlencoded(headers: &HeaderMap) -> bool {
 /// `fieldNameSize` and `fieldSize` before decoding, `+` and `%XX` decoded, the last value of
 /// a repeated name kept, at most `fields` fields.
 async fn url_fields(
-    body: Incoming,
+    body: RequestBody,
     config: &BusboyConfig,
     deadline: Option<Instant>,
     max: u64,

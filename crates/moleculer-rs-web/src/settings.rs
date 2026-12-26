@@ -85,6 +85,8 @@ pub struct Settings {
     pub http2: bool,
     /// How long receiving a request may take; zero turns it off. Default: 300 s. A route can
     /// have its own, longer or shorter, with [`RouteConfig::request_timeout`].
+    /// A body that no parser or action reads is read off within the same time, so that the client
+    /// can finish sending and keep its connection, as with Node.
     pub request_timeout: Duration,
     /// Options of the query string parser (moleculer-web's `qsOptions`).
     pub qs_options: QsOptions,

@@ -12,7 +12,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use hyper::{HeaderMap, body::Incoming, header::CONTENT_LENGTH, http::request::Parts};
+use hyper::{HeaderMap, header::CONTENT_LENGTH, http::request::Parts};
 use moleculer_rs_core::{CallOptions, Context, Error, Map, Value};
 
 use crate::{
@@ -24,6 +24,7 @@ use crate::{
     pattern::Mask,
     query::parse_query,
     request::{State, log_lazy, request_of, split_url},
+    request_body::RequestBody,
     response::{Resp, error_response, set_header},
     router::{Config, Register, Router},
     settings::{Cors, MiddlewareCall, RouteConfig, Settings},
@@ -57,7 +58,7 @@ struct Target<'a> {
     /// The matched alias; none for an action named in the URL.
     alias: Option<&'a Alias>,
     head: bool,
-    body: Option<Incoming>,
+    body: Option<RequestBody>,
     /// When the body must be fully received (`requestTimeout`).
     deadline: Option<Instant>,
     /// Whether the request carries the params, body, alias and action for the hooks.
@@ -100,7 +101,7 @@ impl Gateway {
         &self,
         ctx: &Context,
         parts: Parts,
-        body: Incoming,
+        body: RequestBody,
         remote: Option<SocketAddr>,
     ) -> Resp {
         let started = Instant::now();
@@ -226,7 +227,7 @@ impl Gateway {
         router: &Router,
         ctx: &Context,
         parts: &Parts,
-        body: Incoming,
+        body: RequestBody,
         remote: Option<SocketAddr>,
         st: &mut State,
     ) -> Result<Option<Resp>, Error> {
@@ -263,7 +264,7 @@ impl Gateway {
             None => body::deadline(parts),
             Some(window) => self.route_deadline(window, parts),
         };
-        let mut body = Some(body);
+        let mut body = Some(body.until(deadline));
         let parsed = if route.parsers.any() {
             body::parse(&route.parsers, &parts.headers, &mut body, deadline).await?
         } else {
