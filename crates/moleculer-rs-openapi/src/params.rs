@@ -34,7 +34,11 @@ pub(crate) fn operation(
         }
         let needed = !optional(rule);
         let mut schema = schema(rule);
-        let location = spec["$$oa"]["in"].as_str();
+        // A place the parameter cannot go to is ignored, so it is still listed.
+        let location = (spec["$$oa"]["in"].as_str()).filter(|at| match *at {
+            "body" => body,
+            other => matches!(other, "query" | "header" | "cookie"),
+        });
         if location.map_or(body, |l| l == "body") {
             properties.insert(name.clone(), schema);
             if needed {
@@ -44,6 +48,11 @@ pub(crate) fn operation(
         }
         let mut p = json!({ "name": name, "in": location.unwrap_or("query"), "required": needed });
         move_description(&mut schema, &mut p);
+        // `filter[name]=x`, as the gateway reads nested query strings.
+        if p["in"] == "query" && spec["type"] == "object" {
+            p["style"] = "deepObject".into();
+            p["explode"] = true.into();
+        }
         p["schema"] = schema;
         parameters.push(p);
     }
@@ -161,7 +170,7 @@ fn optional(rule: &Value) -> bool {
 /// The JSON Schema of one rule. `$$oa` keys of a rule are written over what is derived.
 pub(crate) fn schema(rule: &Value) -> Value {
     if let Value::Array(rules) = rule {
-        return json!({ "anyOf": rules.iter().map(schema).collect::<Vec<_>>() });
+        return any_of(rules);
     }
     let spec = spec(rule);
     let ty = spec["type"].as_str().unwrap_or_default();
@@ -209,23 +218,22 @@ pub(crate) fn schema(rule: &Value) -> Value {
             }
             array
         }
-        "tuple" => {
-            let items = spec["items"].as_array().map(|l| l.iter().map(schema));
-            match items {
-                Some(items) => {
-                    json!({ "type": "array", "prefixItems": items.collect::<Vec<_>>() })
-                }
-                None => json!({ "type": "array" }),
-            }
-        }
+        "tuple" => match spec["items"].as_array() {
+            Some(items) => json!({
+                "type": "array",
+                "prefixItems": items.iter().map(schema).collect::<Vec<_>>(),
+                "minItems": items.len(),
+                "maxItems": items.len(),
+            }),
+            None => json!({ "type": "array" }),
+        },
         "record" if !spec["value"].is_null() => {
             json!({ "type": "object", "additionalProperties": schema(&spec["value"]) })
         }
         "record" => json!({ "type": "object" }),
-        "multi" => {
-            let rules = spec["rules"].as_array().map(|l| l.iter().map(schema));
-            json!({ "anyOf": rules.map(Iterator::collect::<Vec<_>>).unwrap_or_default() })
-        }
+        "multi" => spec["rules"]
+            .as_array()
+            .map_or_else(|| json!({}), |rules| any_of(rules)),
         _ => json!({}),
     };
     let limits: &[(&str, &str)] = match ty {
@@ -259,6 +267,7 @@ pub(crate) fn schema(rule: &Value) -> Value {
             out[*to] = value.clone();
         }
     }
+    text_rules(ty, &spec, &mut out);
     if spec["positive"] == true {
         out["exclusiveMinimum"] = 0.into();
     }
@@ -268,10 +277,8 @@ pub(crate) fn schema(rule: &Value) -> Value {
     if !spec["default"].is_null() {
         out["default"] = spec["default"].clone();
     }
-    if spec["nullable"] == true
-        && let Some(ty) = out["type"].as_str()
-    {
-        out["type"] = json!([ty, "null"]);
+    if spec["nullable"] == true {
+        nullable(&mut out);
     }
     for key in ["description", "$$t"] {
         if let Some(text) = spec[key].as_str() {
@@ -284,4 +291,64 @@ pub(crate) fn schema(rule: &Value) -> Value {
         }
     }
     out
+}
+
+/// `anyOf` cannot be empty, so no rules allow anything.
+fn any_of(rules: &[Value]) -> Value {
+    match rules {
+        [] => json!({}),
+        _ => json!({ "anyOf": rules.iter().map(schema).collect::<Vec<_>>() }),
+    }
+}
+
+/// The string checks and `empty: false`. A `pattern` of the rule is kept over these.
+fn text_rules(ty: &str, spec: &Value, out: &mut Value) {
+    if spec["empty"] == false {
+        let min = match ty {
+            "string" => "minLength",
+            "array" => "minItems",
+            _ => return,
+        };
+        if out[min].is_null() {
+            out[min] = 1.into();
+        }
+    }
+    if ty != "string" {
+        return;
+    }
+    let patterns = [
+        ("numeric", "^-?[0-9]+(\\.[0-9]+)?$"),
+        ("alpha", "^[a-zA-Z]+$"),
+        ("alphanum", "^[a-zA-Z0-9]+$"),
+        ("alphadash", "^[a-zA-Z0-9_-]+$"),
+        ("hex", "^([0-9a-fA-F]{2})+$"),
+    ];
+    for (rule, pattern) in patterns {
+        if spec[rule] == true && out["pattern"].is_null() {
+            out["pattern"] = pattern.into();
+        }
+    }
+    if spec["base64"] == true {
+        out["contentEncoding"] = "base64".into();
+    }
+    if !spec["notEqual"].is_null() {
+        out["not"] = json!({ "const": spec["notEqual"] });
+    }
+}
+
+/// Adds `null` to what `schema` allows.
+fn nullable(schema: &mut Value) {
+    let empty = schema.as_object().is_none_or(Map::is_empty);
+    match schema["type"].as_str() {
+        Some(ty) if schema["const"].is_null() => {
+            schema["type"] = json!([ty, "null"]);
+            if let Some(values) = schema.get_mut("enum").and_then(Value::as_array_mut)
+                && !values.contains(&Value::Null)
+            {
+                values.push(Value::Null);
+            }
+        }
+        _ if empty => {}
+        _ => *schema = json!({ "anyOf": [schema.take(), { "type": "null" }] }),
+    }
 }

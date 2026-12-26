@@ -20,8 +20,10 @@ use std::sync::Arc;
 
 use moleculer_rs_core::{Action, Context, Result, Service, ServiceBroker, Value, json};
 
-// An exact version, so that a new release does not reach the page by itself.
 const UI_ASSETS: &str = "https://unpkg.com/swagger-ui-dist@5.36.0";
+/// Hashes of the two files of [`UI_ASSETS`]; change them with the version.
+const CSS_HASH: &str = "sha384-z/AtSaOHGn5MJ5auAHXUypohywlIWLBZo1jeGmhdpVIbCnFhxAH92cwdV41oyINc";
+const JS_HASH: &str = "sha384-fUpRgC19yPykTqzdrUbdAg8NTiu16NEKf9U12J+IJWCg8/1mEI8f2+PEIz60Wyd+";
 
 /// The `openapi` service, and the settings of the document.
 #[derive(Debug, Clone)]
@@ -86,7 +88,8 @@ impl OpenApi {
         self
     }
 
-    /// Where the UI page loads `swagger-ui-dist` from (the default is unpkg.com).
+    /// Where the UI page loads `swagger-ui-dist` from. The default is one version on
+    /// unpkg.com, checked against its hashes.
     pub fn ui_assets(mut self, url: impl Into<String>) -> Self {
         self.ui_assets = url.into();
         self
@@ -131,12 +134,17 @@ impl From<OpenApi> for Service {
 /// Swagger UI reading `openapi.json` next to the page, so any base path works.
 fn ui_page(assets: &str) -> Arc<str> {
     let assets = assets.trim_end_matches('/').replace('"', "%22");
+    let check = |hash: &str| match assets == UI_ASSETS {
+        true => format!(r#" integrity="{hash}" crossorigin="anonymous""#),
+        false => String::new(),
+    };
+    let (css, js) = (check(CSS_HASH), check(JS_HASH));
     format!(
         r##"<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>API docs</title>
-<link rel="stylesheet" href="{assets}/swagger-ui.css"></head>
+<link rel="stylesheet" href="{assets}/swagger-ui.css"{css}></head>
 <body><div id="swagger-ui"></div>
-<script src="{assets}/swagger-ui-bundle.js"></script>
+<script src="{assets}/swagger-ui-bundle.js"{js}></script>
 <script>SwaggerUIBundle({{ url: "openapi.json", dom_id: "#swagger-ui", deepLinking: true }});</script>
 </body></html>"##
     )
