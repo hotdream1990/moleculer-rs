@@ -11,12 +11,15 @@ use std::{
 use futures_util::StreamExt;
 use lapin::{
     Channel, Connection,
+    message::Delivery,
     options::{BasicAckOptions, BasicConsumeOptions, BasicQosOptions},
     types::FieldTable,
 };
 use moleculer_rs_core::{
-    BalancedSubscription, Cluster, Incoming, PacketType, Result, Subscription,
+    BalancedSubscription, BoxFuture, Cluster, Incoming, PacketType, Result, Subscription,
+    receive_tracked,
 };
+use tokio::sync::watch;
 
 use crate::{
     Balanced, State, Target, amqp_error,
@@ -36,17 +39,60 @@ pub(crate) struct Consumed {
     pub(crate) cancelled: Arc<AtomicBool>,
 }
 
-/// Consumes `queue`, handing every message to `incoming`. A message above `max_packet_size`
-/// (0: no limit) is acknowledged and dropped. `lost` is set if the consumer ends on its own,
-/// e.g. the broker cancels it because the queue was deleted.
+/// What the consumers of one connection share.
+#[derive(Clone)]
+pub(crate) struct Shared {
+    pub(crate) incoming: Incoming,
+    cluster: Option<Cluster>,
+    /// Largest message to deliver; 0 means no limit.
+    max_packet_size: usize,
+    /// Set if a consumer ends on its own, e.g. the broker cancels it because the queue was
+    /// deleted.
+    pub(crate) lost: Arc<AtomicBool>,
+    pub(crate) unacked: Arc<Unacked>,
+}
+
+/// The messages whose handlers still run.
+#[derive(Default)]
+pub(crate) struct Unacked {
+    count: watch::Sender<usize>,
+    /// Set when the connection is about to close. A handler done after that could not send its
+    /// answer, so its message stays unacknowledged and the broker delivers it again.
+    closed: AtomicBool,
+}
+
+impl Unacked {
+    /// Acknowledges a message once it is handled.
+    fn ack_after(self: Arc<Self>, handled: BoxFuture<()>, mut delivery: Delivery) {
+        // Only its tag is needed from here on.
+        delivery.data = Vec::new();
+        self.count.send_modify(|n| *n += 1);
+        tokio::spawn(async move {
+            handled.await;
+            if !self.closed.load(Ordering::Acquire) {
+                let _ = delivery.ack(BasicAckOptions::default()).await;
+            }
+            self.count.send_modify(|n| *n -= 1);
+        });
+    }
+
+    /// Waits up to `wait` for the handlers still running, and leaves the messages of the others
+    /// to the broker.
+    pub(crate) async fn close(&self, wait: Duration) {
+        let mut count = self.count.subscribe();
+        let _ = tokio::time::timeout(wait, count.wait_for(|n| *n == 0)).await;
+        self.closed.store(true, Ordering::Release);
+    }
+}
+
+/// Consumes `queue`, handing every message to `incoming`. With `ack` a message is acknowledged
+/// once it is handled; one that is too large is acknowledged and dropped.
 pub(crate) async fn consume(
     channel: &Channel,
     queue: &str,
     kind: PacketType,
     ack: bool,
-    max_packet_size: usize,
-    incoming: Incoming,
-    lost: Arc<AtomicBool>,
+    shared: Shared,
 ) -> Result<Consumed> {
     let options = BasicConsumeOptions {
         no_ack: !ack,
@@ -61,23 +107,31 @@ pub(crate) async fn consume(
     let cancelled = Arc::new(AtomicBool::new(false));
     let ours = cancelled.clone();
     tokio::spawn(async move {
+        let max = shared.max_packet_size;
+        if let (true, Some(cluster)) = (ack, &shared.cluster) {
+            // The queue may hold requests already.
+            cluster.until_connected().await;
+        }
         while let Some(Ok(delivery)) = consumer.next().await {
-            if max_packet_size > 0 && delivery.data.len() > max_packet_size {
+            if max > 0 && delivery.data.len() > max {
                 tracing::warn!(
                     queue = %queue,
                     size = delivery.data.len(),
-                    max = max_packet_size,
+                    max,
                     "AMQP message dropped: larger than max_packet_size"
                 );
-            } else {
-                incoming(kind, &delivery.data);
+            } else if !ack {
+                (shared.incoming)(kind, &delivery.data);
+            } else if let Some(handled) = receive_tracked(&shared.incoming, kind, &delivery.data) {
+                shared.unacked.clone().ack_after(handled, delivery);
+                continue;
             }
             if ack {
                 let _ = delivery.ack(BasicAckOptions::default()).await;
             }
         }
         if !ours.load(Ordering::Acquire) {
-            lost.store(true, Ordering::Release);
+            shared.lost.store(true, Ordering::Release);
         }
     });
     Ok(Consumed { tag, cancelled })
@@ -89,15 +143,12 @@ pub(crate) async fn consume_balanced(
     channel: &Channel,
     target: &Target,
     subscriptions: &[BalancedSubscription],
-    incoming: &Incoming,
-    lost: &Arc<AtomicBool>,
+    shared: &Shared,
     mut keep: impl FnMut(Consumed) + Send,
 ) -> Result<()> {
-    let max = target.max_packet_size;
     for BalancedSubscription { topic, kind, .. } in subscriptions {
         declare_balanced_queue(channel, topic, *kind, &target.queues).await?;
-        let incoming = incoming.clone();
-        keep(consume(channel, topic, *kind, true, max, incoming, lost.clone()).await?);
+        keep(consume(channel, topic, *kind, true, shared.clone()).await?);
     }
     Ok(())
 }
@@ -107,18 +158,24 @@ pub(crate) async fn establish(
     target: &Target,
     subscriptions: Vec<Subscription>,
     incoming: Incoming,
+    cluster: Option<Cluster>,
 ) -> Result<State> {
     let connection = open(target).await?;
-    let lost = Arc::new(AtomicBool::new(false));
-    match consume_all(&connection, target, &subscriptions, &incoming, &lost).await {
+    let shared = Shared {
+        incoming,
+        cluster,
+        max_packet_size: target.max_packet_size,
+        lost: Arc::default(),
+        unacked: Arc::default(),
+    };
+    match consume_all(&connection, target, &subscriptions, &shared).await {
         Ok((channel, bindings)) => Ok(State {
             connection,
             channel,
             prefix_len: target.prefix_len,
-            incoming,
+            shared,
             bindings,
             balanced: Vec::new(),
-            lost,
             subscriptions,
         }),
         Err(err) => {
@@ -135,8 +192,7 @@ async fn consume_all(
     connection: &Connection,
     target: &Target,
     subscriptions: &[Subscription],
-    incoming: &Incoming,
-    lost: &Arc<AtomicBool>,
+    shared: &Shared,
 ) -> Result<Bound> {
     let channel = connection.create_channel().await.map_err(amqp_error)?;
     channel
@@ -156,9 +212,7 @@ async fn consume_all(
         };
         declare_queue(&channel, &queue, *kind, &target.queues).await?;
         let ack = *kind == PacketType::Request;
-        let max = target.max_packet_size;
-        let (incoming, lost) = (incoming.clone(), lost.clone());
-        consume(&channel, &queue, *kind, ack, max, incoming, lost).await?;
+        consume(&channel, &queue, *kind, ack, shared.clone()).await?;
     }
     Ok((channel, bindings))
 }
@@ -168,22 +222,18 @@ async fn rebuild(
     target: &Target,
     subscriptions: Vec<Subscription>,
     incoming: Incoming,
+    cluster: Option<Cluster>,
     balanced: &Balanced,
     slot: &Mutex<Option<State>>,
 ) -> Result<()> {
-    let mut state = establish(target, subscriptions, incoming).await?;
+    let mut state = establish(target, subscriptions, incoming, cluster).await?;
     // Held until the state is in place, so `subscribe_balanced` works on the old or the new one.
     let _apply = balanced.apply.lock().await;
     let wanted = balanced.wanted().clone();
     let mut consumers = Vec::with_capacity(wanted.len());
-    let consumed = consume_balanced(
-        &state.channel,
-        target,
-        &wanted,
-        &state.incoming,
-        &state.lost,
-        |c| consumers.push(c),
-    )
+    let consumed = consume_balanced(&state.channel, target, &wanted, &state.shared, |c| {
+        consumers.push(c)
+    })
     .await;
     if let Err(err) = consumed {
         let _ = state.connection.close(200, "bye".into()).await;
@@ -216,7 +266,7 @@ pub(crate) async fn watch(
         let broken = lock().as_ref().and_then(|s| {
             let connection = s.connection.status();
             match (connection.connected(), s.channel.status().connected()) {
-                (true, true) if s.lost.load(Ordering::Acquire) => {
+                (true, true) if s.shared.lost.load(Ordering::Acquire) => {
                     Some(("failedChannel", "AMQP consumer cancelled by the broker"))
                 }
                 (true, true) => None,
@@ -239,11 +289,11 @@ pub(crate) async fn watch(
             tokio::time::sleep(RECONNECT_DELAY).await;
             let Some((subs, incoming)) = lock()
                 .as_ref()
-                .map(|s| (s.subscriptions.clone(), s.incoming.clone()))
+                .map(|s| (s.subscriptions.clone(), s.shared.incoming.clone()))
             else {
                 return;
             };
-            match rebuild(&target, subs, incoming, &balanced, &slot).await {
+            match rebuild(&target, subs, incoming, cluster.clone(), &balanced, &slot).await {
                 Ok(()) => {
                     if let Some(cluster) = &cluster {
                         cluster.reconnected();

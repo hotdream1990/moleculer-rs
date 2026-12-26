@@ -12,12 +12,12 @@ use std::{
     fmt,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
-use consumers::{Consumed, consume_balanced, establish, watch};
+use consumers::{Consumed, Shared, consume_balanced, establish, watch};
 use lapin::{
     BasicProperties, Channel, Connection, options::BasicPublishOptions, types::FieldTable,
 };
@@ -28,12 +28,15 @@ use queues::{QueueConfig, targeted};
 use tokio::task::JoinHandle;
 
 const DEFAULT_MAX_PACKET_SIZE: usize = 16 * 1024 * 1024;
+/// How long a disconnect waits for the last answers and their acknowledgements.
+const ACK_WAIT: Duration = Duration::from_millis(500);
 
 /// AMQP transporter, wire-compatible with the Moleculer JS `AmqpTransporter`.
 ///
 /// Targeted packets go to a queue named like the topic, broadcasts to a fanout exchange
-/// with one queue per node. A request is acknowledged once it is handed to the broker, before
-/// its handler finishes, so it is not redelivered if the node stops while handling it.
+/// with one queue per node. As in Moleculer JS, a request is acknowledged once its answer is
+/// sent, and an event of a `disable_balancer` queue once its handlers are done. RabbitMQ
+/// delivers a message again if the node dies before that, so a handler can run twice.
 ///
 /// The queues are declared with the JS defaults, so Moleculer JS and moleculer-rs nodes can
 /// share them; `event_time_to_live`, `heartbeat_time_to_live` and `auto_delete_queues` change
@@ -80,13 +83,11 @@ struct State {
     connection: Connection,
     channel: Channel,
     prefix_len: usize,
-    incoming: Incoming,
+    shared: Shared,
     /// `(queue, exchange)` pairs to unbind on disconnect.
     bindings: Vec<(String, String)>,
     /// Consumers of the `disable_balancer` queues.
     balanced: Vec<Consumed>,
-    /// Set when a consumer ended on its own.
-    lost: Arc<AtomicBool>,
     /// What to consume again after a reconnect.
     subscriptions: Vec<Subscription>,
 }
@@ -169,9 +170,13 @@ impl Amqp {
         self
     }
 
-    /// Unacknowledged deliveries in flight per consumer (JS `prefetch`, default 1; 0: no limit).
-    /// It does not bound the handlers running, as a request is acknowledged before its handler
-    /// finishes.
+    /// How many requests of a queue this node handles at once (JS `prefetch`, default 1; 0: no
+    /// limit). The next one waits until one is answered.
+    ///
+    /// Raise it for handlers that wait for a database or for other services. It must be above
+    /// the depth of calls that come back to this node: with 1, a handler that calls another
+    /// node, which calls this one, waits for itself. A request with a stream does not count,
+    /// as it is acknowledged when it starts.
     #[must_use]
     pub fn prefetch(mut self, prefetch: u16) -> Self {
         self.prefetch = prefetch;
@@ -256,7 +261,7 @@ impl Transporter for Amqp {
         let target = self.target(current.as_ref());
         let balanced = self.balanced.clone();
         Box::pin(async move {
-            let state = establish(&target, subscriptions, incoming)
+            let state = establish(&target, subscriptions, incoming, current.clone())
                 .await
                 .inspect_err(|err| {
                     if let Some(cluster) = &current {
@@ -298,9 +303,9 @@ impl Transporter for Amqp {
                 .as_mut()
                 .map(|s| {
                     let old = std::mem::take(&mut s.balanced);
-                    (s.channel.clone(), s.incoming.clone(), s.lost.clone(), old)
+                    (s.channel.clone(), s.shared.clone(), old)
                 });
-            let Some((channel, incoming, lost, old)) = current else {
+            let Some((channel, shared, old)) = current else {
                 return Ok(());
             };
             for Consumed { tag, cancelled } in old {
@@ -310,7 +315,7 @@ impl Transporter for Amqp {
                     .await;
             }
             let wanted = balanced.wanted().clone();
-            consume_balanced(&channel, &target, &wanted, &incoming, &lost, |consumer| {
+            consume_balanced(&channel, &target, &wanted, &shared, |consumer| {
                 if let Some(state) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                     state.balanced.push(consumer);
                 }
@@ -355,8 +360,15 @@ impl Transporter for Amqp {
         {
             task.abort();
         }
-        let state = self.state().take();
+        let slot = self.state.clone();
         Box::pin(async move {
+            let lock = || slot.lock().unwrap_or_else(|e| e.into_inner());
+            let unacked = lock().as_ref().map(|s| s.shared.unacked.clone());
+            if let Some(unacked) = unacked {
+                // With the state in place, so the last answers can be sent.
+                unacked.close(ACK_WAIT).await;
+            }
+            let state = lock().take();
             if let Some(state) = state {
                 // Stop broadcasts reaching a dead node, as the JS transporter does.
                 for (queue, exchange) in &state.bindings {
