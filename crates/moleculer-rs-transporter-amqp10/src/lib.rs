@@ -16,6 +16,8 @@ use std::{
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
+/// How long a disconnect waits for the last answers to be sent and their requests settled.
+const ACK_WAIT: Duration = Duration::from_millis(500);
 /// Bound of one change of the balanced receivers on a broker that does not answer.
 const APPLY_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -32,9 +34,10 @@ const DEFAULT_MAX_PACKET_SIZE: u64 = 16 * 1024 * 1024;
 /// AMQP 1.0 transporter, wire-compatible with the Moleculer JS `Amqp10Transporter`.
 ///
 /// Targeted packets go to a queue named like the topic, broadcasts to the address
-/// `topic://<topic>`, one receiver per node. A request is settled once it is handed to the
-/// broker, before its handler finishes, so it is not redelivered if the node stops while
-/// handling it.
+/// `topic://<topic>`, one receiver per node. As in Moleculer JS, a request is settled once its
+/// answer is sent, and an event of a `disable_balancer` queue once its handlers are done. The
+/// broker delivers a message again if the node dies before that, so a handler can run twice.
+///
 /// With the `tls` feature `amqps://` and `amqp10s://` URLs connect over TLS.
 pub struct Amqp10 {
     url: String,
@@ -121,9 +124,13 @@ impl Amqp10 {
         }
     }
 
-    /// Unsettled requests in flight per receiver (JS `prefetch`, default 1; 0: library default
-    /// credit). It does not bound the handlers running, as a request is settled before its
-    /// handler finishes.
+    /// How many requests of a queue this node handles at once (JS `prefetch`, default 1; 0: no
+    /// limit). The next one waits until one is answered.
+    ///
+    /// Raise it for handlers that wait for a database or for other services. It must be above
+    /// the depth of calls that come back to this node: with 1, a handler that calls another
+    /// node, which calls this one, waits for itself. A request with a stream does not count,
+    /// as it is settled when it starts.
     #[must_use]
     pub fn prefetch(mut self, prefetch: u32) -> Self {
         self.prefetch = prefetch;
@@ -283,9 +290,7 @@ impl Transporter for Amqp10 {
             };
             let wanted = balanced.wanted().clone();
             let apply = async {
-                for consumer in old {
-                    consumer.stop().await;
-                }
+                drop(old);
                 consume_balanced(&links, prefetch, &wanted, &incoming, |consumer| {
                     if let Some(state) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                         state.balanced.push(consumer);
@@ -334,14 +339,22 @@ impl Transporter for Amqp10 {
         {
             task.abort();
         }
-        let state = self.state().take();
+        let slot = self.state.clone();
         Box::pin(async move {
+            let lock = || slot.lock().unwrap_or_else(|e| e.into_inner());
+            let stopped = lock().as_mut().map(|s| {
+                s.consumers.clear();
+                s.balanced.clear();
+                s.links.clone()
+            });
+            if let Some(links) = stopped {
+                // With the state in place, so the last answers can be sent.
+                links.close_receivers(ACK_WAIT).await;
+            }
+            let state = lock().take();
             if let Some(state) = state {
                 // A broker that does not answer must not hold up the stop of the node.
                 let closing = async {
-                    for consumer in state.consumers.into_iter().chain(state.balanced) {
-                        consumer.stop().await;
-                    }
                     state.links.close_senders().await;
                     let _ = state.links.session.lock().await.end().await;
                     let _ = state.connection.lock().await.close().await;
