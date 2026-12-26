@@ -9,13 +9,19 @@ use super::{Env, invalid, list};
 const TYPES: &str = "Console, Event, Zipkin, Datadog or NewRelic";
 const OPTIONS: &str = "tracing.exporter.options";
 
-/// Turns tracing on when `tracing.enabled` is `true`, with the exporters of
-/// `tracing.exporter`: a name or a comma separated list, whose options they share.
-pub(super) fn apply(b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
-    if env.flag("tracing.enabled")? != Some(true) {
+/// `tracing.enabled` turns tracing on or off; the other variables change the tracing that the
+/// builder has or gets. The exporters of `tracing.exporter`, a name or a comma separated list
+/// whose options they share, replace the ones of the builder.
+pub(super) fn apply(mut b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
+    let enabled = env.flag("tracing.enabled")?;
+    if enabled == Some(false) {
+        *b.tracing_mut() = None;
         return Ok(b);
     }
-    let mut tracing = Tracing::default();
+    if enabled.is_none() && b.tracing_mut().is_none() {
+        return Ok(b);
+    }
+    let mut tracing = b.tracing_mut().take().unwrap_or_default();
     if let Some(rate) = env.ratio("tracing.sampling.rate")? {
         tracing.sampling.rate = rate;
     }
@@ -39,6 +45,7 @@ pub(super) fn apply(b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
         env.find("tracing.exporter.type"),
     );
     if let Some((var, names)) = plain.or(kind) {
+        tracing.exporters.clear();
         for name in list(&names) {
             tracing = match name.to_ascii_lowercase().as_str() {
                 "console" => tracing.exporter(console(env)?),
