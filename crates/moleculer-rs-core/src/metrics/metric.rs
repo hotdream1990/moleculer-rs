@@ -226,14 +226,18 @@ pub struct SeriesSnapshot {
 
 impl Metric {
     pub(super) fn new(opts: MetricOptions, defaults: &MetricsOptions) -> Self {
-        let buckets = match (opts.buckets.is_empty(), opts.default_buckets) {
+        let mut buckets = match (opts.buckets.is_empty(), opts.default_buckets) {
             (true, true) => defaults.default_buckets.clone(),
             _ => opts.buckets,
         };
-        let quantiles = match (opts.quantiles.is_empty(), opts.default_quantiles) {
+        let mut quantiles = match (opts.quantiles.is_empty(), opts.default_quantiles) {
             (true, true) => defaults.default_quantiles.clone(),
             _ => opts.quantiles,
         };
+        // `+Inf` is added by whoever renders the buckets
+        buckets.retain(|bound| bound.is_finite());
+        buckets.sort_by(f64::total_cmp);
+        quantiles.sort_by(f64::total_cmp);
         Self {
             name: opts.name,
             kind: opts.kind,

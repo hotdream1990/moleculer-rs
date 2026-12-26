@@ -5,7 +5,9 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use super::{Fields, HandlerTracing, Span, SpanOptions, SpanService, Tracer, options::Picks};
-use crate::{ActionDef, ActionHandler, Context, EventDef, EventHandler, EventType, Middleware};
+use crate::{
+    ActionDef, ActionHandler, Context, Error, EventDef, EventHandler, EventType, Middleware,
+};
 
 use crate::cacher::CACHED_RESULT;
 
@@ -55,20 +57,21 @@ impl Middleware for TracingMiddleware {
             };
             // the cacher marks a cache hit in the locals, shared with this clone of the meta
             let meta = ctx.meta.clone();
+            let mut span = Finish::new(span);
             let (fut, picks) = (next(ctx), fields.clone());
             Box::pin(async move {
-                let span = Finish(span);
                 let res = fut.await;
+                span.done = true;
                 match &res {
                     Ok(value) => {
                         let cached = meta.local(CACHED_RESULT) == Some(Value::Bool(true));
-                        span.0.add_tag("fromCache", cached);
+                        span.span.add_tag("fromCache", cached);
                         if let Some(r) = picks.response.pick(value) {
-                            span.0.add_tag("response", r);
+                            span.span.add_tag("response", r);
                         }
                     }
                     Err(err) => {
-                        span.0.set_error(err);
+                        span.span.set_error(err);
                     }
                 }
                 res
@@ -105,12 +108,13 @@ impl Middleware for TracingMiddleware {
             ) else {
                 return next(ctx);
             };
+            let mut span = Finish::new(span);
             let fut = next(ctx);
             Box::pin(async move {
-                let span = Finish(span);
                 let res = fut.await;
+                span.done = true;
                 if let Err(err) = &res {
-                    span.0.set_error(err);
+                    span.span.set_error(err);
                 }
                 res
             })
@@ -118,13 +122,31 @@ impl Middleware for TracingMiddleware {
     }
 }
 
-/// Finishes the span when dropped: after the handler, and also when a timeout or a panic ends the
-/// call before the handler returns, so the trace still reaches the exporters.
-struct Finish(Span);
+/// Finishes the span when dropped: after the handler, and also when a panic or the caller ends
+/// the call before the handler returns, so the trace still reaches the exporters.
+struct Finish {
+    span: Span,
+    /// The handler returned.
+    done: bool,
+}
+
+impl Finish {
+    fn new(span: Span) -> Self {
+        Self { span, done: false }
+    }
+}
 
 impl Drop for Finish {
     fn drop(&mut self) {
-        self.0.finish();
+        if !self.done {
+            if std::thread::panicking() {
+                let err = Error::new("The handler panicked", 500, "");
+                self.span.set_error(&err);
+            } else {
+                self.span.add_tag("cancelled", true);
+            }
+        }
+        self.span.finish();
     }
 }
 

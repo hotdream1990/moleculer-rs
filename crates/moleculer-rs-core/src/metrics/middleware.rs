@@ -138,10 +138,11 @@ impl MetricsMiddleware {
             m.levels.count(&m.request_levels, ctx.level);
             let errors = m.request_errors.clone();
             let (service, action, caller) = (service.clone(), action.clone(), ctx.caller.clone());
-            track(active, time, next(ctx), move |err| {
+            let on_error = move |err: &Error| {
                 let labels = request_labels(&service, &action, kind, caller.as_deref());
                 record_error(&errors, &labels, err);
-            })
+            };
+            track(active, time, on_error, || next(ctx))
         })
     }
 }
@@ -202,45 +203,57 @@ impl Middleware for MetricsMiddleware {
             });
             let errors = m.event_errors.clone();
             let (service, group, caller) = (service.clone(), group.clone(), ctx.caller.clone());
-            track(active, time, next(ctx), move |err| {
+            let on_error = move |err: &Error| {
                 let labels = event_labels(&service, &group, &name, caller.as_deref());
                 record_error(&errors, &labels, err);
-            })
+            };
+            track(active, time, on_error, || next(ctx))
         })
     }
 }
 
-/// Counts the run as active until it finishes or is dropped, then records its time.
-fn track<T: Send + 'static>(
+/// Counts the run as active until it finishes or is dropped, then records its time. A panic
+/// counts as an error; a run dropped by its caller does not.
+fn track<T: Send + 'static, E: FnOnce(&Error) + Send + 'static>(
     active: Arc<Series>,
     time: Arc<Series>,
-    fut: BoxFuture<Result<T>>,
-    on_error: impl FnOnce(&Error) + Send + 'static,
+    on_error: E,
+    run: impl FnOnce() -> BoxFuture<Result<T>>,
 ) -> BoxFuture<Result<T>> {
     active.add(1.0);
-    let guard = Run {
+    let mut guard = Run {
         active,
         time,
         start: Instant::now(),
+        on_error: Some(on_error),
     };
+    let fut = run();
     Box::pin(async move {
-        let _guard = guard;
         let result = fut.await;
-        if let Err(err) = &result {
+        // taken on success too: what is left in `Drop` belongs to a run that never returned
+        if let Some(on_error) = guard.on_error.take()
+            && let Err(err) = &result
+        {
             on_error(err);
         }
         result
     })
 }
 
-struct Run {
+struct Run<E: FnOnce(&Error)> {
     active: Arc<Series>,
     time: Arc<Series>,
     start: Instant,
+    on_error: Option<E>,
 }
 
-impl Drop for Run {
+impl<E: FnOnce(&Error)> Drop for Run<E> {
     fn drop(&mut self) {
+        if let Some(on_error) = self.on_error.take()
+            && std::thread::panicking()
+        {
+            on_error(&Error::new("The handler panicked", 500, ""));
+        }
         self.time
             .observe(self.start.elapsed().as_secs_f64() * 1000.0);
         self.active.add(-1.0);

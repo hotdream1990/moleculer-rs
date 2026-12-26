@@ -65,11 +65,13 @@ pub struct HistogramSnapshot {
     pub sum: f64,
     /// The last observation; `None` after a reset.
     pub last_value: Option<f64>,
-    /// Statistics over the max age window; `Some` when the metric has quantiles.
+    /// Statistics over the max age window, of its last 4,096 observations at most; `Some` when
+    /// the metric has quantiles.
     pub quantiles: Option<Quantiles>,
 }
 
-/// Sliding window statistics of a histogram.
+/// Sliding window statistics of a histogram: of the observations younger than the max age, and
+/// of the last 4,096 of them when there are more.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Quantiles {
