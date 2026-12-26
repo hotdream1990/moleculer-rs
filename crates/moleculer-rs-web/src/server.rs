@@ -343,10 +343,12 @@ where
     }
     if http2 {
         let mut builder = http2::Builder::new(TokioExecutor::new());
-        // A peer that stops answering pings is gone.
+        // A peer that stops answering pings is gone. The answer of one that reads a response
+        // slowly waits behind the data already sent, so hyper's 20 s would cut it off.
         builder
             .timer(TokioTimer::new())
-            .keep_alive_interval(timeout);
+            .keep_alive_interval(timeout)
+            .keep_alive_timeout(HEADERS_TIMEOUT);
         let silent = async {
             tokio::time::sleep(timeout).await;
             if asked.load(Ordering::Relaxed) {

@@ -63,9 +63,10 @@ pub struct Settings {
     /// How long a connection may stay without sending a request; `None` is off (the default).
     /// It only shortens the 60 s that a request head is given. On HTTP/1 that also covers the wait
     /// for the next request of a kept-alive connection. On HTTP/2 it covers the first request;
-    /// after that a connection is pinged when quiet for that long, and closed if the peer is
-    /// gone, so an idle client that answers stays connected. A request being handled and a
-    /// response that the client reads slowly are never cut off, unlike Node's `server.timeout`.
+    /// after that a connection is pinged when quiet for that long, and closed if no answer comes
+    /// within 60 s, so an idle client that answers stays connected. Unlike Node's
+    /// `server.timeout`, a request being handled and a response that the client reads slowly are
+    /// not cut off (on HTTP/2, unless the link takes over 60 s to get to the answer of a ping).
     pub http_server_timeout: Option<Duration>,
     /// Compresses responses; a route or the static files may set their own. `None`, the
     /// default, sends them as they are. See [`Compression`].
