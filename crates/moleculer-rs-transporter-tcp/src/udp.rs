@@ -44,7 +44,8 @@ pub(crate) fn interfaces() -> Vec<Ipv4Addr> {
     list
 }
 
-/// Joins `group` on each of the `interfaces` and returns those where that worked.
+/// Joins `group` on each of the `interfaces` and returns those where that worked, the default
+/// interface of the group last.
 pub(crate) fn join(
     socket: &UdpSocket,
     group: Ipv4Addr,
@@ -58,7 +59,7 @@ pub(crate) fn join(
     {
         tracing::warn!(%err, "unable to set the multicast options");
     }
-    let joined: Vec<Ipv4Addr> = interfaces
+    let mut joined: Vec<Ipv4Addr> = interfaces
         .into_iter()
         .filter(|interface| {
             let joined = socket.join_multicast_v4(group, *interface);
@@ -71,7 +72,19 @@ pub(crate) fn join(
     if joined.is_empty() {
         tracing::warn!(%group, "unable to join the multicast group, not using multicast");
     }
+    let default = default_interface(group);
+    joined.sort_by_key(|interface| Some(*interface) == default);
     joined
+}
+
+/// The address the system sends to `group` from when no interface is chosen.
+fn default_interface(group: Ipv4Addr) -> Option<Ipv4Addr> {
+    let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((group, 9)).ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) => Some(ip),
+        IpAddr::V6(_) => None,
+    }
 }
 
 pub(crate) struct Discovery {
@@ -79,7 +92,7 @@ pub(crate) struct Discovery {
     pub cluster: Cluster,
     /// The multicast group, with the UDP port; `None` when not used.
     pub multicast: Option<SocketAddr>,
-    /// The interfaces the group is sent on.
+    /// The interfaces the group is sent on, the default one last.
     pub interfaces: Vec<Ipv4Addr>,
     /// The broadcast addresses, with the UDP port.
     pub broadcast: Vec<SocketAddr>,
@@ -140,6 +153,15 @@ impl Discovery {
         }
     }
 
+    /// A node on this machine is heard once per interface, from addresses of this machine that
+    /// cannot all be connected to (e.g. a VPN tunnel): the default interface stands for them.
+    fn reachable(&self, from: IpAddr) -> IpAddr {
+        match (from, self.interfaces.last()) {
+            (IpAddr::V4(ip), Some(default)) if self.interfaces.contains(&ip) => (*default).into(),
+            _ => from,
+        }
+    }
+
     fn on_message(&self, data: &[u8], from: SocketAddr, namespace: &str) {
         let msg = String::from_utf8_lossy(data);
         let parts: Vec<&str> = msg.split('|').collect();
@@ -150,7 +172,7 @@ impl Discovery {
         if ns != namespace || id.is_empty() || id == self.cluster.node_id() {
             return;
         }
-        let address = from.ip().to_canonical().to_string();
+        let address = self.reachable(from.ip().to_canonical()).to_string();
         if !valid_endpoint(&address, port) {
             return;
         }
