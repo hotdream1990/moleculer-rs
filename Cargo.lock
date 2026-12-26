@@ -3040,6 +3040,7 @@ version = "1.2.0"
 dependencies = [
  "proc-macro2",
  "quote",
+ "serde_json",
  "syn 3.0.10",
 ]
 

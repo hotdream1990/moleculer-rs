@@ -8,17 +8,28 @@
 mod parse;
 
 use proc_macro::TokenStream;
-use proc_macro2::TokenStream as Tokens;
-use quote::quote;
-use syn::{ImplItem, ItemImpl, Lit, ext::IdentExt, parse_macro_input};
+use proc_macro2::{Span, TokenStream as Tokens};
+use quote::{quote, quote_spanned};
+use syn::{ImplItem, ItemImpl, Lit, ext::IdentExt, parse_macro_input, spanned::Spanned};
 
-use parse::{CacheSpec, Kind, handler_shape, service_args, take_kind};
+use parse::{CacheSpec, Kind, handler_shape, is_handler, service_args, take_kind};
 
 /// Turns an `impl` block into a Moleculer service (`impl From<T> for Service`).
 ///
 /// Methods marked `#[action]`, `#[event("name")]`, `#[started]`, `#[stopped]`, or the hooks
 /// `#[before("*")]`, `#[after("add|sub")]` and `#[error("*")]` become
-/// handlers. Handlers take `&self`, a `Context` and optionally typed params.
+/// handlers. Action and event handlers take `&self`, a `Context` and optionally typed params;
+/// an action returns a `Result` of its reply and an event handler `Result<()>`.
+///
+/// The other methods have these signatures, all `async fn`:
+///
+/// - `#[started]` and `#[stopped]`: `(&self, broker: ServiceBroker) -> Result<()>`
+/// - `#[before("pattern")]`: `(&self, ctx: Context) -> Result<Context>`
+/// - `#[after("pattern")]`: `(&self, ctx: Context, res: Value) -> Result<Value>`
+/// - `#[error("pattern")]`: `(&self, ctx: Context, err: Error) -> Result<Value>`
+///
+/// There is no `#[created]`; a mixin can carry `Service::on_created`.
+/// Two methods cannot be the same action.
 /// `#[action(fallback = "method")]` answers with `async fn method(&self, ctx, err)` when a call fails.
 /// `#[action(before = "m", after = "m", error = "m")]` are the hooks of that action, as the
 /// `hooks` of an action schema in Moleculer: `async fn before(&self, ctx) -> Result<Context>`,
@@ -34,7 +45,8 @@ use parse::{CacheSpec, Kind, handler_shape, service_args, take_kind};
 /// `protected` (this node only) or `private` (not registered).
 /// `retry_policy`, `bulkhead`, `circuit_breaker`, `strategy` and `tracing` take an expression, as
 /// the `Action` methods of the same names; `tracing = false` records no span. `#[event]` takes
-/// `params` (JSON), `bulkhead`, `strategy` and `tracing` the same way.
+/// `params`, `bulkhead`, `strategy` and `tracing` the same way. `params` is a string of JSON,
+/// checked at compile time, or an expression such as `json!({ "id": "number" })`.
 /// `#[action(openapi = json!({ "summary": "Get a user" }))]` publishes the value to other nodes
 /// as the `openapi` property of the action.
 ///
@@ -61,9 +73,33 @@ use parse::{CacheSpec, Kind, handler_shape, service_args, take_kind};
 #[proc_macro_attribute]
 pub fn service(attr: TokenStream, item: TokenStream) -> TokenStream {
     let item = parse_macro_input!(item as ItemImpl);
-    expand(attr.into(), item)
-        .unwrap_or_else(|err| err.to_compile_error())
+    expand(attr.into(), item.clone())
+        .unwrap_or_else(|err| failed(item, &err))
         .into()
+}
+
+/// The block without the attributes of the macro, the error, and a stand-in `From`, so that the
+/// compiler reports the mistake alone and not the ones that follow from it.
+fn failed(mut item: ItemImpl, err: &syn::Error) -> Tokens {
+    for entry in &mut item.items {
+        if let ImplItem::Fn(method) = entry {
+            method.attrs.retain(|a| !is_handler(a.path()));
+        }
+    }
+    let error = err.to_compile_error();
+    let self_ty = &item.self_ty;
+    let (impl_generics, _, where_clause) = item.generics.split_for_impl();
+    quote! {
+        #item
+
+        #error
+
+        impl #impl_generics ::core::convert::From<#self_ty> for ::moleculer_rs::Service #where_clause {
+            fn from(_: #self_ty) -> Self {
+                ::core::unimplemented!()
+            }
+        }
+    }
 }
 
 fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
@@ -92,7 +128,7 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
     let metadata = args.metadata.map(|m| quote!(.metadata(#m)));
     let mixins = &args.mixins;
 
-    let mut parts = Vec::new();
+    let (mut parts, mut actions) = (Vec::new(), Vec::new());
     for entry in &mut item.items {
         let ImplItem::Fn(method) = entry else {
             continue;
@@ -123,12 +159,25 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
             } => {
                 let call = invoke(ident, handler_shape(method)?);
                 let name = name.map_or_else(|| ident.unraw().to_string(), |n| n.value());
+                // Methods under `#[cfg]` may be alternatives of which one is compiled.
+                if cfg.is_empty() {
+                    if actions.contains(&name) {
+                        let message = format!("another method is the action `{name}` already");
+                        return Err(syn::Error::new_spanned(ident, message));
+                    }
+                    actions.push(name.clone());
+                }
+                // A handler that returns no `Result` is reported at its return type.
+                let span = match &method.sig.output {
+                    syn::ReturnType::Type(_, ty) => ty.span(),
+                    syn::ReturnType::Default => ident.span(),
+                };
+                let span = span.resolved_at(Span::call_site());
+                let unwrap = quote_spanned!(span=> res?);
                 let timeout =
                     timeout.map(|ms| quote!(.timeout(::std::time::Duration::from_millis(#ms))));
                 let cache = cache.map(|spec| cache_call(*spec));
-                let params = params.map(|p| {
-                    quote!(.params(::moleculer_rs::serde_json::from_str(#p).expect("params must be JSON")))
-                });
+                let params = params.map(|schema| quote!(.params(#schema)));
                 let fallback = fallback
                     .map(|f| f.parse::<syn::Ident>().map(|f| fallback_call(&f)))
                     .transpose()?;
@@ -147,7 +196,8 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                     move |ctx: ::moleculer_rs::Context| {
                         let this = this.clone();
                         async move {
-                            let res = #call?;
+                            let res = #call;
+                            let res = #unwrap;
                             { use ::moleculer_rs::ReplyValue as _; ::moleculer_rs::Reply(res).into_value() }
                         }
                     }

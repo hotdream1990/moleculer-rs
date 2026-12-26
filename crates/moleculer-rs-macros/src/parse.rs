@@ -27,7 +27,9 @@ pub fn service_args(attr: proc_macro2::TokenStream) -> syn::Result<ServiceArgs> 
         mixins: Vec::new(),
         visibility: None,
     };
+    let mut seen = Vec::new();
     let parser = syn::meta::parser(|meta| {
+        once(&mut seen, &meta.path)?;
         if meta.path.is_ident("name") {
             args.name = Some(meta.value()?.parse()?);
         } else if meta.path.is_ident("version") {
@@ -56,6 +58,43 @@ pub fn service_args(attr: proc_macro2::TokenStream) -> syn::Result<ServiceArgs> 
     });
     parser.parse2(attr)?;
     Ok(args)
+}
+
+/// Refuses a key that the attribute already has: the last one would win in silence.
+fn once(seen: &mut Vec<String>, path: &syn::Path) -> syn::Result<()> {
+    let Some(key) = path.get_ident().map(ToString::to_string) else {
+        return Ok(());
+    };
+    if seen.contains(&key) {
+        return Err(syn::Error::new_spanned(path, format!("duplicate `{key}`")));
+    }
+    seen.push(key);
+    Ok(())
+}
+
+/// `params`: a string of JSON, checked here, or an expression that gives a `Value`.
+fn params_value(input: ParseStream) -> syn::Result<Tokens> {
+    let value: Expr = input.parse()?;
+    let Expr::Lit(syn::ExprLit {
+        lit: Lit::Str(text),
+        ..
+    }) = &value
+    else {
+        return Ok(quote!(#value));
+    };
+    match serde_json::from_str::<serde_json::Value>(&text.value()) {
+        Ok(serde_json::Value::Object(_)) => Ok(quote!(
+            ::moleculer_rs::serde_json::from_str(#text).expect("checked at compile time")
+        )),
+        Ok(_) => Err(syn::Error::new(
+            text.span(),
+            "`params` must be a JSON object",
+        )),
+        Err(err) => Err(syn::Error::new(
+            text.span(),
+            format!("`params` is not JSON: {err}"),
+        )),
+    }
 }
 
 /// `visibility = "..."` as the variant of `Visibility`.
@@ -114,7 +153,7 @@ pub enum Kind {
         timeout: Option<LitInt>,
         fallback: Option<LitStr>,
         cache: Option<Box<CacheSpec>>,
-        params: Option<LitStr>,
+        params: Option<Tokens>,
         visibility: Option<syn::Ident>,
         /// `before`, `after` and `error` hooks of the action: which one, and the method.
         hooks: Vec<(syn::Ident, LitStr)>,
@@ -139,24 +178,28 @@ pub enum Kind {
     Stopped,
 }
 
+/// Whether the path is an attribute that marks a method of the block.
+pub fn is_handler(path: &syn::Path) -> bool {
+    is_option(
+        path,
+        &[
+            "action", "event", "started", "stopped", "before", "after", "error",
+        ],
+    )
+}
+
 /// Removes the first `#[action]`, `#[event]`, `#[started]` or `#[stopped]` and parses it.
 pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
-    let Some(pos) = attrs.iter().position(|a| {
-        [
-            "action", "event", "started", "stopped", "before", "after", "error",
-        ]
-        .iter()
-        .any(|n| a.path().is_ident(n))
-    }) else {
+    let Some(pos) = attrs.iter().position(|a| is_handler(a.path())) else {
         return Ok(None);
     };
     let attr = attrs.remove(pos);
     let path = attr.path();
-    if path.is_ident("started") {
-        return Ok(Some(Kind::Started));
-    }
-    if path.is_ident("stopped") {
-        return Ok(Some(Kind::Stopped));
+    for (name, kind) in [("started", Kind::Started), ("stopped", Kind::Stopped)] {
+        if path.is_ident(name) {
+            attr.meta.require_path_only()?;
+            return Ok(Some(kind));
+        }
     }
     if path.is_ident("event") {
         return attr.parse_args_with(event_args).map(Some);
@@ -167,9 +210,13 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
     }
     let (mut name, mut timeout, mut fallback, mut cache) = (None, None, None, None);
     let (mut params, mut visibility, mut options) = (None, None, Vec::new());
-    let mut hooks = Vec::new();
+    let (mut hooks, mut seen) = (Vec::new(), Vec::new());
     if !matches!(attr.meta, syn::Meta::Path(_)) {
         attr.parse_nested_meta(|meta| {
+            // An action may have several hooks of a kind.
+            if !is_option(&meta.path, HOOKS) {
+                once(&mut seen, &meta.path)?;
+            }
             if meta.path.is_ident("name") {
                 name = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("timeout") {
@@ -179,7 +226,7 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
             } else if meta.path.is_ident("cache") {
                 cache = cache_spec(&meta)?.map(Box::new);
             } else if meta.path.is_ident("params") {
-                params = Some(meta.value()?.parse()?);
+                params = Some(params_value(meta.value()?)?);
             } else if let Some(which) = HOOKS.iter().find(|h| meta.path.is_ident(h)) {
                 let method: LitStr = meta.value()?.parse()?;
                 hooks.push((syn::Ident::new(which, method.span()), method));
@@ -190,7 +237,7 @@ pub fn take_kind(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Kind>> {
             } else {
                 return Err(meta.error(
                     "expected `name`, `timeout` (ms), `fallback`, `before`, `after`, `error`, `cache`, \
-                     `params` (JSON), `visibility`, `retry_policy`, `bulkhead`, `circuit_breaker`, \
+                     `params` (JSON text or a value), `visibility`, `retry_policy`, `bulkhead`, `circuit_breaker`, \
                      `strategy`, `tracing`, `rest` or `openapi`",
                 ));
             }
@@ -251,8 +298,9 @@ fn cache_spec(meta: &syn::meta::ParseNestedMeta) -> syn::Result<Option<CacheSpec
         let on: LitBool = meta.value()?.parse()?;
         return Ok(on.value.then(CacheSpec::default));
     }
-    let mut spec = CacheSpec::default();
+    let (mut spec, mut seen) = (CacheSpec::default(), Vec::new());
     meta.parse_nested_meta(|inner| {
+        once(&mut seen, &inner.path)?;
         if inner.path.is_ident("keys") {
             let content;
             let input = inner.value()?;
@@ -297,7 +345,7 @@ fn bool_literal(value: &Expr) -> Option<bool> {
 fn event_args(input: ParseStream) -> syn::Result<Kind> {
     let name: LitStr = input.parse()?;
     let (mut group, mut debounce, mut throttle) = (None, None, None);
-    let mut options = Vec::new();
+    let (mut options, mut seen) = (Vec::new(), Vec::new());
     while !input.is_empty() {
         input.parse::<Token![,]>()?;
         if input.is_empty() {
@@ -306,11 +354,10 @@ fn event_args(input: ParseStream) -> syn::Result<Kind> {
         let key: syn::Ident = input.parse()?;
         input.parse::<Token![=]>()?;
         let path = syn::Path::from(key.clone());
+        once(&mut seen, &path)?;
         if key == "params" {
-            let p: LitStr = input.parse()?;
-            options.push(quote!(.params(
-                ::moleculer_rs::serde_json::from_str(#p).expect("params must be JSON")
-            )));
+            let schema = params_value(input)?;
+            options.push(quote!(.params(#schema)));
         } else if is_option(&path, EVENT_OPTIONS) {
             options.extend(option_call(&path, input)?);
         } else if key == "group" {
@@ -320,7 +367,7 @@ fn event_args(input: ParseStream) -> syn::Result<Kind> {
         } else if key == "throttle" {
             throttle = Some(input.parse()?);
         } else {
-            let message = "expected `group`, `debounce` (ms), `throttle` (ms), `params` (JSON), \
+            let message = "expected `group`, `debounce` (ms), `throttle` (ms), `params` (JSON text or a value), \
                            `bulkhead`, `strategy` or `tracing`";
             return Err(syn::Error::new(key.span(), message));
         }
