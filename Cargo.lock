@@ -3190,6 +3190,7 @@ version = "0.7.0"
 dependencies = [
  "fe2o3-amqp",
  "moleculer-rs-core",
+ "percent-encoding",
  "rustls-native-certs",
  "tokio",
  "tokio-rustls",

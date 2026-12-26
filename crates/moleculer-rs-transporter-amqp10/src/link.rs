@@ -11,7 +11,7 @@ use std::{
 
 use fe2o3_amqp::{
     Receiver, Sender,
-    link::{DEFAULT_CREDIT, RecvError, receiver::CreditMode},
+    link::{DEFAULT_CREDIT, RecvError, delivery::DeliveryInfo, receiver::CreditMode},
     session::SessionHandle,
     types::{
         messaging::{Body, Header, Message},
@@ -23,6 +23,10 @@ use tokio::{
     sync::{Mutex, oneshot},
     task::JoinHandle,
 };
+
+/// Bound of attaching a sender and of one send, on a broker that does not answer or that gives
+/// no credit.
+const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Sender links kept open; beyond this an arbitrary one is closed, since peers pick addresses.
 const MAX_SENDERS: usize = 2048;
@@ -55,7 +59,7 @@ pub(crate) struct Links {
     cluster: Option<Cluster>,
     /// Set when a receiver ended on its own, e.g. the broker detached it or ended the session.
     pub(crate) broken: Arc<AtomicBool>,
-    /// Largest message a receiver accepts; 0 means no limit.
+    /// Largest message a receiver delivers; 0 means no limit.
     max_message_size: u64,
     count: AtomicU64,
     senders: Mutex<HashMap<String, Arc<Mutex<Sender>>>>,
@@ -102,7 +106,6 @@ impl Links {
             .name(self.name("r"))
             .source(address.clone())
             .credit_mode(mode)
-            .max_message_size(self.max_message_size)
             .auto_accept(!ack)
             .attach(&mut *self.session.lock().await)
             .await
@@ -110,17 +113,20 @@ impl Links {
         let (stop, mut stopped) = oneshot::channel();
         let cluster = self.cluster.clone();
         let broken = self.broken.clone();
+        // Checked here: the library's own limit detaches the link without settling, and the
+        // broker then delivers the same message again after every rebuild.
+        let max = usize::try_from(self.max_message_size).unwrap_or(usize::MAX);
         let task = tokio::spawn(async move {
             loop {
                 let delivery = tokio::select! {
                     _ = &mut stopped => break,
                     d = receiver.recv::<Body<Value>>() => match d {
                         Ok(d) => d,
-                        Err(RecvError::MessageSizeExceeded(e)) => {
-                            // The library detaches the link; the watcher rebuilds it.
-                            tracing::warn!("AMQP 1.0 message for {address} dropped: {e}");
-                            broken.store(true, Ordering::Release);
-                            break;
+                        Err(RecvError::MessageDecode(e)) => {
+                            tracing::warn!("AMQP 1.0 message for {address} rejected: {e}");
+                            // `auto_accept` does not cover a delivery `recv` could not return.
+                            reject(&receiver, e.info).await;
+                            continue;
                         }
                         Err(e) => {
                             tracing::error!("AMQP 1.0 receiver of {address} stopped: {e}");
@@ -129,7 +135,19 @@ impl Links {
                         }
                     },
                 };
-                incoming(kind, &payload(delivery.body()));
+                let data = payload(delivery.body());
+                if max > 0 && data.len() > max {
+                    tracing::warn!(
+                        size = data.len(),
+                        max,
+                        "AMQP 1.0 message for {address} rejected: larger than max_packet_size"
+                    );
+                    if ack {
+                        reject(&receiver, &delivery).await;
+                    }
+                    continue;
+                }
+                incoming(kind, &data);
                 if ack && let Err(e) = receiver.accept(&delivery).await {
                     tracing::warn!("AMQP 1.0 accept failed: {e}");
                     if let Some(cluster) = &cluster {
@@ -149,7 +167,12 @@ impl Links {
         data: Vec<u8>,
         ttl_ms: Option<u32>,
     ) -> Result<()> {
-        let sender = self.sender(&address).await?;
+        let sent = tokio::time::timeout(SEND_TIMEOUT, self.send_now(&address, data, ttl_ms)).await;
+        sent.unwrap_or_else(|_| Err(amqp_error("publish timed out")))
+    }
+
+    async fn send_now(&self, address: &str, data: Vec<u8>, ttl_ms: Option<u32>) -> Result<()> {
+        let sender = self.sender(address).await?;
         let header = Header {
             ttl: ttl_ms,
             ..Default::default()
@@ -160,7 +183,7 @@ impl Links {
             .build();
         let result = sender.lock().await.send(message).await;
         if let Err(e) = result {
-            self.senders.lock().await.remove(&address);
+            self.senders.lock().await.remove(address);
             return Err(amqp_error(e));
         }
         Ok(())
@@ -195,6 +218,12 @@ impl Links {
                 let _ = sender.into_inner().close().await;
             }
         }
+    }
+}
+
+async fn reject(receiver: &Receiver, delivery: impl Into<DeliveryInfo>) {
+    if let Err(e) = receiver.reject(delivery, None).await {
+        tracing::warn!("AMQP 1.0 reject failed: {e}");
     }
 }
 

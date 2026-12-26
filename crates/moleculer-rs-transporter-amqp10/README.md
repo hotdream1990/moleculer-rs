@@ -4,7 +4,7 @@ AMQP 1.0 transporter for moleculer-rs, wire-compatible with the Moleculer `amqp1
 
 Plugin crate of [moleculer-rs](https://github.com/hotdream1990/moleculer-rs): add it next to `moleculer-rs`.
 
-URLs: `amqp10://user:pass@host:5672` or `amqp://...`. 
+URLs: `amqp10://user:pass@host:5672` or `amqp://...`; percent-encode special characters of the user name and password (`@` is `%40`).
 
 ## TLS
 
