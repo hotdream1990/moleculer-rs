@@ -142,8 +142,8 @@ impl Prometheus {
         self
     }
 
-    /// Rewrites every metric name, after the prefix and suffix are added and before `.` and `-`
-    /// become `_` (`metricNameFormatter`).
+    /// Rewrites every metric name, after the prefix and suffix are added and before `.`, `-` and
+    /// what Prometheus does not take become `_` (`metricNameFormatter`).
     pub fn metric_name_formatter(
         mut self,
         format: impl Fn(&str) -> String + Send + Sync + 'static,
@@ -197,16 +197,20 @@ impl MetricsReporter for Prometheus {
     }
 
     fn stop(&self) -> BoxFuture<Result<()>> {
-        if let Some(task) = self
+        let task = self
             .state
             .task
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
-            task.abort();
-        }
-        Box::pin(async { Ok(()) })
+            .take();
+        Box::pin(async {
+            if let Some(task) = task {
+                task.abort();
+                // The port is free once the task is gone.
+                let _ = task.await;
+            }
+            Ok(())
+        })
     }
 }
 

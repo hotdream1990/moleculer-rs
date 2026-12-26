@@ -60,14 +60,15 @@ fn render_metric(out: &mut String, opts: &Options, defaults: &Labels, metric: &M
     let name = match &opts.metric_name_formatter {
         Some(format) => format(&name),
         None => name,
-    }
-    .replace(['.', '-'], "_");
+    };
+    let name = valid_name(&name, true);
     let help = if metric.description.is_empty() {
         let unit = metric.unit.as_deref().map(|u| format!(" ({u})"));
         format!("{}{}", metric.name, unit.unwrap_or_default())
     } else {
         metric.description.clone()
     };
+    let help = help.replace('\\', "\\\\").replace('\n', "\\n");
     let kind = match metric.kind {
         MetricKind::Info => "gauge",
         kind => kind.as_str(),
@@ -177,6 +178,7 @@ impl Lines<'_> {
                     Some(format) => format(k),
                     None => k.to_owned(),
                 };
+                let k = valid_name(&k, false);
                 format!("{k}=\"{}\"", escape(v))
             })
             .collect();
@@ -186,6 +188,17 @@ impl Lines<'_> {
             format!("{{{}}}", pairs.join(","))
         };
         let _ = writeln!(out, "{name}{braces} {value}");
+    }
+}
+
+/// The name with `_` for what Prometheus does not take in one: a single bad name fails the whole
+/// scrape. Moleculer replaces only `.` and `-`. A metric name may also have `:`.
+fn valid_name(name: &str, metric: bool) -> String {
+    let valid = |c: char| c.is_ascii_alphanumeric() || c == '_' || (metric && c == ':');
+    let name = name.replace(|c| !valid(c), "_");
+    match name.starts_with(|c: char| c.is_ascii_digit()) || name.is_empty() {
+        true => format!("_{name}"),
+        false => name,
     }
 }
 
