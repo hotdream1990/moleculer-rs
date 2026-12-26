@@ -30,6 +30,9 @@ const SWEEP_EVERY: u64 = 100;
 
 /// A claim is a row `(job, slot)` in `cron_claims` (or the [`table`](Self::table) given): the
 /// first node to insert it runs the slot.
+///
+/// Job names must be unique among everything that shares the table: two services with a job
+/// `cleanup` would take each other's runs. Give each its own [`table`](Self::table) or job names.
 pub struct PgCronLock {
     pg: Pg,
     claims: AtomicU64,
@@ -65,10 +68,10 @@ impl PgCronLock {
         self
     }
 
-    /// How long a claim is kept before it is deleted. Default 24 h. It only has to outlive the
-    /// time in which another node can still claim the same run (clock differences and delays
-    /// between nodes); a claim deleted too soon lets that run happen twice. Nodes that share the
-    /// table should use the same value.
+    /// How long a claim is kept before it is deleted. Default 24 h. The latest claim of each job
+    /// is always kept, so this only has to outlive the clock differences and delays between
+    /// nodes; a claim deleted too soon lets that run happen twice. Nodes that share the table
+    /// should use the same value.
     #[must_use]
     pub fn retention(mut self, retention: Duration) -> Self {
         self.retention = retention;
@@ -121,8 +124,11 @@ impl CronLock for PgCronLock {
                 .rows_affected();
             if (self.claims.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(SWEEP_EVERY) {
                 let delete = format!(
-                    "DELETE FROM {} WHERE claimed_at < now() - make_interval(secs => $1)",
-                    self.table
+                    "DELETE FROM {table} AS old
+                     USING (SELECT job, max(claimed_at) AS latest FROM {table} GROUP BY job) AS kept
+                     WHERE old.job = kept.job AND old.claimed_at < kept.latest
+                       AND old.claimed_at < now() - make_interval(secs => $1)",
+                    table = self.table
                 );
                 let keep = self.retention.as_secs_f64();
                 tokio::spawn(async move {
