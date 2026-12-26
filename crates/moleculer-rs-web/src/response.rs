@@ -210,7 +210,8 @@ pub(crate) fn response(
         _ => None,
     }
     .and_then(|c| u16::try_from(c).ok())
-    .filter(|c| (100..1000).contains(c))
+    // A 1xx cannot be the final status of a response.
+    .filter(|c| (200..1000).contains(c))
     .unwrap_or(200);
     if status == 201 || ((300..400).contains(&status) && status != 304) {
         match meta
