@@ -209,7 +209,8 @@ impl RouteConfig {
         self
     }
 
-    /// Runs after the call; returns the response to send.
+    /// Runs after the call; returns the response to send. It is not run for a reply stream,
+    /// which moleculer-web would pass to it, nor for a function alias.
     pub fn on_after_call<F, Fut>(mut self, hook: F) -> Self
     where
         F: Fn(Context, Arc<Request>, Value) -> Fut + Send + Sync + 'static,
