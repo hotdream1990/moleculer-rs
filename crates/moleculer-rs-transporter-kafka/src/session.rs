@@ -95,7 +95,7 @@ impl Session {
         let client = Arc::new(connector.builder().build().await.map_err(kafka_error)?);
         let topics: Vec<_> = subscriptions.iter().map(|(s, _)| s.clone()).collect();
         create_topics(&client, &topics, connector.replication_factor).await?;
-        let mut readers = Vec::with_capacity(subscriptions.len());
+        let mut planned = Vec::with_capacity(subscriptions.len());
         for (Subscription { topic, kind }, cursor) in subscriptions {
             let part = partition(&client, topic, UnknownTopicHandling::Retry)
                 .await
@@ -116,14 +116,16 @@ impl Session {
                 saved.clamp(earliest, latest)
             };
             cursor.store(start, Ordering::Release);
-            readers.push(tokio::spawn(read(
-                part,
-                *kind,
-                cursor.clone(),
-                incoming.clone(),
-                connector.max_packet_size,
-            )));
+            planned.push((part, *kind, cursor.clone()));
         }
+        // Spawned only once nothing can fail or time out: a dropped handle does not stop a task.
+        let readers = planned
+            .into_iter()
+            .map(|(part, kind, cursor)| {
+                let max = connector.max_packet_size;
+                tokio::spawn(read(part, kind, cursor, incoming.clone(), max))
+            })
+            .collect();
         Ok(Session {
             client,
             producers: Mutex::default(),
@@ -204,6 +206,7 @@ async fn read(
                 }
             }
         }
+        let reached = cursor.load(Ordering::Acquire);
         // The offset may be gone (retention) or ahead of the log (topic created again).
         loop {
             tokio::time::sleep(RETRY_DELAY).await;
@@ -212,7 +215,7 @@ async fn read(
                 part.get_offset(OffsetAt::Latest)
             );
             if let Ok((earliest, latest)) = bounds {
-                cursor.store(next.clamp(earliest, latest), Ordering::Release);
+                cursor.store(reached.clamp(earliest, latest), Ordering::Release);
                 break;
             }
         }
