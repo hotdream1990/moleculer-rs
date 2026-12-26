@@ -143,7 +143,7 @@ impl LocalStorage {
         self.staged(target, move |tmp| std::fs::copy(from, tmp).map(drop))
             .await
             .map_err(|err| match missing_key {
-                Some(key) if missing(&err) => not_found(key),
+                Some(key) if source_missing(&err) => not_found(key),
                 _ => io(err),
             })
     }
@@ -165,6 +165,12 @@ pub(crate) fn io(err: std::io::Error) -> moleculer_rs_core::Error {
 pub(crate) fn missing(err: &std::io::Error) -> bool {
     use std::io::ErrorKind::{IsADirectory, NotADirectory, NotFound};
     matches!(err.kind(), NotFound | NotADirectory | IsADirectory)
+}
+
+/// [`missing`] for a copy or a rename whose source is known not to be a directory: then it is the
+/// target that is one, and the source is not what is missing.
+fn source_missing(err: &std::io::Error) -> bool {
+    missing(err) && err.kind() != std::io::ErrorKind::IsADirectory
 }
 
 /// A file being written, removed unless it was renamed to its place.
@@ -307,7 +313,7 @@ impl Storage for LocalStorage {
             }
             Self::ensure_parent(&target).await?;
             tokio::fs::rename(source, target).await.map_err(|err| {
-                if missing(&err) {
+                if source_missing(&err) {
                     not_found(from)
                 } else {
                     io(err)
