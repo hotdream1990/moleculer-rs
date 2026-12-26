@@ -220,7 +220,9 @@ impl RouteConfig {
         self
     }
 
-    /// Authentication; the user lands in `ctx.meta.user`.
+    /// Authentication; the user lands in `ctx.meta.user`. `Ok(None)` lets the request through as
+    /// an anonymous one, with `user` set to `null` as in moleculer-web: test the value and not
+    /// only the key, `ctx.meta.get("user").is_some_and(|user| !user.is_null())`.
     pub fn authentication<F, Fut>(mut self, hook: F) -> Self
     where
         F: Fn(Context, Arc<Request>) -> Fut + Send + Sync + 'static,

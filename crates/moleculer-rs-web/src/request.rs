@@ -20,8 +20,8 @@ pub(crate) fn default_key(req: &Request, trust_forwarded_for: bool) -> Option<St
     }
 }
 
-/// The last entry of `X-Forwarded-For`, when it is an IP address, with a port or not. Repeated headers join with a
-/// comma, as in Node, so the last entry is the last one of the last line.
+/// The last entry of `X-Forwarded-For`, when it is an IP address, with a port or not. Repeated
+/// headers join with a comma, as in Node, so the last entry is the last one of the last line.
 fn last_forwarded(headers: &HeaderMap) -> Option<IpAddr> {
     let line = headers.get_all("x-forwarded-for").iter().next_back()?;
     let last = line.to_str().ok()?.rsplit(',').next()?.trim();

@@ -1,7 +1,25 @@
 //! HTTP API gateway for [moleculer-rs](https://github.com/hotdream1990/moleculer-rs), ported from
 //! moleculer-web 0.11.
 //!
-//! Enable it with the `web` feature of the `moleculer-rs` crate.
+//! Enable it with the `web` feature of the `moleculer-rs` crate. The gateway is a service like any
+//! other:
+//!
+//! ```no_run
+//! use moleculer_rs_core::ServiceBroker;
+//! use moleculer_rs_web::{ApiGateway, RouteConfig, Settings};
+//!
+//! # async fn run() -> moleculer_rs_core::Result<()> {
+//! let route = RouteConfig::new("/api")
+//!     .alias("GET hello/:name", "greeter.hello")
+//!     .alias("REST users", "users");
+//! let settings = Settings::default().port(3000).route(route);
+//! let broker = ServiceBroker::builder().service(ApiGateway::new(settings)).build();
+//! broker.run().await
+//! # }
+//! ```
+//!
+//! [`RouteConfig`] has the options of a route (hooks, body parsers, CORS, rate limits, uploads) and
+//! [`Settings`] those of the server.
 
 // Ported from moleculerjs/moleculer-web src/index.js
 
