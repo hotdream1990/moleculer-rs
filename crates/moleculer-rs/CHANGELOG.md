@@ -67,7 +67,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Added
 
-- [**breaking**] release moleculer-rs as 1.0 with only the 1.0 crates
+- [**breaking**] release moleculer-rs as 1.0 with only the 1.0 crates: every other plugin is a crate of its own. See [Migrating to 1.x](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/migrating-to-1.md)
 
 ## [0.13.1](https://github.com/hotdream1990/moleculer-rs/compare/v0.13.0...v0.13.1) - 2026-12-22
 

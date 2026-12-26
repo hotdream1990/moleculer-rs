@@ -158,7 +158,7 @@ use moleculer_rs_transporter_kafka::Kafka;
 let broker = ServiceBroker::builder().transporter(Kafka::new("kafka://127.0.0.1:9092"));
 ```
 
-Coming from 0.13: drop the feature, add the crate, and change `moleculer_rs::kafka` to `moleculer_rs_transporter_kafka` (the same for the others; `redis_cacher` is `moleculer_rs_cacher_redis`, `reporters` is `moleculer_rs_metrics_reporters`, `prometheus` is `moleculer_rs_metrics_prometheus`, `etcd` is `moleculer_rs_discoverer_etcd`). `BrokerBuilder::from_env()` and `transporter_from_url` make the MQTT, AMQP or Kafka transporter, the Redis cacher and the other plugins of the variables when `moleculer-rs` has their [feature](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#configuration-at-run-time).
+Coming from 0.12 or 0.13 ([all that changed](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/migrating-to-1.md)): drop the feature, add the crate, and change `moleculer_rs::kafka` to `moleculer_rs_transporter_kafka` (the same for the others; `redis_cacher` is `moleculer_rs_cacher_redis`, `reporters` is `moleculer_rs_metrics_reporters`, `prometheus` is `moleculer_rs_metrics_prometheus`, `etcd` is `moleculer_rs_discoverer_etcd`). `BrokerBuilder::from_env()` and `transporter_from_url` make the MQTT, AMQP or Kafka transporter, the Redis cacher and the other plugins of the variables when `moleculer-rs` has their [feature](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#configuration-at-run-time).
 
 ## Performance
 

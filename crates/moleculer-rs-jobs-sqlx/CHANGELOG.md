@@ -20,3 +20,11 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - raise core to 1.2, jobs to 0.5 and jobs-sqlx to 0.7
 - document every feature on docs.rs
 - a changelog in every crate
+
+## [0.6.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-jobs-sqlx-v0.5.0...moleculer-rs-jobs-sqlx-v0.6.0) - 2026-12-22
+
+How to change your code: [Migrating to 1.x](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/migrating-to-1.md).
+
+### Changed
+
+- [**breaking**] the table changes when the service starts: the column `progress` is added and `owner` may be null. Make the change in a migration first if the database user does not own the table
