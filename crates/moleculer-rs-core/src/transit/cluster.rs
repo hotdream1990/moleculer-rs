@@ -17,6 +17,9 @@ use crate::{
     packets::{InfoPacket, PacketType},
 };
 
+/// How often [`Cluster::until_connected`] looks.
+const CONNECTED_CHECK: Duration = Duration::from_millis(20);
+
 /// A node of the cluster, as the transporter sees it.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -52,7 +55,8 @@ pub struct ClusterNode {
 /// method is part of the stable API from 1.0 on. The methods fall into four groups:
 ///
 /// - **Connection**: [`connection_lost`](Self::connection_lost),
-///   [`reconnected`](Self::reconnected), [`transporter_error`](Self::transporter_error),
+///   [`reconnected`](Self::reconnected), [`until_connected`](Self::until_connected),
+///   [`transporter_error`](Self::transporter_error),
 ///   [`transporter_error_of`](Self::transporter_error_of).
 /// - **Reading the table**: [`node_id`](Self::node_id), [`namespace`](Self::namespace),
 ///   [`nodes`](Self::nodes), [`node`](Self::node), [`node_info`](Self::node_info),
@@ -122,6 +126,20 @@ impl Cluster {
             let event = serde_json::json!({ "wasReconnect": true });
             broker.emit_internal("$transporter.connected", event).await;
         });
+    }
+
+    /// Waits until the broker sends again: after the first connect returned, or after
+    /// [`reconnected`](Self::reconnected). An answer before that is dropped, and a call of a
+    /// handler fails, so a transporter whose messages wait on the message broker takes none until
+    /// then.
+    pub async fn until_connected(&self) {
+        while self.broker().is_some_and(|broker| {
+            broker
+                .transit()
+                .is_some_and(|t| !t.connected.load(Ordering::Acquire))
+        }) {
+            tokio::time::sleep(CONNECTED_CHECK).await;
+        }
     }
 
     /// The transporter failed: `$transporter.error` goes to the local handlers, with type

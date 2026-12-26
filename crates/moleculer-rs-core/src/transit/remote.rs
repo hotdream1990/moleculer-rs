@@ -245,8 +245,13 @@ impl ServiceBroker {
     }
 
     /// Starts the handler of an incoming request now, as Moleculer does, and spawns only the
-    /// wait for its answer.
-    pub(super) fn handle_request(&self, p: RequestPacket, stream: Option<Stream>) {
+    /// wait for its answer. `done` is dropped once the answer is sent.
+    pub(super) fn handle_request(
+        &self,
+        p: RequestPacket,
+        stream: Option<Stream>,
+        done: Option<oneshot::Sender<()>>,
+    ) {
         let (id, sender) = (p.id.clone(), p.sender.clone());
         let mut wire_meta = p.meta;
         if stream.is_some() {
@@ -319,7 +324,7 @@ impl ServiceBroker {
                 Ok(result) => result,
                 Err(payload) => Err(panicked(payload)),
             };
-            if let Err(err) = broker.respond(id, sender, meta, result).await {
+            if let Err(err) = broker.respond(id, sender, meta, result, done).await {
                 tracing::warn!(%err, "unable to send response");
             }
         });
@@ -329,17 +334,19 @@ impl ServiceBroker {
     pub(super) fn refuse_request(&self, p: RequestPacket, err: Error) {
         let answer = self
             .clone()
-            .respond(p.id, p.sender, Meta::default(), Err(err));
+            .respond(p.id, p.sender, Meta::default(), Err(err), None);
         spawn_logged(answer);
     }
 
-    /// Sends the `RES` of a request, or a streamed answer.
+    /// Sends the `RES` of a request, or a streamed answer. `done` is dropped after the `RES`, the
+    /// opening one of a stream, as in Moleculer.
     async fn respond(
         self,
         id: Arc<str>,
         sender: Arc<str>,
         meta: Meta,
         result: Result<Value>,
+        done: Option<oneshot::Sender<()>>,
     ) -> Result<()> {
         let Some(transit) = self.transit() else {
             return Ok(());
@@ -383,6 +390,7 @@ impl ServiceBroker {
         let pump = streams::pump(self.clone(), PacketType::Response, sender, out, chunk, None);
         Box::pin(async move {
             opening.await?;
+            drop(done);
             pump.await;
             Ok(())
         })

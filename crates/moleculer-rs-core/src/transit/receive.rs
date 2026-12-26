@@ -6,6 +6,7 @@ use super::{lock, spawn_logged, streams::Routed};
 use crate::{
     Error, ServiceBroker,
     packets::{Loose, Packet, PacketType},
+    transporter::{take_wanted, track},
 };
 
 impl ServiceBroker {
@@ -25,6 +26,7 @@ impl ServiceBroker {
 
     /// Entry point of every received packet.
     pub(super) fn receive(&self, kind: PacketType, data: &[u8]) {
+        let tracked = take_wanted();
         let Some(transit) = self.transit() else {
             return;
         };
@@ -74,12 +76,23 @@ impl ServiceBroker {
         let broker = self.clone();
         match packet {
             Packet::Request(p) => match transit.request_stream(p) {
-                Routed::Run(p, stream) => broker.handle_request(p, stream),
+                Routed::Run(p, stream) => {
+                    // The next chunks of a stream may only come once this packet is
+                    // acknowledged, and the handler waits for them.
+                    let done = (tracked && stream.is_none()).then(track);
+                    broker.handle_request(p, stream, done);
+                }
                 Routed::Refused(p, err) => broker.refuse_request(p, err),
                 Routed::Taken => {}
             },
             Packet::Response(p) => transit.resolve(p),
-            Packet::Event(p) => spawn_logged(broker.handle_event(p)),
+            Packet::Event(p) => {
+                let done = tracked.then(track);
+                spawn_logged(async move {
+                    let _done = done;
+                    broker.handle_event(p).await
+                });
+            }
             Packet::Discover(h) => {
                 spawn_logged(async move { broker.send_info(Some(&h.sender)).await })
             }

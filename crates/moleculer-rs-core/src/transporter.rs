@@ -1,11 +1,60 @@
 // Ported from moleculerjs/moleculer src/transporters/base.js
 
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
+
+use tokio::sync::oneshot;
 
 use crate::{BoxFuture, Cluster, PacketType, Result};
 
 /// Receives raw packets. The packet type comes from the subscribed topic.
 pub type Incoming = Arc<dyn Fn(PacketType, &[u8]) + Send + Sync>;
+
+thread_local! {
+    /// Whether the packet being received comes from [`receive_tracked`].
+    static WANTED: Cell<bool> = const { Cell::new(false) };
+    /// What is left of that packet.
+    static LEFT: Cell<Option<BoxFuture<()>>> = const { Cell::new(None) };
+}
+
+/// Gives a packet to `incoming` and returns what is left to do, for a transporter whose
+/// messages are acknowledged once they are handled, so that the message broker delivers them
+/// again when this node dies meanwhile.
+///
+/// The future ends when the answer of a request is sent, or when every handler of an event is
+/// done, whether they succeeded or not. `None` means that nothing is left: acknowledge now. This
+/// is also so for a request with a stream, since its handler waits for messages that come after
+/// this one.
+///
+/// It works through transporters that wrap another one (compression, encryption, logging), as
+/// long as they call their own `incoming` before they return.
+#[must_use = "acknowledge the message when the future ends"]
+pub fn receive_tracked(
+    incoming: &Incoming,
+    kind: PacketType,
+    data: &[u8],
+) -> Option<BoxFuture<()>> {
+    // `incoming` is synchronous, so the core finds the mark on this thread and leaves its future
+    // there. The outer values are put back for a handler that ends up here again.
+    let outer = (WANTED.replace(true), LEFT.take());
+    incoming(kind, data);
+    WANTED.set(outer.0);
+    LEFT.replace(outer.1)
+}
+
+/// Whether to track the packet being received. Asked once per packet: one received while the
+/// handler of this one starts is not tracked by it.
+pub(crate) fn take_wanted() -> bool {
+    WANTED.replace(false)
+}
+
+/// Leaves a future for [`receive_tracked`] that ends when the returned sender is dropped.
+pub(crate) fn track() -> oneshot::Sender<()> {
+    let (done, handled) = oneshot::channel();
+    LEFT.set(Some(Box::pin(async move {
+        let _ = handled.await;
+    })));
+    done
+}
 
 /// A topic to subscribe to and the packet type it carries.
 #[derive(Debug, Clone)]
@@ -53,7 +102,8 @@ pub trait Transporter: Send + Sync + 'static {
     /// Hands over the node table. Called before [`connect`](Self::connect).
     fn attach(&self, _cluster: Cluster) {}
 
-    /// Connects and subscribes. Every received message goes to `incoming`.
+    /// Connects and subscribes. Every received message goes to `incoming`, or to
+    /// [`receive_tracked`] with it if the message is acknowledged once it is handled.
     fn connect(
         &self,
         subscriptions: Vec<Subscription>,

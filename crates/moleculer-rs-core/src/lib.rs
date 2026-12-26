@@ -80,4 +80,4 @@ pub use tracer::{
     Tracing,
 };
 pub use transit::{Cluster, ClusterNode};
-pub use transporter::{BalancedSubscription, Incoming, Subscription, Transporter};
+pub use transporter::{BalancedSubscription, Incoming, Subscription, Transporter, receive_tracked};
