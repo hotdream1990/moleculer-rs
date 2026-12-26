@@ -6,6 +6,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
+    task::Poll,
     time::Instant,
 };
 
@@ -75,7 +76,8 @@ pub struct BusboyLimits {
     /// Bytes of a field name in an urlencoded form; more is cut off. Default 100. As in
     /// busboy, multipart field names are not cut.
     pub field_name_size: Option<usize>,
-    /// Headers read per part; later ones are ignored. Default 2000.
+    /// Headers read per part; later ones are ignored. Default 2000. The form parser takes at most
+    /// 32 headers in a part, and a part with more fails the request.
     pub header_pairs: Option<usize>,
 }
 
@@ -367,7 +369,8 @@ fn data_stream(
     max: u64,
 ) -> impl futures_util::Stream<Item = Result<Bytes, BoxError>> {
     use futures_util::StreamExt;
-    futures_util::stream::unfold(
+    let watched = gate.clone();
+    let mut chunks = Box::pin(futures_util::stream::unfold(
         (BodyDataStream::new(body), 0u64),
         move |(mut data, mut read)| {
             let gate = gate.clone();
@@ -394,7 +397,20 @@ fn data_stream(
                 Some((item, (data, read)))
             }
         },
-    )
+    ));
+    // While the gate is watching, one chunk per poll: the form parser takes all that is ready
+    // before it looks at any of it, and only a header not found by then may count against
+    // `HEADER_LIMIT`.
+    let mut held = false;
+    futures_util::stream::poll_fn(move |cx| {
+        if std::mem::take(&mut held) && watched.on.load(Ordering::Relaxed) {
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        let next = chunks.poll_next_unpin(cx);
+        held = next.is_ready();
+        next
+    })
 }
 
 /// Reads the form, calls the action for each file; the data to answer with. The whole request
@@ -406,50 +422,13 @@ pub(crate) async fn handle(
     deadline: Option<Instant>,
 ) -> Result<Value, Error> {
     let mut run = Run::default();
-    let max = up.config.limits.body_size.unwrap_or(u64::MAX);
-    let announced = headers
-        .get(CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok());
-    if announced.is_some_and(|n| n > max) {
-        return Err(payload_too_large(None));
+    let answer = run.read(&up, headers, body, deadline).await;
+    if answer.is_err() {
+        // The calls already made end by themselves: dropping them would abort the actions
+        // before they see that their stream failed.
+        run.calls.detach_all();
     }
-    if is_urlencoded(headers) {
-        // busboy reads urlencoded forms too; a route body parser may have read the body first.
-        if let Some(body) = body {
-            run.fields = url_fields(body, up.config, deadline, max).await?;
-            run.has_field = !run.fields.is_empty();
-        }
-    } else {
-        let boundary = boundary(headers)?;
-        let body = body.ok_or_else(|| plain_error("Unexpected end of multipart data"))?;
-        let gate = Arc::new(HeaderGate::default());
-        let mut form = Multipart::new(data_stream(body, deadline, gate.clone(), max), boundary);
-        loop {
-            gate.watch();
-            let next = form.next_field().await.map_err(parse_error)?;
-            gate.unwatch();
-            let Some(mut field) = next else { break };
-            run.part(&mut field, &up).await?;
-            // What a part leaves unread is read here, not by the next `next_field`.
-            while field.chunk().await.map_err(parse_error)?.is_some() {}
-        }
-    }
-    if !up.config.empty && run.files == 0 {
-        return Err(client_error("File missing in the request"));
-    }
-    if run.files == 0 && run.has_field {
-        run.spawn(&up, merged(&Map::new(), up.params, &run.fields), None);
-    }
-    while let Some(done) = run.calls.join_next().await {
-        run.record(Some(done), &up)?;
-    }
-    let mut data: Vec<Value> = run.results.into_iter().flatten().collect();
-    let single = run.files == 1 && up.config.limits.files == Some(1);
-    Ok(match data.len() {
-        1 if single => data.remove(0),
-        _ => Value::Array(data),
-    })
+    answer
 }
 
 #[derive(Default)]
@@ -479,6 +458,62 @@ struct Part {
 }
 
 impl Run {
+    async fn read(
+        &mut self,
+        up: &Upload<'_>,
+        headers: &HeaderMap,
+        body: Option<Incoming>,
+        deadline: Option<Instant>,
+    ) -> Result<Value, Error> {
+        let max = up.config.limits.body_size.unwrap_or(u64::MAX);
+        let announced = headers
+            .get(CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok());
+        if announced.is_some_and(|n| n > max) {
+            return Err(payload_too_large(None));
+        }
+        if is_urlencoded(headers) {
+            // busboy reads urlencoded forms too; a route body parser may have read the body first.
+            if let Some(body) = body {
+                self.fields = url_fields(body, up.config, deadline, max).await?;
+                self.has_field = !self.fields.is_empty();
+            }
+        } else {
+            let boundary = boundary(headers)?;
+            let body = body.ok_or_else(|| plain_error("Unexpected end of multipart data"))?;
+            let gate = Arc::new(HeaderGate::default());
+            let mut form = Multipart::new(data_stream(body, deadline, gate.clone(), max), boundary);
+            loop {
+                gate.watch();
+                let next = form.next_field().await.map_err(parse_error)?;
+                gate.unwatch();
+                let Some(mut field) = next else { break };
+                self.part(&mut field, up).await?;
+                // What a part leaves unread is read here, not by the next `next_field`.
+                while field.chunk().await.map_err(parse_error)?.is_some() {}
+            }
+        }
+        if !up.config.empty && self.files == 0 {
+            return Err(client_error("File missing in the request"));
+        }
+        if self.files == 0 && self.has_field {
+            self.spawn(up, merged(&Map::new(), up.params, &self.fields), None);
+        }
+        while let Some(done) = self.calls.join_next().await {
+            self.record(Some(done), up)?;
+        }
+        let mut data: Vec<Value> = std::mem::take(&mut self.results)
+            .into_iter()
+            .flatten()
+            .collect();
+        let single = self.files == 1 && up.config.limits.files == Some(1);
+        Ok(match data.len() {
+            1 if single => data.remove(0),
+            _ => Value::Array(data),
+        })
+    }
+
     async fn part(&mut self, field: &mut Field<'_>, up: &Upload<'_>) -> Result<(), Error> {
         let limits = &up.config.limits;
         self.parts += 1;
@@ -541,6 +576,22 @@ impl Run {
         put("$encoding", Some(&part.encoding));
         put("$mimetype", Some(&part.mime));
         self.spawn(up, merged(&head, up.params, &self.fields), Some(stream));
+        let copied = self.copy_file(field, &part, &tx, up).await;
+        if let Err(err) = &copied {
+            // Else dropping the sender would end a cut file as a whole one. Not awaited: an
+            // action that does not read must not hold up the answer.
+            tokio::spawn(tx.fail(err.clone()));
+        }
+        copied
+    }
+
+    async fn copy_file(
+        &mut self,
+        field: &mut Field<'_>,
+        part: &Part,
+        tx: &StreamSender,
+        up: &Upload<'_>,
+    ) -> Result<(), Error> {
         let max = up.config.limits.file_size.unwrap_or(MAX_FILE_SIZE);
         let mut size = 0u64;
         loop {
@@ -554,11 +605,7 @@ impl Run {
             let chunk = match chunk {
                 Ok(Some(chunk)) => chunk,
                 Ok(None) => return Ok(()),
-                Err(err) => {
-                    let err = parse_error(err);
-                    tx.clone().fail(err.clone()).await;
-                    return Err(err);
-                }
+                Err(err) => return Err(parse_error(err)),
             };
             size += chunk.len() as u64;
             let over = size > max;
@@ -566,7 +613,7 @@ impl Run {
                 true => chunk.len() - (size - max) as usize,
                 false => chunk.len(),
             };
-            self.send(&tx, chunk.slice(..keep), up).await?;
+            self.send(tx, chunk.slice(..keep), up).await?;
             if over {
                 let mut data = Map::new();
                 data.insert("fieldname".into(), json!(part.name));
@@ -579,9 +626,7 @@ impl Run {
                     .on_file_size_limit
                     .as_ref()
                     .and_then(|h| (h.0)(&data));
-                let err = hooked.unwrap_or_else(|| payload_too_large(Some(Value::Object(data))));
-                tx.fail(err.clone()).await;
-                return Err(err);
+                return Err(hooked.unwrap_or_else(|| payload_too_large(Some(Value::Object(data)))));
             }
         }
     }
