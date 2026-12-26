@@ -261,12 +261,22 @@ impl Inner {
     /// A connection to use, `clean` false until an operation of the pool says it ended well.
     async fn lease(self: &Arc<Self>) -> Result<PoolConn, Error> {
         let deadline = TokioInstant::now() + self.acquire_timeout;
-        timeout_at(deadline, self.lease_by(deadline))
+        // Why the server did not take a new connection, if that is what the wait was for.
+        let mut refused = None;
+        let leased = timeout_at(deadline, self.lease_by(deadline, &mut refused))
             .await
-            .unwrap_or(Err(Error::PoolTimedOut))
+            .unwrap_or(Err(Error::PoolTimedOut));
+        if let (Err(Error::PoolTimedOut), Some(why)) = (&leased, refused) {
+            self.watch.down(&why);
+        }
+        leased
     }
 
-    async fn lease_by(self: &Arc<Self>, deadline: TokioInstant) -> Result<PoolConn, Error> {
+    async fn lease_by(
+        self: &Arc<Self>,
+        deadline: TokioInstant,
+        refused: &mut Option<String>,
+    ) -> Result<PoolConn, Error> {
         if self.closed.load(Acquire) {
             return Err(Error::PoolClosed);
         }
@@ -297,12 +307,16 @@ impl Inner {
             }
             return Ok(PoolConn::new(slot, permit, self.clone()));
         }
-        let slot = self.open(deadline).await?;
+        let slot = self.open(deadline, refused).await?;
         Ok(PoolConn::new(slot, permit, self.clone()))
     }
 
     /// A new connection, waiting for a server that refuses connections while it starts.
-    async fn open(self: &Arc<Self>, deadline: TokioInstant) -> Result<Slot, Error> {
+    async fn open(
+        self: &Arc<Self>,
+        deadline: TokioInstant,
+        refused: &mut Option<String>,
+    ) -> Result<Slot, Error> {
         // Counted from now, and uncounted when this returns without a connection.
         let count = Counted::new(self);
         let mut wait = Duration::from_millis(10);
@@ -323,8 +337,12 @@ impl Inner {
                     });
                 }
                 // The same errors sqlx keeps trying on: the server is starting up.
-                Ok(Err(Error::Io(e))) if e.kind() == std::io::ErrorKind::ConnectionRefused => {}
-                Ok(Err(Error::Database(e))) if e.is_transient_in_connect_phase() => {}
+                Ok(Err(Error::Io(e))) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                    *refused = Some(e.to_string());
+                }
+                Ok(Err(Error::Database(e))) if e.is_transient_in_connect_phase() => {
+                    *refused = Some(e.to_string());
+                }
                 Ok(Err(err)) => return Err(err),
                 Err(_) => return Err(Error::PoolTimedOut),
             }
@@ -505,7 +523,7 @@ async fn upkeep(pool: Weak<Inner>) {
                 break;
             };
             let deadline = TokioInstant::now() + pool.acquire_timeout;
-            match pool.open(deadline).await {
+            match pool.open(deadline, &mut None).await {
                 Ok(slot) => {
                     pool.give_back(slot);
                     drop(permit);
