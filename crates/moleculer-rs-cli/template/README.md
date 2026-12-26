@@ -1,6 +1,6 @@
 # __NAME__
 
-A [moleculer-rs](https://github.com/hotdream1990/moleculer-rs) project. No server is needed to start it:
+A [moleculer-rs](https://moleculer-rs.dev/getting-started/quick-start/) project. No server is needed to start it:
 
 ```sh
 cargo run
@@ -21,7 +21,7 @@ The page reads `/~node`, which answers only this machine at `localhost`, and onl
 
 ## Settings
 
-Environment variables, among them `PORT` (3000), `LOGLEVEL` (`info`) and `TRANSPORTER` (none). With a transporter, processes find each other:
+Environment variables, among them `PORT` (3000), `LOGLEVEL` (`info`) and `TRANSPORTER` (none). With a transporter, processes find each other, Moleculer JS nodes too:
 
 ```sh
 docker run -d -p 4222:4222 nats
@@ -29,4 +29,4 @@ TRANSPORTER=nats://127.0.0.1:4222 cargo run
 mol call greeter.welcome '{"name":"Ann"}'   # from another terminal: cargo install moleculer-rs-cli
 ```
 
-[All the variables](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/environment-variables.md)
+[All the variables](https://moleculer-rs.dev/reference/environment-variables/)

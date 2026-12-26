@@ -29,6 +29,7 @@ header { background: var(--field); color: var(--on-field); }
 header .wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 28px; padding-block: 12px; }
 header strong { font-size: 18px; }
 nav { display: flex; flex-wrap: wrap; gap: 4px; margin-left: -12px; }
+header .docs { color: inherit; font-weight: 600; margin-left: auto; padding: 10px 0; }
 nav button { color: inherit; background: none; padding: 0 12px; }
 nav button:hover { background: var(--field-deep); }
 nav button[aria-current] { background: var(--on-field); color: #8c2d10; }
@@ -94,6 +95,10 @@ label { display: grid; gap: 4px; font-size: 14px; color: var(--soft); }
 .answer p { margin: 20px 0 4px; }
 pre { background: var(--panel); border-radius: 8px; padding: 14px 16px; margin: 8px 0 0; overflow: auto; max-height: 420px; white-space: pre-wrap; }
 
+.kind { display: inline-block; font-weight: 600; font-size: 14px; padding: 2px 10px; border-radius: 6px; background: var(--panel); border: 1px solid var(--soft); white-space: nowrap; }
+.kind.rust { background: #a83a18; border-color: #a83a18; color: #ffffff; }
+.kind.js { background: var(--sun); border-color: var(--sun); color: #3a1206; }
+
 .scroll { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 12px 16px 12px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -103,6 +108,7 @@ footer { border-top: 1px solid var(--line); font-size: 15px; }
 footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; padding-block: 20px; }
 
 @media (max-width: 760px) {
+  header nav { order: 1; width: 100%; }
   .hero .wrap { grid-template-columns: minmax(0, 1fr); padding-block: 16px 24px; }
   .hero svg { max-width: 440px; margin: 0 auto; }
   section { padding: 32px 0; }
