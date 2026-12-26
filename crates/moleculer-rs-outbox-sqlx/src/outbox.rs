@@ -61,7 +61,7 @@ impl Outbox {
         self
     }
 
-    /// Creates the table and its index if they are not there; call it once the pool is open, or
+    /// Creates the table and its indexes if they are not there; call it once the pool is open, or
     /// create them in a migration.
     pub async fn ensure_table(&self) -> Result<()> {
         let Some(payload) = &self.cols.payload else {
@@ -101,6 +101,10 @@ impl Outbox {
             "CREATE INDEX IF NOT EXISTS {index}_due ON {t} ({}) WHERE {} = 'pending'",
             c.next_attempt_at, c.status
         );
+        let sending = format!(
+            "CREATE INDEX IF NOT EXISTS {index}_sending ON {t} ({}) WHERE {} = 'sending'",
+            c.next_attempt_at, c.status
+        );
         // One node at a time: two `CREATE TABLE IF NOT EXISTS` at once can fail on a new database.
         let mut tx = self.pg.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
@@ -112,10 +116,12 @@ impl Outbox {
             .execute(&mut *tx)
             .await
             .map_db()?;
-        sqlx::query(sqlx::AssertSqlSafe(due.as_str()))
-            .execute(&mut *tx)
-            .await
-            .map_db()?;
+        for index in [&due, &sending] {
+            sqlx::query(sqlx::AssertSqlSafe(index.as_str()))
+                .execute(&mut *tx)
+                .await
+                .map_db()?;
+        }
         tx.commit().await
     }
 

@@ -1,8 +1,12 @@
 //! A transactional outbox for [moleculer-rs](https://github.com/hotdream1990/moleculer-rs) in
 //! Postgres. A service writes a message in the same transaction as its data; a worker delivers
-//! the message after the commit and retries it until it is delivered. Nothing is sent for a
-//! transaction that rolls back, and nothing is lost when the process stops between the commit
-//! and the delivery.
+//! the message after the commit and retries it when the delivery fails. Nothing is sent for a
+//! transaction that rolls back, and a message is not lost when the process stops between the
+//! commit and the delivery. Delivery is at least once: a handler can get a message again.
+//!
+//! What "delivered" means is what the handler of the topic did. With
+//! [`Worker::emit_events`] it means the event was published, not that somebody processed it; when
+//! that must be certain, use [`Worker::topic`] and make a `call` in the handler.
 //!
 //! It is a crate of its own: add `moleculer-rs-outbox-sqlx` next to `moleculer-rs` and
 //! `use moleculer_rs_outbox_sqlx`.
@@ -41,6 +45,7 @@ mod columns;
 mod delivery;
 mod outbox;
 mod requeue;
+mod settle;
 mod worker;
 
 pub use columns::{Columns, IdType};
