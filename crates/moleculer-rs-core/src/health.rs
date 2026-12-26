@@ -38,9 +38,11 @@ pub(crate) fn status() -> Value {
     let percent = free.zip(total).map(|(f, t)| f as f64 * 100.0 / t as f64);
     let uptime =
         read("/proc/uptime").and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok());
-    let rss = read("/proc/self/statm")
-        .and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok())
-        .map(|pages| pages * 4096);
+    // In KiB, so right whatever the page size.
+    let rss = read("/proc/self/status").and_then(|s| {
+        let line = s.lines().find(|l| l.starts_with("VmRSS:"))?;
+        Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? * 1024)
+    });
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
