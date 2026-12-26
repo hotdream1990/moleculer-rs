@@ -79,7 +79,7 @@ async function home() {
     "What it reports": [
       ["Metrics", onOff(o.metrics), "METRICS_ENABLED=true"],
       ["Tracing", onOff(o.tracing), "TRACING_ENABLED=true"],
-      ["Log level", set(o.logLevel, "info"), "LOGLEVEL=debug"],
+      ["Log level", set(o.logLevel, "Off"), "LOGLEVEL=debug"],
     ],
   };
   const row = ([name, [value, state], variable]) =>
@@ -95,7 +95,8 @@ async function home() {
         el("h1", {}, "Your project is running"),
         el("p", {}, `${count(list.length, "service")} and ${count(actions.length, "action")} on ${count(everyNode.filter((n) => n.available).length, "node")}.`),
         hello(list)),
-      molecule(o.nodeID, list))),
+      el("div", {}, molecule(o.nodeID, list),
+        list.length > DRAWN ? el("p", { className: "more" }, el("a", { href: "#Services" }, `${list.length - DRAWN} more`)) : null))),
     section(
       el("p", { className: "lead" }, "To change a setting, start the project with the variable under its name, for example ", el("code", {}, "LOGLEVEL=debug cargo run"), "."),
       el("div", { className: "groups" }, ...Object.entries(groups).map(([name, rows]) =>
@@ -128,10 +129,14 @@ function hello(list) {
   return el("div", {}, el("form", { className: "hello", onsubmit: send }, input, el("button", {}, "Call greeter")), said);
 }
 
-// The node with its services around it, and the actions of each: hollow when only another node has it.
+// How many services the drawing has room for.
+const DRAWN = 6;
+
+// The node with its services around it: hollow when only another node has it. The actions of each
+// are dots, which a drawing with many services has no room for.
 function molecule(nodeID, list) {
-  const [cx, cy, most] = [0, 0, 6];
-  const shown = list.slice(0, most);
+  const [cx, cy] = [0, 0];
+  const shown = list.slice(0, DRAWN);
   // The corners of the drawing, so that it fills its place however few services there are.
   const box = [-60, -60, 60, 60];
   const reach = (x, y, r) => [x - r, y - r, x + r, y + r].forEach((v, i) => { box[i] = i < 2 ? Math.min(box[i], v) : Math.max(box[i], v); });
@@ -144,7 +149,7 @@ function molecule(nodeID, list) {
     const far = service.nodes.includes(nodeID) ? "" : " far";
     line(cx, cy, x, y, "bond");
     reach(x, y, 48);
-    const actions = Object.keys(service.actions).slice(0, 7);
+    const actions = shown.length > 4 ? [] : Object.keys(service.actions).slice(0, 7);
     actions.forEach((name, k) => {
       const at = angle + (k - (actions.length - 1) / 2) * 0.62;
       const [ax, ay] = [x + 74 * Math.cos(at), y + 74 * Math.sin(at)];

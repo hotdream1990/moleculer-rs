@@ -43,6 +43,8 @@ input { font: inherit; width: 100%; min-height: 44px; padding: 0 12px; color: va
 .hero .wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 24px 48px; align-items: center; padding-block: 24px 48px; }
 .hero h1 { font-size: clamp(34px, 5vw, 52px); line-height: 1.05; margin: 0 0 12px; text-wrap: balance; }
 .hero p { margin: 0; max-width: 46ch; }
+.hero .more { text-align: center; max-width: none; margin-top: 8px; }
+.hero .more a { color: inherit; font-weight: 600; }
 .hero svg { display: block; width: 100%; height: auto; max-height: 420px; }
 .hello { display: flex; gap: 8px; margin-top: 28px; max-width: 420px; }
 .hello input { flex: 1; border-color: transparent; background: #ffffff; color: #231714; }
