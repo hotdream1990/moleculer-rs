@@ -13,6 +13,10 @@
 //! 5 GB that way: a larger object, sent with a multipart upload, cannot be copied or renamed by
 //! this crate, so upload it to the key it is to keep.
 //!
+//! [`S3Storage::new`] takes an endpoint and an access key. For an IAM role, a session token or
+//! the rest of the AWS credential chain, build a client (with `aws-config`) and give it to
+//! [`S3Storage::from_client`].
+//!
 //! ```no_run
 //! use std::{sync::Arc, time::Duration};
 //! use moleculer_rs_storage::Storage;
@@ -32,6 +36,8 @@
 //! # Ok(())
 //! # }
 //! ```
+
+pub use aws_sdk_s3;
 
 mod error;
 mod options;
