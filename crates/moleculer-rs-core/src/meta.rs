@@ -134,7 +134,9 @@ impl Meta {
             .unwrap_or_default()
     }
 
-    /// Returns a copy of the value.
+    /// Returns a copy of the value. A `null` is `Some(Value::Null)`, not `None` (the web
+    /// gateway sets `user` so when `authentication` returns no user): test with
+    /// `meta.get("user").filter(|user| !user.is_null())`.
     pub fn get(&self, key: &str) -> Option<Value> {
         self.lock().get(key).cloned()
     }
