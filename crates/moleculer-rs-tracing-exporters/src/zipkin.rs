@@ -46,8 +46,8 @@ impl ZipkinExporter {
     }
 
     /// Base URL of the Zipkin server. Default: `$ZIPKIN_URL` or `http://localhost:9411`.
-    pub fn base_url(mut self, base_url: &str) -> Self {
-        self.url = url(base_url);
+    pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.url = url(&base_url.into());
         self
     }
 

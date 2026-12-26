@@ -43,8 +43,8 @@ impl NewRelicExporter {
     }
 
     /// Base URL of the NewRelic trace API.
-    pub fn base_url(mut self, base_url: &str) -> Self {
-        self.url = format!("{base_url}/trace/v1");
+    pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.url = format!("{}/trace/v1", base_url.into());
         self
     }
 
