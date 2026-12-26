@@ -2958,7 +2958,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",
@@ -3015,7 +3015,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-jobs"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "fastrand",
  "moleculer-rs-core",
@@ -3025,7 +3025,7 @@ dependencies = [
 
 [[package]]
 name = "moleculer-rs-jobs-sqlx"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "moleculer-rs-core",
  "moleculer-rs-jobs",

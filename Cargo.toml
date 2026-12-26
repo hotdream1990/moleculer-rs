@@ -10,7 +10,7 @@ authors = ["moleculer-rs contributors"]
 repository = "https://github.com/hotdream1990/moleculer-rs"
 
 [workspace.dependencies]
-moleculer-rs-core = { path = "crates/moleculer-rs-core", version = "1", default-features = false }
+moleculer-rs-core = { path = "crates/moleculer-rs-core", version = "1.2", default-features = false }
 moleculer-rs-macros = { path = "crates/moleculer-rs-macros", version = "1.2" }
 moleculer-rs-discoverer-etcd = { path = "crates/moleculer-rs-discoverer-etcd", version = "0.7" }
 moleculer-rs-cacher-redis = { path = "crates/moleculer-rs-cacher-redis", version = "0.7" }
@@ -30,8 +30,8 @@ moleculer-rs-cron-sqlx = { path = "crates/moleculer-rs-cron-sqlx", version = "0.
 moleculer-rs-outbox-sqlx = { path = "crates/moleculer-rs-outbox-sqlx", version = "0.7" }
 moleculer-rs-mail = { path = "crates/moleculer-rs-mail", version = "0.3" }
 moleculer-rs-storage = { path = "crates/moleculer-rs-storage", version = "0.3" }
-moleculer-rs-jobs = { path = "crates/moleculer-rs-jobs", version = "0.4" }
-moleculer-rs-jobs-sqlx = { path = "crates/moleculer-rs-jobs-sqlx", version = "0.6" }
+moleculer-rs-jobs = { path = "crates/moleculer-rs-jobs", version = "0.5" }
+moleculer-rs-jobs-sqlx = { path = "crates/moleculer-rs-jobs-sqlx", version = "0.7" }
 moleculer-rs-storage-s3 = { path = "crates/moleculer-rs-storage-s3", version = "0.3" }
 moleculer-rs-transporter-kafka = { path = "crates/moleculer-rs-transporter-kafka", version = "0.7" }
 moleculer-rs-transporter-mqtt = { path = "crates/moleculer-rs-transporter-mqtt", version = "0.7" }
