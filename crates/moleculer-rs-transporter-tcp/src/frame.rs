@@ -122,9 +122,11 @@ async fn read_frame<R: AsyncRead + Unpin>(
         .filter(|len| *len >= HEADER_SIZE)
         .ok_or_else(|| invalid(format!("invalid packet length {len}")))?;
     if max_packet_size > 0 && len > max_packet_size {
-        return Err(invalid(format!(
-            "packet is larger than the max packet size ({len} > {max_packet_size})"
-        )));
+        // Its own kind: the reader reports this one.
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!("packet is larger than the max packet size ({len} > {max_packet_size})"),
+        ));
     }
     let kind = Kind::from_id(header[5])
         .ok_or_else(|| invalid(format!("unsupported packet ID {}", header[5])))?;

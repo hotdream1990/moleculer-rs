@@ -2,7 +2,7 @@
 
 use std::{io, sync::Arc, time::Duration};
 
-use moleculer_rs_core::Incoming;
+use moleculer_rs_core::{Cluster, Incoming};
 use tokio::{
     io::BufReader,
     net::{TcpListener, TcpStream},
@@ -17,6 +17,7 @@ use crate::{
 };
 
 pub(crate) struct Reader {
+    pub cluster: Cluster,
     pub gossip: Gossip,
     pub incoming: Incoming,
     pub max_packet_size: usize,
@@ -98,8 +99,22 @@ impl Reader {
             match read {
                 Ok(Some((kind, data))) => self.dispatch(kind, &data, &remote),
                 Ok(None) => return,
-                Err(err) => return tracing::debug!(%remote, %err, "TCP client dropped"),
+                Err(err) => return self.dropped(&remote, &err),
             }
+        }
+    }
+
+    /// Why a connection is closed. The peer only sees it close, so a packet that this node
+    /// refuses has to show here.
+    fn dropped(&self, remote: &str, err: &io::Error) {
+        match err.kind() {
+            io::ErrorKind::FileTooLarge => {
+                tracing::warn!(%remote, %err, "TCP client dropped, see max_packet_size");
+                let err = format!("TCP: {err}, from {remote}");
+                self.cluster.transporter_error_of("messageTooLarge", &err);
+            }
+            io::ErrorKind::InvalidData => tracing::warn!(%remote, %err, "TCP client dropped"),
+            _ => tracing::debug!(%remote, %err, "TCP client dropped"),
         }
     }
 

@@ -76,7 +76,9 @@ impl Transporter for Tcp {
         let slot = self.running.clone();
         Box::pin(async move {
             let cluster = cluster.ok_or_else(|| Error::server("TCP transporter has no cluster"))?;
-            *lock(&slot) = Some(start(options, cluster, incoming).await?);
+            let started = start(options, cluster.clone(), incoming).await;
+            let running = started.inspect_err(|err| cluster.transporter_error(err))?;
+            *lock(&slot) = Some(running);
             Ok(())
         })
     }
@@ -135,7 +137,7 @@ async fn start(options: TcpOptions, cluster: Cluster, incoming: Incoming) -> Res
         Some(address) if !address.is_empty() => TcpListener::bind((address, port))
             .await
             .map_err(tcp_error)?,
-        _ => match TcpListener::bind(("::", port)).await {
+        _ => match socket::listen_dual_stack(port) {
             Ok(listener) => listener,
             Err(_) => TcpListener::bind(("0.0.0.0", port))
                 .await
@@ -158,6 +160,7 @@ async fn start(options: TcpOptions, cluster: Cluster, incoming: Incoming) -> Res
     ));
     let gossip = Gossip::new(cluster.clone(), writer.clone(), options.max_nodes);
     let reader = Arc::new(Reader {
+        cluster: cluster.clone(),
         gossip: gossip.clone(),
         incoming,
         max_packet_size: options.max_packet_size,
@@ -198,32 +201,36 @@ fn discovery(
         .filter(|group| !group.trim().is_empty())
         .map(ipv4)
         .transpose()?;
-    let interface = match &options.udp_bind_address {
-        Some(address) => ipv4(address)?,
-        None => Ipv4Addr::UNSPECIFIED,
+    let interfaces = match &options.udp_bind_address {
+        Some(address) => vec![ipv4(address)?],
+        None => udp::interfaces(),
     };
-    let broadcast = options
-        .udp_broadcast
-        .iter()
-        .map(|address| ipv4(address))
-        .collect::<std::io::Result<Vec<_>>>()?;
     let udp_port = Some(options.udp_port)
         .filter(|port| *port != 0)
         .unwrap_or(4445);
-    let destinations: Vec<SocketAddr> = multicast
+    let at_port = |ip: Ipv4Addr| SocketAddr::from((ip, udp_port));
+    let broadcast = options
+        .udp_broadcast
         .iter()
-        .chain(&broadcast)
-        .map(|ip| SocketAddr::from((*ip, udp_port)))
-        .collect();
-    if destinations.is_empty() {
+        .map(|address| ipv4(address).map(at_port))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let socket = udp::bind(udp_port)?;
+    let interfaces = match multicast {
+        Some(group) => udp::join(&socket, group, interfaces, options.udp_multicast_ttl),
+        None => Vec::new(),
+    };
+    let multicast = multicast.filter(|_| !interfaces.is_empty()).map(at_port);
+    if multicast.is_none() && broadcast.is_empty() {
         return Err(std::io::Error::other(
-            "neither a multicast group nor a broadcast address is set",
+            "no usable multicast group or broadcast address",
         ));
     }
     Ok(udp::Discovery {
-        socket: udp::bind(udp_port, multicast, interface, options.udp_multicast_ttl)?,
+        socket,
         cluster,
-        destinations,
+        multicast,
+        interfaces,
+        broadcast,
         tcp_port,
         period: options.udp_period.max(Duration::from_secs(1)),
         max_announcements: options.udp_max_discovery,

@@ -2,24 +2,18 @@
 
 use std::{
     io,
-    net::{Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     time::Duration,
 };
 
 use moleculer_rs_core::Cluster;
-use socket2::{Domain, Protocol, Socket, Type};
+use socket2::{Domain, Protocol, SockRef, Socket, Type};
 use tokio::{net::UdpSocket, sync::watch, time::Instant};
 
 use crate::peers::{has_room, valid_endpoint};
 
-/// Binds the discovery socket and joins the multicast group, on the `interface` of this
-/// machine (`0.0.0.0` is the default one). Several nodes can share the port.
-pub(crate) fn bind(
-    port: u16,
-    multicast: Option<Ipv4Addr>,
-    interface: Ipv4Addr,
-    ttl: u32,
-) -> io::Result<UdpSocket> {
+/// Binds the discovery socket. Several nodes can share the port.
+pub(crate) fn bind(port: u16) -> io::Result<UdpSocket> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     socket.set_reuse_address(true)?;
     #[cfg(all(unix, not(any(target_os = "solaris", target_os = "illumos"))))]
@@ -27,22 +21,68 @@ pub(crate) fn bind(
     socket.set_nonblocking(true)?;
     socket.set_broadcast(true)?;
     socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into())?;
-    if let Some(group) = multicast {
-        socket.join_multicast_v4(&group, &interface)?;
-        if !interface.is_unspecified() {
-            socket.set_multicast_if_v4(&interface)?;
-        }
-        socket.set_multicast_ttl_v4(ttl)?;
-        socket.set_multicast_loop_v4(true)?;
-    }
     UdpSocket::from_std(socket.into())
+}
+
+/// The IPv4 addresses of this machine to use for multicast, as Moleculer does: all of them,
+/// without loopback. `0.0.0.0` (the default interface) when none is found.
+pub(crate) fn interfaces() -> Vec<Ipv4Addr> {
+    let found = if_addrs::get_if_addrs()
+        .inspect_err(|err| tracing::warn!(%err, "unable to list the network interfaces"))
+        .unwrap_or_default();
+    let mut list: Vec<Ipv4Addr> = found
+        .iter()
+        .filter(|interface| !interface.is_loopback())
+        .filter_map(|interface| match interface.ip() {
+            IpAddr::V4(ip) => Some(ip),
+            IpAddr::V6(_) => None,
+        })
+        .collect();
+    if list.is_empty() {
+        list.push(Ipv4Addr::UNSPECIFIED);
+    }
+    list
+}
+
+/// Joins `group` on each of the `interfaces` and returns those where that worked.
+pub(crate) fn join(
+    socket: &UdpSocket,
+    group: Ipv4Addr,
+    interfaces: Vec<Ipv4Addr>,
+    ttl: u32,
+) -> Vec<Ipv4Addr> {
+    let options = SockRef::from(socket);
+    if let Err(err) = options
+        .set_multicast_ttl_v4(ttl)
+        .and_then(|()| options.set_multicast_loop_v4(true))
+    {
+        tracing::warn!(%err, "unable to set the multicast options");
+    }
+    let joined: Vec<Ipv4Addr> = interfaces
+        .into_iter()
+        .filter(|interface| {
+            let joined = socket.join_multicast_v4(group, *interface);
+            if let Err(err) = &joined {
+                tracing::debug!(%interface, %err, "unable to join the multicast group");
+            }
+            joined.is_ok()
+        })
+        .collect();
+    if joined.is_empty() {
+        tracing::warn!(%group, "unable to join the multicast group, not using multicast");
+    }
+    joined
 }
 
 pub(crate) struct Discovery {
     pub socket: UdpSocket,
     pub cluster: Cluster,
-    /// The multicast group and the broadcast addresses, with the UDP port.
-    pub destinations: Vec<SocketAddr>,
+    /// The multicast group, with the UDP port; `None` when not used.
+    pub multicast: Option<SocketAddr>,
+    /// The interfaces the group is sent on.
+    pub interfaces: Vec<Ipv4Addr>,
+    /// The broadcast addresses, with the UDP port.
+    pub broadcast: Vec<SocketAddr>,
     pub tcp_port: u16,
     pub period: Duration,
     /// How many times to announce this node; `0` means no limit.
@@ -69,14 +109,34 @@ impl Discovery {
                     announced = announced.saturating_add(1);
                     let done = self.max_announcements > 0 && announced >= self.max_announcements;
                     next = (!done).then(|| Instant::now() + self.period);
-                    for destination in &self.destinations {
-                        if let Err(err) = self.socket.send_to(message.as_bytes(), destination).await {
-                            tracing::warn!(%destination, %err, "discovery packet broadcast error");
-                        }
-                    }
+                    self.announce(message.as_bytes()).await;
                 }
                 _ = shutdown.changed() => break,
             }
+        }
+    }
+
+    async fn announce(&self, message: &[u8]) {
+        if let Some(group) = self.multicast {
+            for interface in &self.interfaces {
+                // `0.0.0.0` stands for the default interface, which the socket already uses.
+                if !interface.is_unspecified()
+                    && let Err(err) = SockRef::from(&self.socket).set_multicast_if_v4(interface)
+                {
+                    tracing::warn!(%interface, %err, "unable to use the multicast interface");
+                    continue;
+                }
+                self.send(message, group).await;
+            }
+        }
+        for &address in &self.broadcast {
+            self.send(message, address).await;
+        }
+    }
+
+    async fn send(&self, message: &[u8], destination: SocketAddr) {
+        if let Err(err) = self.socket.send_to(message, destination).await {
+            tracing::warn!(%destination, %err, "discovery packet broadcast error");
         }
     }
 

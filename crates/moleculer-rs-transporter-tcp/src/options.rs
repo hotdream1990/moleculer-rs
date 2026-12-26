@@ -38,7 +38,7 @@ pub struct TcpOptions {
     pub udp_multicast: String,
     /// Time to live of the multicast packets.
     pub udp_multicast_ttl: u32,
-    /// IPv4 address of the network interface for multicast; the default one when `None`.
+    /// IPv4 address of the network interface for multicast; all but loopback when `None`.
     pub udp_bind_address: Option<String>,
     /// Broadcast addresses to announce this node to, e.g. `192.168.1.255`. None by default.
     pub udp_broadcast: Vec<String>,
@@ -146,8 +146,8 @@ impl TcpOptions {
         self
     }
 
-    /// Sets the IPv4 address of the network interface for multicast. Default: the default
-    /// interface.
+    /// Sets the IPv4 address of the network interface for multicast. Default: every IPv4
+    /// interface except loopback.
     #[must_use]
     pub fn udp_bind_address(mut self, address: impl Into<String>) -> Self {
         self.udp_bind_address = Some(address.into());

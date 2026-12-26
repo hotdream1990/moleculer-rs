@@ -28,6 +28,9 @@ use crate::{
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long `close` waits, over all connections, for the packets being written.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// The least time a peer gets to take a packet before its connection counts as dead.
 const MIN_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -177,6 +180,10 @@ impl Writer {
             self.cluster.disconnected(node_id);
             return Err(err);
         }
+        // `close` gave up waiting for this write.
+        if self.closed.load(Ordering::SeqCst) {
+            *guard = None;
+        }
         drop(guard);
         if fresh {
             self.manage_connections().await;
@@ -261,15 +268,19 @@ impl Writer {
         }
     }
 
-    /// Closes every connection.
+    /// Closes every connection. One that is still being written to after `CLOSE_TIMEOUT` is
+    /// closed by its sender.
     pub async fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         let slots: Vec<_> = {
             let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
             slots.drain().map(|(_, slot)| slot).collect()
         };
+        let deadline = tokio::time::Instant::now() + CLOSE_TIMEOUT;
         for slot in slots {
-            slot.conn.lock().await.take();
+            if let Ok(mut conn) = tokio::time::timeout_at(deadline, slot.conn.lock()).await {
+                conn.take();
+            }
         }
     }
 }
