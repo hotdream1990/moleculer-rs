@@ -4,6 +4,7 @@ use moleculer_rs_core::Error;
 
 use crate::{
     alias_spec::AliasSpec,
+    errors::plain_error,
     errors::type_error,
     multipart::BusboyConfig,
     pattern::{PathToRegexpOptions, Pattern},
@@ -202,7 +203,11 @@ fn from_spec(
     spec: &AliasSpec,
 ) -> Result<(), Error> {
     if key.starts_with("REST ") {
-        let action = spec.action.as_deref().unwrap_or_default();
+        let Some(action) = spec.action.as_deref() else {
+            return Err(plain_error(&format!(
+                "The `{key}` alias needs the name of a service, not a function"
+            )));
+        };
         let only_except = (spec.only.as_deref(), spec.except.as_deref());
         return rest_aliases(out, scope, key, action, only_except);
     }
