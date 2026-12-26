@@ -6,7 +6,7 @@ use moleculer_rs_core::{Error, Value};
 
 use super::Gateway;
 use crate::{
-    router::{Register, Router},
+    router::{Config, Register, Router},
     settings::RouteConfig,
 };
 
@@ -21,7 +21,7 @@ impl Gateway {
 
     /// Whether any route builds its aliases from the actions' `rest` property.
     pub(crate) fn has_auto_aliases(&self) -> bool {
-        self.configs().iter().any(|r| r.auto_aliases)
+        self.configs().iter().any(|c| c.route.auto_aliases)
     }
 
     /// The error that stopped the routes of the settings from being compiled, if any.
@@ -29,7 +29,7 @@ impl Gateway {
         self.init_error.as_ref()
     }
 
-    fn configs(&self) -> RwLockReadGuard<'_, Vec<RouteConfig>> {
+    fn configs(&self) -> RwLockReadGuard<'_, Vec<Config>> {
         self.configs.read().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -50,21 +50,24 @@ impl Gateway {
     pub(crate) fn add_route(&self, cfg: RouteConfig, to_bottom: bool) -> Result<(), Error> {
         let mut configs = self.configs.write().unwrap_or_else(|e| e.into_inner());
         let mut next = configs.clone();
-        let same = |r: &RouteConfig| match (&r.name, &cfg.name) {
+        // A route that is added or replaced starts its counters over; the others keep theirs.
+        let new = Config::new(cfg, &self.settings);
+        let cfg = &new.route;
+        let same = |c: &Config| match (&c.route.name, &cfg.name) {
             (Some(a), Some(b)) => a == b,
-            _ => r.path == cfg.path,
+            _ => c.route.path == cfg.path,
         };
         let at = match next.iter().position(same) {
             Some(i) => {
-                next[i] = cfg;
+                next[i] = new;
                 i
             }
             None if to_bottom => {
-                next.push(cfg);
+                next.push(new);
                 next.len() - 1
             }
             None => {
-                next.insert(0, cfg);
+                next.insert(0, new);
                 0
             }
         };
@@ -78,9 +81,9 @@ impl Gateway {
     /// `removeRoute`: by name when given, else by path. Tells whether a route was removed.
     pub(crate) fn remove_route(&self, name: Option<&str>, path: Option<&str>) -> bool {
         let mut configs = self.configs.write().unwrap_or_else(|e| e.into_inner());
-        let found = configs.iter().position(|r| match name {
-            Some(n) => r.name.as_deref() == Some(n),
-            None => path == Some(r.path.as_str()),
+        let found = configs.iter().position(|c| match name {
+            Some(n) => c.route.name.as_deref() == Some(n),
+            None => path == Some(c.route.path.as_str()),
         });
         let Some(i) = found else { return false };
         configs.remove(i);
