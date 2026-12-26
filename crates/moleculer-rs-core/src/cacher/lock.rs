@@ -21,8 +21,11 @@ pub(crate) const DEFAULT_LOCK_TTL: Duration = Duration::from_secs(15);
 pub struct LockOptions {
     /// The lock is skipped when `false`.
     pub enabled: bool,
-    /// How long the lock is held at most. Default: 15 seconds. In `INFO` it is milliseconds
-    /// (`lock.ttl: 15000`), as Moleculer reads it.
+    /// A distributed cacher (Redis) expires the lock after this long, and a call waits for it
+    /// no longer. The memory cachers ignore it, as Moleculer's do: the lock is held until the
+    /// call that took it ends. A background refresh (`stale_time`) is cancelled after this long
+    /// with any cacher, and the cached entry stays. Default: 15 seconds. In `INFO` it is
+    /// milliseconds (`lock.ttl: 15000`), as Moleculer reads it.
     pub ttl: Option<Duration>,
     /// A cached entry with less time left than this is refreshed in the background.
     /// Needs a cacher that knows the remaining TTL. In `INFO` it is seconds (`staleTime`).
@@ -46,7 +49,7 @@ impl LockOptions {
         self
     }
 
-    /// Sets how long the lock is held at most. Default: 15 seconds.
+    /// Sets the time to live of the lock, see [`ttl`](field@Self::ttl). Default: 15 seconds.
     pub fn ttl(mut self, ttl: Duration) -> Self {
         self.ttl = Some(ttl);
         self

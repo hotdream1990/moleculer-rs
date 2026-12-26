@@ -184,7 +184,12 @@ async fn refresh(
         return;
     };
     let meta = ctx.meta.clone();
-    match next(ctx).await {
+    // Bounded: a handler that hangs here has no request timeout, and would keep the lock.
+    let Ok(result) = tokio::time::timeout(lock_ttl, next(ctx)).await else {
+        tracing::warn!(%key, "cache refresh timed out");
+        return;
+    };
+    match result {
         // Now answered with a stream: the old entry must not stand in for it.
         Ok(_) if meta.has_reply() => {
             let _ = cacher.del(&[&key]).await;
