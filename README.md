@@ -20,7 +20,94 @@ moleculer-rs is an independent Rust implementation of the Moleculer microservice
 - **Compatible** with Moleculer 0.15 (protocol v5) and 0.14 (protocol v4): add Rust services to a running cluster one at a time, or build a new cluster without Node.js. See Compatibility below.
 - **Small footprint**: low memory, fast startup, a single binary.
 - **Modular**: compile only the transporters and features you enable.
-- **Typed**: action params and responses are checked at compile time.
+- **Typed**: a handler can take its params as a Rust struct and return one; params that do not fit are refused before the handler runs.
+
+## Quick start
+
+One process, no server to run:
+
+```sh
+cargo new math && cd math
+```
+
+```toml
+# Cargo.toml
+[dependencies]
+moleculer-rs = { version = "1", features = ["logging"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+```rust,ignore
+// src/main.rs
+use moleculer_rs::{init_logging, prelude::*};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct AddParams {
+    a: i64,
+    b: i64,
+}
+
+struct Math;
+
+#[service(name = "math")]
+impl Math {
+    #[action]
+    async fn add(&self, _ctx: Context, p: AddParams) -> Result<i64> {
+        Ok(p.a + p.b)
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    init_logging()?; // without it, errors of the background work are not shown
+    let broker = ServiceBroker::builder().service(Math).build();
+    broker.start().await?;
+    println!("1 + 2 = {}", broker.call("math.add", json!({ "a": 1, "b": 2 })).await?);
+    broker.run().await // until Ctrl+C or SIGTERM
+}
+```
+
+`cargo run` prints `1 + 2 = 3`. `cargo install moleculer-rs-cli && mol init my-service` writes a project for you.
+
+### Several nodes
+
+Nodes find each other through a transporter. With a NATS server (`docker run -p 4222:4222 nats`), give the builder one; a second process with the same transporter can call `math.add` (`broker.wait_for_services(&["math"], ..)` waits until it is there).
+
+```rust,no_run
+use moleculer_rs::prelude::*;
+
+struct Math;
+
+#[service(name = "math")]
+impl Math {
+    #[action(params = r#"{ "a": "number", "b": "number" }"#)]
+    async fn add(&self, ctx: Context) -> Result<f64> {
+        Ok(ctx.params["a"].as_f64().unwrap_or(0.0) + ctx.params["b"].as_f64().unwrap_or(0.0))
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let broker = ServiceBroker::builder()
+        .transporter(moleculer_rs::nats::Nats::new("nats://127.0.0.1:4222"))
+        .service(Math)
+        .build();
+    broker.run().await
+}
+```
+
+More in [examples](https://github.com/hotdream1990/moleculer-rs/tree/main/crates/moleculer-rs/examples).
+
+## Guides
+
+- [Calling actions](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/calling-actions.md): typed params and results, timeouts, retries, meta, streams, cache
+- [Errors](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/errors.md)
+- [Hooks and middlewares](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/middleware-and-hooks.md)
+- [Testing services](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/testing-services.md)
+- [Deployment](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/deployment.md)
+- [Differences from Moleculer JS](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/differences-from-moleculer-js.md), [replacing a JS service](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/replacing-a-js-service.md)
 
 ## Compatibility
 
@@ -38,7 +125,7 @@ A cluster that mixes 0.14 and 0.15 nodes needs the version check off on every no
 - **Namespaces**: several projects can share one transporter without seeing each other.
 - **Discovery**: through the transporter, or through Redis or etcd3 keys like Moleculer's discoverers (`RedisDiscoverer`, or `EtcdDiscoverer` of `moleculer-rs-discoverer-etcd`, which needs `protoc` to build).
 - **Fault tolerance**: timeouts, retries, circuit breaker, bulkhead, fallbacks, a limit on waiting requests, graceful stop; per broker or per action (bulkhead also per event handler), and published so Moleculer callers follow an action's retry policy and circuit breaker.
-- **Caching**: memory, LRU and Redis (cluster too, crate `moleculer-rs-cacher-redis`) cachers with Moleculer's cache keys and locks, and a condition per call (`cache(enabled = ..)`). [Event names](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#event-names), [cleaning after a write](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#cleaning-after-a-write).
+- **Caching**: memory, LRU and Redis (cluster too, crate `moleculer-rs-cacher-redis`) cachers with Moleculer's cache keys and locks, and a condition per call (`cache(enabled = ..)`). A cached action on a broker without a cacher just runs. [Event names](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#event-names), [cleaning after a write](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#cleaning-after-a-write).
 - **Configuration at run time**: `BrokerBuilder::from_env()` reads the variables of `moleculer-runner` (`NODEID`, `TRANSPORTER` as a URL such as `nats://host:4222`, `SERIALIZER`, `CACHER` and more) and `MOL_<PATH>` for any option; `MOLECULER_CONFIG` loads a JSON file with Moleculer's names. One binary runs with another transporter, cacher or limits without a rebuild. **[All the variables and the features they need](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/environment-variables.md)**.
 - **API gateway** (`web` feature): answers as moleculer-web does, with routes, aliases (`REST` too), whitelists, body parsers, file uploads, streamed responses, static files, CORS, rate limits, HTTPS and HTTP/2. [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#api-gateway).
 - **OpenAPI** (`moleculer-rs-openapi`): an OpenAPI 3.1 document and Swagger UI of the HTTP API behind Rust and Node.js gateways, with `openapi` objects in the names of the Node.js package. [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#openapi).
@@ -49,7 +136,19 @@ A cluster that mixes 0.14 and 0.15 nodes needs the version check off on every no
 - **Storage** (`moleculer-rs-storage`, `moleculer-rs-storage-s3`): one trait for files over a local directory or an S3/R2 bucket, with signed and multipart uploads (the S3 one needs Rust 1.94.1). [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#storage).
 - **CLI** (`mol`, crate `moleculer-rs-cli`): joins any cluster to `call`, `emit`, `broadcast`, `ping`, `bench` and list nodes, services, actions and events, one command at a time or at a prompt, like moleculer-repl; `mol init` starts a project.
 - **Streams** (`Stream::channel`; `StreamSender` sends with `send`, or `try_send` from code that cannot wait, and `closed` tells a producer on the reader's node that nobody reads; the protocol cannot cancel a stream of another node; needs `moleculer-rs-core` 1.1), `mcall`, `ping`, internal events and the `$node` service (`list`, `services`, `actions`, `events`, `health`, `options`, `metrics`).
-- **Observability**: metrics (Prometheus, Console, CSV, StatsD, Datadog), tracing (Zipkin, NewRelic, Datadog and an OpenTelemetry bridge whose IDs match the Moleculer Jaeger exporter, so mixed traces join), and logs through `tracing` with `RUST_LOG` levels per module. [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#observability).
+- **Observability**: metrics (Prometheus, Console, CSV, StatsD, Datadog), tracing (Zipkin, NewRelic, Datadog and an OpenTelemetry bridge whose IDs match the Moleculer Jaeger exporter, so mixed traces join), and logs through `tracing` with `RUST_LOG` levels per module. The `Datadog` tracing exporter is Moleculer's `DatadogSimple`; there is no Jaeger exporter (use the bridge). [Details](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#observability).
+
+### Features of `moleculer-rs`
+
+| Feature | Adds |
+| --- | --- |
+| `macros`, `nats`, `simd-json` (default) | `#[service]`, the NATS transporter, faster JSON reading |
+| `web` | the API gateway (`moleculer_rs::web`) |
+| `redis`, `redis-tls`, `tcp` | the Redis and TCP transporters |
+| `compression`, `encryption` | wrappers in `moleculer_rs::transmit`; set in code, no environment variable turns them on |
+| `msgpack`, `cbor` | more serializers |
+| `logging` | `init_logging` |
+| `mqtt`, `amqp`, `amqp10`, `kafka` (each with `-tls`), `redis-cacher`, `etcd`, `metrics-reporters`, `prometheus`, `tracing-exporters` | let `from_env` use the plugin crates below |
 
 ### Plugin crates
 
@@ -76,34 +175,7 @@ use moleculer_rs_transporter_kafka::Kafka;
 let broker = ServiceBroker::builder().transporter(Kafka::new("kafka://127.0.0.1:9092"));
 ```
 
-Coming from 0.13: drop the feature, add the crate, and change `moleculer_rs::kafka` to `moleculer_rs_transporter_kafka` (the same for the others; `redis_cacher` is `moleculer_rs_cacher_redis`, `reporters` is `moleculer_rs_metrics_reporters`, `prometheus` is `moleculer_rs_metrics_prometheus`, `etcd` is `moleculer_rs_discoverer_etcd`). `BrokerBuilder::from_env()` and `transporter_from_url` make the MQTT, AMQP or Kafka transporter, the Redis cacher and the other plugins of the variables when `moleculer-rs` has their [feature](docs/features-in-detail.md#configuration-at-run-time).
-
-```rust,no_run
-use moleculer_rs::prelude::*;
-
-struct Math;
-
-#[service(name = "math")]
-impl Math {
-    #[action(params = r#"{ "a": "number", "b": "number" }"#)]
-    async fn add(&self, ctx: Context) -> Result<f64> {
-        Ok(ctx.params["a"].as_f64().unwrap_or(0.0) + ctx.params["b"].as_f64().unwrap_or(0.0))
-    }
-}
-
-#[tokio::main]
-async fn main() -> Result<()> {
-    let broker = ServiceBroker::builder()
-        .transporter(moleculer_rs::nats::Nats::new("nats://127.0.0.1:4222"))
-        .service(Math)
-        .build();
-    broker.start().await?;
-    println!("{}", broker.call("math.add", json!({ "a": 1, "b": 2 })).await?);
-    broker.stop().await
-}
-```
-
-More in [examples](https://github.com/hotdream1990/moleculer-rs/tree/main/crates/moleculer-rs/examples).
+Coming from 0.13: drop the feature, add the crate, and change `moleculer_rs::kafka` to `moleculer_rs_transporter_kafka` (the same for the others; `redis_cacher` is `moleculer_rs_cacher_redis`, `reporters` is `moleculer_rs_metrics_reporters`, `prometheus` is `moleculer_rs_metrics_prometheus`, `etcd` is `moleculer_rs_discoverer_etcd`). `BrokerBuilder::from_env()` and `transporter_from_url` make the MQTT, AMQP or Kafka transporter, the Redis cacher and the other plugins of the variables when `moleculer-rs` has their [feature](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/features-in-detail.md#configuration-at-run-time).
 
 ## Performance
 

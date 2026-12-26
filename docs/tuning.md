@@ -2,8 +2,7 @@
 
 What costs CPU in a moleculer-rs service, and how to cut it. Figures are CPU time per request, measured on a
 service that answers a call with 12 rows of JSON, over Redis and NATS, on Linux in Docker with the service held to
-2 CPUs (median of two runs; a loaded host moves absolute numbers, so read them as ratios). "Moleculer JS" is
-Moleculer 0.14 on Node.js 22 doing the same work.
+2 CPUs (median of two runs; a loaded host moves absolute numbers, so read them as ratios).
 
 ## Pick the runtime for how you deploy
 
