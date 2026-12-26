@@ -4,6 +4,24 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [1.4.0](https://github.com/hotdream1990/moleculer-rs/compare/v1.3.1...v1.4.0) - 2026-12-26
+
+### Added
+
+- *(moleculer-rs)* implement Debug for AnyTransporter
+
+### Fixed
+
+- *(moleculer-rs)* keep options set in code when variables change one field
+
+### Other
+
+- trace IDs across nodes, CI badge and TLS of the TRANSPORTER variable
+- *(moleculer-rs)* show the signatures of the methods of #[service]
+- add a quick start without a server and how-to pages
+- how a producer learns that a stream is not read
+- a changelog in every crate
+
 ## [1.3.1](https://github.com/hotdream1990/moleculer-rs/compare/v1.3.0...v1.3.1) - 2026-12-24
 
 ### Fixed

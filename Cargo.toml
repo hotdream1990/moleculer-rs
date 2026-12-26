@@ -15,12 +15,12 @@ moleculer-rs-macros = { path = "crates/moleculer-rs-macros", version = "1.2" }
 moleculer-rs-discoverer-etcd = { path = "crates/moleculer-rs-discoverer-etcd", version = "0.7" }
 moleculer-rs-cacher-redis = { path = "crates/moleculer-rs-cacher-redis", version = "0.7" }
 moleculer-rs-metrics-prometheus = { path = "crates/moleculer-rs-metrics-prometheus", version = "0.8" }
-moleculer-rs-metrics-reporters = { path = "crates/moleculer-rs-metrics-reporters", version = "0.7" }
+moleculer-rs-metrics-reporters = { path = "crates/moleculer-rs-metrics-reporters", version = "0.8" }
 moleculer-rs-tracing-exporters = { path = "crates/moleculer-rs-tracing-exporters", version = "0.7" }
 moleculer-rs-otel = { path = "crates/moleculer-rs-otel", version = "0.8" }
 moleculer-rs-transmit = { path = "crates/moleculer-rs-transmit", version = "1", default-features = false }
-moleculer-rs-transporter-amqp = { path = "crates/moleculer-rs-transporter-amqp", version = "0.7" }
-moleculer-rs-transporter-amqp10 = { path = "crates/moleculer-rs-transporter-amqp10", version = "0.7" }
+moleculer-rs-transporter-amqp = { path = "crates/moleculer-rs-transporter-amqp", version = "0.8" }
+moleculer-rs-transporter-amqp10 = { path = "crates/moleculer-rs-transporter-amqp10", version = "0.8" }
 moleculer-rs-web = { path = "crates/moleculer-rs-web", version = "1" }
 moleculer-rs-openapi = { path = "crates/moleculer-rs-openapi", version = "0.1" }
 moleculer-rs-sqlx = { path = "crates/moleculer-rs-sqlx", version = "0.6" }

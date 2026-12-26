@@ -3,3 +3,20 @@
 All notable changes are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org). Changes not listed here are in the git history.
 
 ## [Unreleased]
+
+## [0.8.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-transporter-amqp-v0.7.0...moleculer-rs-transporter-amqp-v0.8.0) - 2026-12-26
+
+### Added
+
+- Debug for the AMQP transporters, without their URLs
+
+### Fixed
+
+- *(amqp)* keep balanced consumers across failures and reconnects, rebuild a cancelled consumer, and report a failed first connect
+
+### Other
+
+- document every feature on docs.rs
+- a changelog in every crate
+- update the plugin crate docs to the generalised APIs
+- name the plugin crates in their READMEs
