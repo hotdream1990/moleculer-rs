@@ -321,7 +321,11 @@ impl Gateway {
         if merge {
             match parsed {
                 // A Node.js Buffer is merged as its indexes.
-                Some(Value::Object(mut map)) if raw => {
+                Some(Value::Object(mut map))
+                    if raw
+                        && map.get("type").and_then(Value::as_str) == Some("Buffer")
+                        && map.get("data").is_some_and(Value::is_array) =>
+                {
                     if let Some(Value::Array(bytes)) = map.remove("data") {
                         params.extend(
                             bytes
