@@ -32,8 +32,9 @@ const DEFAULT_MAX_PACKET_SIZE: u64 = 16 * 1024 * 1024;
 /// AMQP 1.0 transporter, wire-compatible with the Moleculer JS `Amqp10Transporter`.
 ///
 /// Targeted packets go to a queue named like the topic, broadcasts to the address
-/// `topic://<topic>`, one receiver per node. A request is settled once it is handed to the broker, before its handler
-/// finishes, so it is not redelivered if the node stops while handling it.
+/// `topic://<topic>`, one receiver per node. A request is settled once it is handed to the
+/// broker, before its handler finishes, so it is not redelivered if the node stops while
+/// handling it.
 /// With the `tls` feature `amqps://` and `amqp10s://` URLs connect over TLS.
 pub struct Amqp10 {
     url: String,
@@ -48,6 +49,15 @@ pub struct Amqp10 {
     cluster: Arc<StdMutex<Option<Cluster>>>,
     watcher: Arc<StdMutex<Option<JoinHandle<()>>>>,
     balanced: Arc<Balanced>,
+}
+
+impl std::fmt::Debug for Amqp10 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Amqp10")
+            .field("prefetch", &self.prefetch)
+            .field("max_packet_size", &self.max_packet_size)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The `disable_balancer` queues to receive from, kept apart from the connection that does.
