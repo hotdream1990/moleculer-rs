@@ -12,16 +12,17 @@
 //!   without a zone (`2024-01-05T10:00`) is UTC, where JavaScript uses the server's local time.
 //! - Properties are checked by name, not in declaration order (those with `equal` and `field`
 //!   last), which shows in the order of the errors and in `expected` of `objectStrict`.
-//! - A schema that does not compile does not fail the service: every call of the action fails
-//!   with a `ServiceSchemaError`.
+//! - A schema that does not compile fails [`start`](crate::ServiceBroker::start) and
+//!   [`add_service`](crate::ServiceBroker::add_service) with a `ServiceSchemaError`, where
+//!   Moleculer throws from `createService`.
 
 // Ported from moleculerjs/moleculer src/validators/base.js and fastest-validator 1.19.1: the
 // rules any, string, number, boolean, date, object, array, email, enum, equal, forbidden, uuid,
 // url, multi, record, tuple, mac, luhn, currency and objectID, with `$$type`, `$$root`,
 // `$$strict`, `nullable`, `default`, `label`, custom `messages` and the shorthand strings.
 // `custom` is `any`; `function` fails every value (JSON has no functions) and `class` needs a
-// JS class, so it does not compile. A schema fastest-validator would refuse to compile makes
-// every call of the action fail with a `ServiceSchemaError`, and is logged when it is wrapped.
+// JS class, so it does not compile. A schema fastest-validator would refuse to compile is a
+// `ServiceSchemaError` of the service, and its handler fails every call with it.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -191,33 +192,48 @@ fn is_identifier(s: &str) -> bool {
     chars.next().is_some_and(start) && chars.all(|c| start(c) || c.is_ascii_digit())
 }
 
-/// Checks `ctx.params` against the action's `params` schema before the handler runs.
-pub(crate) fn wrap(handler: ActionHandler, def: &ActionDef) -> ActionHandler {
+/// Checks `ctx.params` against the action's `params` schema before the handler runs. A schema
+/// that does not compile is kept in `invalid`, the first one winning.
+pub(crate) fn wrap(
+    handler: ActionHandler,
+    def: &ActionDef,
+    invalid: &mut Option<Error>,
+) -> ActionHandler {
     match Check::new(def.params.as_ref(), "action", &def.name) {
         Ok(None) => handler,
         Ok(Some(check)) => Arc::new(move |mut ctx| match check.run(&mut ctx) {
             Ok(()) => handler(ctx),
             Err(err) => Box::pin(async move { Err(err) }),
         }),
-        Err(err) => Arc::new(move |_| {
-            let err = err.clone();
-            Box::pin(async move { Err(err) })
-        }),
+        Err(err) => {
+            invalid.get_or_insert_with(|| err.clone());
+            Arc::new(move |_| {
+                let err = err.clone();
+                Box::pin(async move { Err(err) })
+            })
+        }
     }
 }
 
 /// Checks an event's payload against its `params` schema, as Moleculer does for events.
-pub(crate) fn wrap_event(handler: EventHandler, def: &EventDef) -> EventHandler {
+pub(crate) fn wrap_event(
+    handler: EventHandler,
+    def: &EventDef,
+    invalid: &mut Option<Error>,
+) -> EventHandler {
     match Check::new(def.params.as_ref(), "event", &def.name) {
         Ok(None) => handler,
         Ok(Some(check)) => Arc::new(move |mut ctx| match check.run(&mut ctx) {
             Ok(()) => handler(ctx),
             Err(err) => Box::pin(async move { Err(err) }),
         }),
-        Err(err) => Arc::new(move |_| {
-            let err = err.clone();
-            Box::pin(async move { Err(err) })
-        }),
+        Err(err) => {
+            invalid.get_or_insert_with(|| err.clone());
+            Arc::new(move |_| {
+                let err = err.clone();
+                Box::pin(async move { Err(err) })
+            })
+        }
     }
 }
 
@@ -243,8 +259,7 @@ struct Check {
 }
 
 impl Check {
-    /// `Err` is what fastest-validator throws when it compiles the schema: Moleculer fails
-    /// to create the service, so here every call fails with the same error, logged now.
+    /// `Err` is what fastest-validator throws when it compiles the schema.
     fn new(
         schema: Option<&Value>,
         field: &'static str,

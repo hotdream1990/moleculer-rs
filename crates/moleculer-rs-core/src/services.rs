@@ -29,7 +29,8 @@ impl ServiceBroker {
     /// broker runs, and other nodes learn about it from a new INFO.
     ///
     /// Unlike Moleculer, a service with the full name of another one is added too, with a
-    /// warning: the actions and events of both are served.
+    /// warning: the actions and events of both are served. A `params` schema that does not
+    /// compile is a `ServiceSchemaError`, and the service is not added.
     pub async fn add_service(&self, service: impl Into<Service>) -> Result<()> {
         let inner = &self.0;
         let user = inner.user_middlewares;
@@ -40,6 +41,9 @@ impl ServiceBroker {
             user,
             &inner.options,
         ));
+        if let Some(err) = &svc.invalid {
+            return Err(err.clone());
+        }
         // Atomic with the snapshot `start` takes of the services, so none is started twice
         // or missed.
         let (running, stops) = {

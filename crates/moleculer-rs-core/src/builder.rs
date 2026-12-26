@@ -281,7 +281,8 @@ impl BrokerBuilder {
     }
 
     /// Validates action and event params against their `params` schemas. Default: `true`.
-    /// Moleculer's `validator`.
+    /// A schema that does not compile fails [`start`](ServiceBroker::start). Moleculer's
+    /// `validator`.
     pub fn validator(mut self, enabled: bool) -> Self {
         self.options.validator = enabled;
         self
