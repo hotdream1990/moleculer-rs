@@ -4,10 +4,10 @@
 use std::time::Instant;
 
 use http_body_util::BodyExt;
-use hyper::body::{Body, Incoming};
+use hyper::body::Body;
 use moleculer_rs_core::{CallOptions, Context, Error, Stream, StreamSender, Value};
 
-use crate::errors::body_error;
+use crate::{errors::body_error, request_body::RequestBody};
 
 /// Chunks buffered between the socket and the action.
 pub(crate) const STREAM_CAPACITY: usize = 16;
@@ -20,7 +20,7 @@ pub(crate) async fn call_stream(
     action: &str,
     params: Value,
     mut opts: CallOptions,
-    body: Option<Incoming>,
+    body: Option<RequestBody>,
     deadline: Option<Instant>,
 ) -> Result<(Value, Option<Stream>), Error> {
     // A body already read by a body parser leaves an empty stream.
@@ -38,7 +38,7 @@ pub(crate) async fn call_stream(
 
 /// Copies the body into the stream until it ends or the reader is gone; a broken or late body
 /// fails the stream. A closed connection (also when the gateway stops) breaks the body.
-async fn pump(mut body: Incoming, tx: StreamSender, deadline: Option<Instant>) {
+async fn pump(mut body: RequestBody, tx: StreamSender, deadline: Option<Instant>) {
     let failed = match deadline {
         Some(at) => tokio::time::timeout_at(at.into(), copy(&mut body, &tx))
             .await
@@ -53,7 +53,7 @@ async fn pump(mut body: Incoming, tx: StreamSender, deadline: Option<Instant>) {
 }
 
 /// The error of a broken body.
-async fn copy(body: &mut Incoming, tx: &StreamSender) -> Option<Error> {
+async fn copy(body: &mut RequestBody, tx: &StreamSender) -> Option<Error> {
     // A body with a length is complete with its last byte: a client that closes right after
     // it, having the answer already, has not aborted anything.
     while !body.is_end_stream() {
