@@ -16,6 +16,8 @@ use std::{
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
+/// Bound of one change of the balanced receivers on a broker that does not answer.
+const APPLY_TIMEOUT: Duration = Duration::from_secs(30);
 
 use fe2o3_amqp::Session;
 use link::{Consumer, Links, amqp_error};
@@ -30,7 +32,8 @@ const DEFAULT_MAX_PACKET_SIZE: u64 = 16 * 1024 * 1024;
 /// AMQP 1.0 transporter, wire-compatible with the Moleculer JS `Amqp10Transporter`.
 ///
 /// Targeted packets go to a queue named like the topic, broadcasts to the address
-/// `topic://<topic>`, one receiver per node. Requests are settled after they were handled.
+/// `topic://<topic>`, one receiver per node. A request is settled once it is handed to the broker, before its handler
+/// finishes, so it is not redelivered if the node stops while handling it.
 /// With the `tls` feature `amqps://` and `amqp10s://` URLs connect over TLS.
 pub struct Amqp10 {
     url: String,
@@ -44,6 +47,22 @@ pub struct Amqp10 {
     state: Arc<StdMutex<Option<State>>>,
     cluster: Arc<StdMutex<Option<Cluster>>>,
     watcher: Arc<StdMutex<Option<JoinHandle<()>>>>,
+    balanced: Arc<Balanced>,
+}
+
+/// The `disable_balancer` queues to receive from, kept apart from the connection that does.
+#[derive(Default)]
+struct Balanced {
+    /// The latest list the broker asked for, applied again after a reconnect.
+    wanted: StdMutex<Vec<BalancedSubscription>>,
+    /// Held while receivers of the list are started or stopped.
+    apply: Mutex<()>,
+}
+
+impl Balanced {
+    fn wanted(&self) -> std::sync::MutexGuard<'_, Vec<BalancedSubscription>> {
+        self.wanted.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 struct State {
@@ -56,7 +75,6 @@ struct State {
     balanced: Vec<Consumer>,
     /// What to consume again after a reconnect.
     subscriptions: Vec<Subscription>,
-    balanced_subs: Vec<BalancedSubscription>,
 }
 
 /// Where and how to connect.
@@ -89,19 +107,22 @@ impl Amqp10 {
             state: Arc::default(),
             cluster: Arc::default(),
             watcher: Arc::default(),
+            balanced: Arc::default(),
         }
     }
 
-    /// Requests a node handles at once (JS `prefetch`, default 1; 0: library default credit).
+    /// Unsettled requests in flight per receiver (JS `prefetch`, default 1; 0: library default
+    /// credit). It does not bound the handlers running, as a request is settled before its
+    /// handler finishes.
     #[must_use]
     pub fn prefetch(mut self, prefetch: u32) -> Self {
         self.prefetch = prefetch;
         self
     }
 
-    /// Largest incoming message to accept, in bytes (default 16 MiB, `0` means no limit). The
-    /// receivers advertise it and the client library detaches a link that gets a larger
-    /// message; the dropped message is logged at warn and the connection is rebuilt.
+    /// Largest incoming message to accept, in bytes (default 16 MiB, `0` means no limit). A
+    /// larger message is read in full, then rejected (logged at warn), as is one whose body
+    /// cannot be decoded.
     #[must_use]
     pub fn max_packet_size(mut self, bytes: u64) -> Self {
         self.max_packet_size = bytes;
@@ -208,16 +229,9 @@ impl Transporter for Amqp10 {
         let watcher = self.watcher.clone();
         let current = cluster.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let target = self.target(current.as_ref());
+        let balanced = self.balanced.clone();
         Box::pin(async move {
-            let state = match establish(
-                &target,
-                subscriptions,
-                Vec::new(),
-                incoming,
-                current.clone(),
-            )
-            .await
-            {
+            let state = match establish(&target, subscriptions, incoming, current.clone()).await {
                 Ok(state) => state,
                 Err(err) => {
                     if let Some(cluster) = &current {
@@ -228,7 +242,7 @@ impl Transporter for Amqp10 {
             };
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
             // fe2o3 never reconnects: watch the connection and rebuild it, as rhea does in JS.
-            let task = tokio::spawn(watch(target, slot, cluster));
+            let task = tokio::spawn(watch(target, slot, cluster, balanced));
             *watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
             Ok(())
         })
@@ -241,39 +255,37 @@ impl Transporter for Amqp10 {
         subscriptions: Vec<BalancedSubscription>,
     ) -> BoxFuture<Result<()>> {
         let slot = self.state.clone();
+        let balanced = self.balanced.clone();
         let prefetch = self.prefetch;
-        let current = self.state().as_mut().map(|s| {
-            (
-                s.links.clone(),
-                s.incoming.clone(),
-                std::mem::take(&mut s.balanced),
-            )
-        });
+        *balanced.wanted() = subscriptions;
         Box::pin(async move {
+            let _apply = balanced.apply.lock().await;
+            let current = slot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_mut()
+                .map(|s| {
+                    let old = std::mem::take(&mut s.balanced);
+                    (s.links.clone(), s.incoming.clone(), old)
+                });
             let Some((links, incoming, old)) = current else {
                 return Ok(());
             };
-            for consumer in old {
-                consumer.stop().await;
-            }
-            let mut consumers = Vec::with_capacity(subscriptions.len());
-            for BalancedSubscription { topic, kind, .. } in subscriptions.clone() {
-                let credit = if kind == PacketType::Request {
-                    prefetch
-                } else {
-                    0
-                };
-                consumers.push(
-                    links
-                        .consume(topic, kind, true, credit, incoming.clone())
-                        .await?,
-                );
-            }
-            if let Some(state) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                state.balanced = consumers;
-                state.balanced_subs = subscriptions;
-            }
-            Ok(())
+            let wanted = balanced.wanted().clone();
+            let apply = async {
+                for consumer in old {
+                    consumer.stop().await;
+                }
+                consume_balanced(&links, prefetch, &wanted, &incoming, |consumer| {
+                    if let Some(state) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                        state.balanced.push(consumer);
+                    }
+                })
+                .await
+            };
+            tokio::time::timeout(APPLY_TIMEOUT, apply)
+                .await
+                .map_err(|_| Error::server("AMQP 1.0: subscribing timed out"))?
         })
     }
 
@@ -315,23 +327,28 @@ impl Transporter for Amqp10 {
         let state = self.state().take();
         Box::pin(async move {
             if let Some(state) = state {
-                for consumer in state.consumers.into_iter().chain(state.balanced) {
-                    consumer.stop().await;
+                // A broker that does not answer must not hold up the stop of the node.
+                let closing = async {
+                    for consumer in state.consumers.into_iter().chain(state.balanced) {
+                        consumer.stop().await;
+                    }
+                    state.links.close_senders().await;
+                    let _ = state.links.session.lock().await.end().await;
+                    let _ = state.connection.lock().await.close().await;
+                };
+                if tokio::time::timeout(CLOSE_WAIT, closing).await.is_err() {
+                    tracing::warn!("AMQP 1.0 broker did not answer the close");
                 }
-                state.links.close_senders().await;
-                let _ = state.links.session.lock().await.end().await;
-                let _ = state.connection.lock().await.close().await;
             }
             Ok(())
         })
     }
 }
 
-/// Opens the connection and receives from every address.
+/// Opens the connection and receives from the addresses of `subscriptions`.
 async fn establish(
     target: &Target,
     subscriptions: Vec<Subscription>,
-    balanced_subs: Vec<BalancedSubscription>,
     incoming: Incoming,
     cluster: Option<Cluster>,
 ) -> Result<State> {
@@ -363,29 +380,72 @@ async fn establish(
                 .await?,
         );
     }
-    let mut balanced = Vec::with_capacity(balanced_subs.len());
-    for BalancedSubscription { topic, kind, .. } in balanced_subs.clone() {
-        let credit = if kind == PacketType::Request {
-            target.prefetch
-        } else {
-            0
-        };
-        balanced.push(
-            links
-                .consume(topic, kind, true, credit, incoming.clone())
-                .await?,
-        );
-    }
     Ok(State {
         links,
         prefix_len: target.prefix_len,
         connection: Arc::new(Mutex::new(connection)),
         incoming,
         consumers,
-        balanced,
+        balanced: Vec::new(),
         subscriptions,
-        balanced_subs,
     })
+}
+
+/// Starts a settling receiver per balanced queue, handing each to `keep` as soon as it runs.
+async fn consume_balanced(
+    links: &Links,
+    prefetch: u32,
+    subscriptions: &[BalancedSubscription],
+    incoming: &Incoming,
+    mut keep: impl FnMut(Consumer) + Send,
+) -> Result<()> {
+    for BalancedSubscription { topic, kind, .. } in subscriptions {
+        let credit = if *kind == PacketType::Request {
+            prefetch
+        } else {
+            0
+        };
+        let (topic, incoming) = (topic.clone(), incoming.clone());
+        keep(links.consume(topic, *kind, true, credit, incoming).await?);
+    }
+    Ok(())
+}
+
+/// A new connection with every receiver, the balanced ones included.
+async fn rebuild(
+    target: &Target,
+    subscriptions: Vec<Subscription>,
+    incoming: Incoming,
+    cluster: Option<Cluster>,
+    balanced: &Balanced,
+    slot: &StdMutex<Option<State>>,
+) -> Result<()> {
+    let mut state = establish(target, subscriptions, incoming, cluster).await?;
+    // Held until the state is in place, so `subscribe_balanced` works on the old or the new one.
+    let _apply = balanced.apply.lock().await;
+    let wanted = balanced.wanted().clone();
+    let mut consumers = Vec::with_capacity(wanted.len());
+    let consumed = consume_balanced(
+        &state.links,
+        target.prefetch,
+        &wanted,
+        &state.incoming,
+        |c| consumers.push(c),
+    );
+    tokio::time::timeout(APPLY_TIMEOUT, consumed)
+        .await
+        .map_err(|_| Error::server("AMQP 1.0: subscribing timed out"))??;
+    state.balanced = consumers;
+    let old = slot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(state);
+    if let Some(old) = old {
+        // Still open when only a link broke; its receivers stop as `old` drops.
+        let mut connection = old.connection.lock().await;
+        let _ = tokio::time::timeout(CLOSE_WAIT, connection.close()).await;
+    }
+    Ok(())
 }
 
 /// Reports a closed connection and rebuilds it, receivers included, until it works.
@@ -393,6 +453,7 @@ async fn watch(
     target: Target,
     slot: Arc<StdMutex<Option<State>>>,
     cluster: Arc<StdMutex<Option<Cluster>>>,
+    balanced: Arc<Balanced>,
 ) {
     let lock = || slot.lock().unwrap_or_else(|e| e.into_inner());
     loop {
@@ -413,23 +474,14 @@ async fn watch(
         }
         loop {
             tokio::time::sleep(RECONNECT_DELAY).await;
-            let Some((subs, balanced, incoming)) = lock().as_ref().map(|s| {
-                (
-                    s.subscriptions.clone(),
-                    s.balanced_subs.clone(),
-                    s.incoming.clone(),
-                )
-            }) else {
+            let Some((subs, incoming)) = lock()
+                .as_ref()
+                .map(|s| (s.subscriptions.clone(), s.incoming.clone()))
+            else {
                 return;
             };
-            match establish(&target, subs, balanced, incoming, cluster.clone()).await {
-                Ok(state) => {
-                    let old = lock().replace(state);
-                    if let Some(old) = old {
-                        // Still open when only a link broke; its receivers stop as `old` drops.
-                        let mut connection = old.connection.lock().await;
-                        let _ = tokio::time::timeout(CLOSE_WAIT, connection.close()).await;
-                    }
+            match rebuild(&target, subs, incoming, cluster.clone(), &balanced, &slot).await {
+                Ok(()) => {
                     if let Some(cluster) = &cluster {
                         cluster.reconnected();
                     }

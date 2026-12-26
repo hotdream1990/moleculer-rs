@@ -1,7 +1,9 @@
 //! Opens the AMQP connection: plain, or over TLS with the `tls` feature.
 
-use fe2o3_amqp::{Connection, connection::ConnectionHandle};
+use fe2o3_amqp::{Connection, connection::ConnectionHandle, sasl_profile::SaslProfile};
 use moleculer_rs_core::Result;
+use percent_encoding::percent_decode_str;
+use url::Url;
 
 use crate::link::amqp_error;
 
@@ -13,6 +15,19 @@ fn normalize(url: &str) -> String {
         }
     }
     url.to_owned()
+}
+
+/// How long the connection may stay silent before it counts as lost, in milliseconds.
+const IDLE_TIMEOUT_MS: u32 = 60_000;
+
+/// The login of `user:pass@` in a URL, percent-decoded as the library does not do it.
+fn login(url: &Url) -> Option<SaslProfile> {
+    let decode = |text: &str| percent_decode_str(text).decode_utf8_lossy().into_owned();
+    let (user, pass) = (url.username(), url.password()?);
+    (!user.is_empty()).then(|| SaslProfile::Plain {
+        username: decode(user),
+        password: decode(pass),
+    })
 }
 
 /// PEM files of the TLS options (JS `ca`, `cert` and `key`).
@@ -52,11 +67,17 @@ pub async fn open(
             "AMQP 1.0: TLS options are set but the URL is not amqps:// or amqp10s://",
         ));
     }
-    Connection::builder()
+    let mut url = Url::parse(&url).map_err(amqp_error)?;
+    let mut builder = Connection::builder()
         .container_id(container)
-        .open(url.as_str())
-        .await
-        .map_err(amqp_error)
+        .idle_time_out(IDLE_TIMEOUT_MS);
+    if let Some(profile) = login(&url) {
+        builder = builder.sasl_profile(profile);
+        // `open` would replace the profile with the still encoded login of the URL.
+        let _ = url.set_password(None);
+        let _ = url.set_username("");
+    }
+    builder.open(url).await.map_err(amqp_error)
 }
 
 // The ring provider lacks post-quantum groups, which is fine here.
@@ -65,7 +86,7 @@ pub async fn open(
 mod tls {
     use std::{path::Path, sync::Arc};
 
-    use fe2o3_amqp::{Connection, connection::ConnectionHandle, sasl_profile::SaslProfile};
+    use fe2o3_amqp::{Connection, connection::ConnectionHandle};
     use moleculer_rs_core::{Error, Result};
     use tokio::net::TcpStream;
     use tokio_rustls::{
@@ -137,9 +158,10 @@ mod tls {
         // The TLS handshake is done, so AMQP starts as on a plain stream.
         let mut builder = Connection::builder()
             .container_id(container)
+            .idle_time_out(super::IDLE_TIMEOUT_MS)
             .scheme("amqp")
             .hostname(host);
-        if let Ok(profile) = SaslProfile::try_from(&url) {
+        if let Some(profile) = super::login(&url) {
             builder = builder.sasl_profile(profile);
         }
         builder.open_with_stream(stream).await.map_err(amqp_error)

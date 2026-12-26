@@ -13,7 +13,7 @@ repository.workspace = true
 
 [features]
 # `amqps://` and `amqp10s://` URLs (rustls with ring, native roots).
-tls = ["dep:tokio-rustls", "dep:rustls-native-certs", "dep:url"]
+tls = ["dep:tokio-rustls", "dep:rustls-native-certs"]
 
 [dependencies]
 moleculer-rs-core.workspace = true
@@ -22,7 +22,8 @@ tracing.workspace = true
 fe2o3-amqp = "0.18"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
 rustls-native-certs = { version = "0.8", optional = true }
-url = { version = "2", optional = true }
+url = "2"
+percent-encoding = "2"
 
 [package.metadata.docs.rs]
 all-features = true
