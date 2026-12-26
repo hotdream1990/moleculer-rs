@@ -365,13 +365,14 @@ async fn main() -> Result<()> {
             Some(ca) => builder.transporter(Mqtt::new(url).tls_ca_file(ca)),
             None => builder.transporter(Mqtt::new(url)),
         },
+        // The bulkhead checks need several requests of an action at once; the default is one.
         Ok("AMQP") => match tls_ca() {
-            Some(ca) => builder.transporter(Amqp::new(url).tls_ca_file(ca)),
-            None => builder.transporter(Amqp::new(url)),
+            Some(ca) => builder.transporter(Amqp::new(url).prefetch(10).tls_ca_file(ca)),
+            None => builder.transporter(Amqp::new(url).prefetch(10)),
         },
         Ok("AMQP10") => match tls_ca() {
-            Some(ca) => builder.transporter(Amqp10::new(url).tls_ca_file(ca)),
-            None => builder.transporter(Amqp10::new(url)),
+            Some(ca) => builder.transporter(Amqp10::new(url).prefetch(10).tls_ca_file(ca)),
+            None => builder.transporter(Amqp10::new(url).prefetch(10)),
         },
         Ok("Kafka") => match tls_ca() {
             Some(ca) => builder.transporter(Kafka::new(url).tls_ca_file(ca)),
