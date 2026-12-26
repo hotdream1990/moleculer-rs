@@ -3097,7 +3097,6 @@ version = "0.8.0"
 dependencies = [
  "moleculer-rs-core",
  "opentelemetry",
- "serde_json",
 ]
 
 [[package]]
