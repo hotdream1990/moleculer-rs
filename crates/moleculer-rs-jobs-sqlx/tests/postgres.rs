@@ -429,7 +429,17 @@ async fn a_table_of_version_0_1_gets_the_meta_column_and_meta_comes_back_with_th
         json!(null)
     );
 
-    // The same node id starts again: the job it left running comes back through on_orphans with its meta.
+    // The same node id starts again: a job a previous run left running comes back through
+    // on_orphans with its meta, one this process still runs does not.
+    let ghost = NewJob::new("stt")
+        .id("ghost")
+        .owner("cat")
+        .node_id("upgrade-a")
+        .meta(json!({ "quota_id": 8 }));
+    store(&pg, table)
+        .create(&ghost, Limits::default())
+        .await
+        .unwrap();
     let again = Jobs::new(store(&pg, table));
     let log = lost.clone();
     let again = again.on_orphans(move |gone| {
@@ -443,10 +453,8 @@ async fn a_table_of_version_0_1_gets_the_meta_column_and_meta_comes_back_with_th
     let restarted = node("upgrade-a", &again, &pg);
     restarted.start().await.unwrap();
     let seen = lost.lock().unwrap().clone();
-    assert!(
-        seen.contains(&(id.clone(), json!({ "quota_id": 7, "seconds": 90 }))),
-        "{seen:?}"
-    );
+    assert_eq!(seen, [("ghost".to_owned(), json!({ "quota_id": 8 }))]);
+    assert!(jobs.status(&id, "ann").await.unwrap().is_some());
     gate.add_permits(10);
     broker.stop().await.unwrap();
     restarted.stop().await.unwrap();
