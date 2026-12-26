@@ -60,19 +60,17 @@ async function home() {
   const actions = list.flatMap((s) => Object.values(s.actions));
   const onOff = (part) => (part && part.enabled ? ["On", "on"] : ["Off", "off"]);
   const set = (value, none) => (value ? [String(value), ""] : [none, "off"]);
-  // The node may know only that there is one, not which.
-  const which = (value, generic) => (value === generic ? "On" : value);
   // The name, the value and the environment variable that changes it.
   const groups = {
     Cluster: [
       ["Node ID", [o.nodeID, ""], "NODEID=node-1"],
-      ["Transporter", set(which(o.transporter, "Transporter"), "None, one process"), "TRANSPORTER=nats://127.0.0.1:4222"],
+      ["Transporter", set(o.transporter, "None, one process"), "TRANSPORTER=nats://127.0.0.1:4222"],
       ["Namespace", set(o.namespace, "Not set"), "NAMESPACE=dev"],
       ["Serializer", [o.serializer || "JSON", ""], "SERIALIZER=JSON"],
       ["Balancing", [o.registry.strategy, ""], "REGISTRY_STRATEGY=Random"],
     ],
     "Calls and cache": [
-      ["Cache", set(which(o.cacher, "Cacher"), "Off"), "CACHER=Memory"],
+      ["Cache", set(o.cacher, "Off"), "CACHER=Memory"],
       ["Timeout", set(o.requestTimeout && `${o.requestTimeout} ms`, "None"), "REQUESTTIMEOUT=5000"],
       ["Retries", onOff(o.retryPolicy), "RETRYPOLICY_ENABLED=true"],
       ["Circuit breaker", onOff(o.circuitBreaker), "CIRCUITBREAKER_ENABLED=true"],
@@ -258,24 +256,25 @@ function table(head, rows) {
 
 const status = (up) => el("span", { className: up ? "good" : "bad" }, up ? "Online" : "Offline");
 
-// What a node runs. A Rust node publishes the version of `moleculer-rs-core`, which is not the
-// one of the `moleculer-rs` crate in its Cargo.toml.
-function runtime({ type = "", version = "", langVersion = "" }) {
-  const lang = langVersion.replace(/^v/, "");
-  if (type === "rust") return { kind: "rust", name: "moleculer-rs", versions: `core ${version}, Rust ${lang}` };
-  if (type === "nodejs") return { kind: "js", name: "Moleculer JS", versions: `${version}, Node.js ${lang}` };
-  return { kind: "other", name: type || "Unknown", versions: [version, lang].filter(Boolean).join(", ") };
+// What a node runs. A Rust node that does not send `core` gives the version of an internal crate,
+// which nobody installs: it is left out.
+function runtime({ client, protocolVersion }) {
+  const { type = "", version = "", langVersion = "", core } = client || {};
+  const [kind, name, lang] = { rust: ["rust", `moleculer-rs ${core ? version : ""}`, "Rust "], nodejs: ["js", `Moleculer JS ${version}`, "Node.js "] }[type]
+    || ["other", `${type || "Unknown"} ${version}`, ""];
+  const about = [langVersion && lang + langVersion.replace(/^v/, ""), protocolVersion && `protocol v${protocolVersion}`];
+  return { kind, name: name.trim(), about: about.filter(Boolean).join(", ") };
 }
 
 async function nodes() {
   const [list, running] = await Promise.all([info("nodes"), allServices()]);
   list.sort((a, b) => Number(b.local) - Number(a.local) || a.id.localeCompare(b.id));
   const rows = list.map((n) => {
-    const { kind, name, versions } = runtime(n.client || {});
+    const { kind, name, about } = runtime(n);
     const own = running.filter((s) => s.nodes.includes(n.id)).map((s) => s.fullName);
     return [
       el("div", {}, n.id, n.local ? el("div", { className: "soft" }, "this node") : null),
-      el("div", {}, el("span", { className: `kind ${kind}` }, name), el("div", { className: "soft" }, versions)),
+      el("div", {}, el("span", { className: `kind ${kind}` }, name), el("div", { className: "soft" }, about)),
       own.join(", ") || "None",
       el("div", {}, n.hostname || "", el("div", { className: "soft" }, n.ipList?.[0] || "")),
       n.cpu == null ? "Not reported" : `${Math.round(n.cpu)}%`,
