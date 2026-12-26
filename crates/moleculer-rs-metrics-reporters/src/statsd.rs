@@ -1,6 +1,10 @@
 // Ported from moleculerjs/moleculer src/metrics/reporters/statsd.js
 
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
 
 use moleculer_rs_core::{
     BoxFuture, Result, ServiceBroker,
@@ -14,9 +18,11 @@ use crate::common::{Naming, Ticker, js_text, label_text, naming_setters, ordered
 /// Pause between two datagrams of one flush.
 const CHUNK_PAUSE: Duration = Duration::from_millis(100);
 
-/// Sends the metrics to a StatsD server over UDP, as Moleculer's `StatsD` reporter: counters,
-/// gauges and info values once at start, in datagrams of about 1300 bytes. Histograms are not
-/// sent. Add [`interval`](Self::interval) to send them again now and then.
+/// Sends the metrics to a StatsD server over UDP, in datagrams of about 1300 bytes: at start,
+/// then every [`interval`](Self::interval) (5 s) and when the broker stops, only what changed.
+/// A counter is sent as what it grew by, a gauge or info value as it is now, a histogram as its
+/// last observation (`ms`). Moleculer's `StatsD` reporter sends on every change instead; here
+/// nothing is sent while a request is handled.
 pub struct StatsDReporter {
     host: String,
     port: u16,
@@ -25,7 +31,13 @@ pub struct StatsDReporter {
     filter: MetricFilter,
     naming: Naming,
     ticker: Ticker,
+    sent: Sent,
+    /// What `stop` sends for the last time.
+    last: Mutex<Option<Flush>>,
 }
+
+/// What each series had when it was sent: the value, or the count of a histogram.
+type Sent = Arc<Mutex<HashMap<String, Value>>>;
 
 impl Default for StatsDReporter {
     fn default() -> Self {
@@ -33,10 +45,12 @@ impl Default for StatsDReporter {
             host: "localhost".into(),
             port: 8125,
             max_payload_size: 1300,
-            interval: Duration::ZERO,
+            interval: Duration::from_secs(5),
             filter: MetricFilter::default(),
             naming: Naming::default(),
             ticker: Ticker::default(),
+            sent: Sent::default(),
+            last: Mutex::default(),
         }
     }
 }
@@ -65,7 +79,7 @@ impl StatsDReporter {
         self
     }
 
-    /// Sends again every interval; the default is once at start, as in Moleculer.
+    /// Time between two sends. Default: 5 s; zero sends at start only.
     pub fn interval(mut self, interval: Duration) -> Self {
         self.interval = interval;
         self
@@ -88,7 +102,9 @@ impl MetricsReporter for StatsDReporter {
             filter: self.filter.clone(),
             naming: self.naming.clone(),
             registry,
+            sent: self.sent.clone(),
         };
+        *lock(&self.last) = (!self.interval.is_zero()).then_some(flush.clone());
         let again = flush.clone();
         self.ticker.start(self.interval, move || {
             let flush = again.clone();
@@ -100,7 +116,13 @@ impl MetricsReporter for StatsDReporter {
 
     fn stop(&self) -> BoxFuture<Result<()>> {
         self.ticker.stop();
-        Box::pin(async { Ok(()) })
+        let last = lock(&self.last).take();
+        Box::pin(async {
+            if let Some(flush) = last {
+                flush.run().await;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -111,6 +133,11 @@ struct Flush {
     filter: MetricFilter,
     naming: Naming,
     registry: MetricRegistry,
+    sent: Sent,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Flush {
@@ -156,16 +183,30 @@ impl Flush {
     fn lines(&self) -> Vec<String> {
         let list = self.registry.list(&self.filter);
         let mut lines = Vec::new();
+        let mut sent = lock(&self.sent);
         for metric in list.as_array().into_iter().flatten() {
             let name = clean(&self.naming.metric(&js_text(&metric["name"])));
             let tagged = metric["labelNames"]
                 .as_array()
                 .is_some_and(|l| !l.is_empty());
             for item in metric["values"].as_array().into_iter().flatten() {
-                let body = match metric["type"].as_str() {
-                    Some("counter") => format!("{}|c", js_text(&item["value"])),
-                    Some("gauge") => format!("{}|g", js_text(&item["value"])),
-                    Some("info") => match &item["value"] {
+                let kind = metric["type"].as_str();
+                let now = match kind {
+                    Some("histogram") => &item["count"],
+                    _ => &item["value"],
+                };
+                let key = format!("{name}|{}", js_text(&item["key"]));
+                let before = sent.insert(key, now.clone());
+                if before.as_ref() == Some(now) {
+                    continue;
+                }
+                let body = match kind {
+                    Some("counter") => format!("{}|c", growth(before.as_ref(), now)),
+                    Some("gauge") => format!("{}|g", js_text(now)),
+                    Some("histogram") if !item["lastValue"].is_null() => {
+                        format!("{}|ms", js_text(&item["lastValue"]))
+                    }
+                    Some("info") => match now {
                         v @ Value::Number(_) => format!("{}|s", js_text(v)),
                         v => format!("\"{}\"|s", js_text(v).replace(['\n', '\r', '|'], "_")),
                     },
@@ -181,6 +222,14 @@ impl Flush {
         }
         lines
     }
+}
+
+/// What a counter grew by since it was sent; the whole value when it was reset in between.
+fn growth(before: Option<&Value>, now: &Value) -> String {
+    let total = now.as_f64().unwrap_or_default();
+    let old = before.and_then(Value::as_f64).unwrap_or_default();
+    let grown = if total < old { total } else { total - old };
+    js_text(&Value::from(grown))
 }
 
 /// Replaces what StatsD reads as a separator, so a name or label value from another node cannot

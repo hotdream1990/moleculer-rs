@@ -115,9 +115,12 @@ impl Printer {
         }
         let mut parts = vec![format!("Count: {}", js_text(&item["count"]))];
         if let Some(buckets) = item["buckets"].as_object() {
+            // the map is sorted as text: 1, 10, 100, 25
+            let mut buckets = numbered(buckets);
+            buckets.sort_by(|a, b| a.0.total_cmp(&b.0));
             parts.extend(
                 buckets
-                    .iter()
+                    .into_iter()
                     .map(|(b, v)| format!("{b}: {}", dash(v, js_text))),
             );
         }
@@ -131,7 +134,7 @@ impl Printer {
             ] {
                 parts.push(format!("{label}: {}", fixed(&item[key])));
             }
-            let mut quantiles: Vec<(f64, &Value)> = quantiles(found);
+            let mut quantiles: Vec<(f64, &Value)> = numbered(found);
             quantiles.sort_by(|a, b| a.0.total_cmp(&b.0));
             parts.extend(
                 quantiles
@@ -146,8 +149,8 @@ impl Printer {
     }
 }
 
-/// The quantiles of a histogram item, keyed by their number.
-fn quantiles(found: &Map<String, Value>) -> Vec<(f64, &Value)> {
+/// The buckets or quantiles of a histogram item, keyed by their number.
+fn numbered(found: &Map<String, Value>) -> Vec<(f64, &Value)> {
     found
         .iter()
         .filter_map(|(k, v)| k.parse::<f64>().ok().map(|q| (q, v)))

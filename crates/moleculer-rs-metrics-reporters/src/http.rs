@@ -40,14 +40,13 @@ where
     let (tls, rest) = match url.split_once("://") {
         Some(("http", rest)) => (false, rest),
         Some(("https", rest)) => (true, rest),
-        _ => return Err(format!("unsupported URL: {url}")),
+        _ => return Err(format!("unsupported URL: {}", redact(url))),
     };
     let (authority, path) = rest.find('/').map_or((rest, "/"), |i| rest.split_at(i));
     let default_port = if tls { 443 } else { 80 };
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) => (h, p.parse().map_err(|_| format!("bad port in {url}"))?),
-        None => (authority, default_port),
-    };
+    let (host, port) =
+        host_port(authority).ok_or_else(|| format!("bad port in {}", redact(url)))?;
+    let port = port.unwrap_or(default_port);
     let mut lines = String::new();
     let mut has_type = false;
     for (name, value) in headers {
@@ -73,6 +72,29 @@ where
         exchange(connect_tls(host, tcp).await?, &request).await
     } else {
         exchange(tcp, &request).await
+    }
+}
+
+/// The host and port of `host[:port]` or `[ipv6][:port]`, without the brackets.
+fn host_port(authority: &str) -> Option<(&str, Option<u16>)> {
+    if let Some((host, rest)) = authority.strip_prefix('[').and_then(|a| a.split_once(']')) {
+        return match rest.strip_prefix(':') {
+            Some(port) => Some((host, Some(port.parse().ok()?))),
+            None => Some((host, None)),
+        };
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) => Some((host, Some(port.parse().ok()?))),
+        None => Some((authority, None)),
+    }
+}
+
+/// The URL without its user and password, for error messages.
+fn redact(url: &str) -> String {
+    let start = url.find("://").map_or(0, |i| i + 3);
+    match url[start..].rfind('@') {
+        Some(at) => format!("{}***{}", &url[..start], &url[start + at..]),
+        None => url.to_owned(),
     }
 }
 
