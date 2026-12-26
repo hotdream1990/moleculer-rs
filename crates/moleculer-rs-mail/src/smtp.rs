@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{fmt, time::Duration};
 
 use lettre::{
     AsyncSmtpTransport, AsyncTransport, Tokio1Executor,
@@ -27,8 +27,9 @@ pub enum Security {
     None,
 }
 
-/// Where and how to send. Build it with [`new`](Self::new) and the setters.
-#[derive(Debug, Clone)]
+/// Where and how to send. Build it with [`new`](Self::new) and the setters. Its `Debug` leaves the
+/// password out.
+#[derive(Clone)]
 pub struct SmtpOptions {
     host: String,
     port: u16,
@@ -41,6 +42,25 @@ pub struct SmtpOptions {
     connect_to: Option<String>,
     root_certificates: Vec<Vec<u8>>,
     skip_cert_verification: bool,
+}
+
+impl fmt::Debug for SmtpOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let credentials = self.credentials.as_ref().map(|(user, _)| (user, "***"));
+        f.debug_struct("SmtpOptions")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("security", &self.security)
+            .field("credentials", &credentials)
+            .field("from", &self.from)
+            .field("from_name", &self.from_name)
+            .field("reply_to", &self.reply_to)
+            .field("timeout", &self.timeout)
+            .field("connect_to", &self.connect_to)
+            .field("root_certificates", &self.root_certificates.len())
+            .field("skip_cert_verification", &self.skip_cert_verification)
+            .finish()
+    }
 }
 
 impl SmtpOptions {
@@ -211,7 +231,9 @@ impl Smtp {
     /// that cannot be made into a message, `MAIL_REJECTED` (502, not retryable) when the server
     /// refuses it for good, `MAIL_TLS` (502, not retryable) when the connection cannot be
     /// secured (the [`Security`] does not match the port, the server has no STARTTLS, the
-    /// certificate is not accepted), `MAIL_UNAVAILABLE` (503, retryable) when the server cannot
+    /// certificate is not accepted), `MAIL_AUTH` (502, retryable) when the server does not accept
+    /// the user and password or asks for them, so mail that waits is not given up while the
+    /// password is being fixed, `MAIL_UNAVAILABLE` (503, retryable) when the server cannot
     /// be reached, times out or asks to try later.
     pub async fn send(&self, mail: &Mail) -> Result<()> {
         let message = message::build(&self.from, self.reply_to.as_ref(), mail)?;
@@ -230,6 +252,16 @@ impl Smtp {
                     format!("Cannot secure the connection to the mail server: {err}"),
                     502,
                     "MAIL_TLS",
+                )
+            } else if err
+                .status()
+                // Authentication required, mechanism too weak, credentials invalid.
+                .is_some_and(|code| matches!(code.to_string().as_str(), "530" | "534" | "535"))
+            {
+                Error::retryable_error(
+                    format!("The mail server does not accept the credentials: {err}"),
+                    502,
+                    "MAIL_AUTH",
                 )
             } else if err.is_permanent() {
                 Error::new(
