@@ -46,8 +46,9 @@ impl std::fmt::Debug for StatsDReporter {
     }
 }
 
-/// What each series had when it was sent: the value, or the count of a histogram.
-type Sent = Arc<Mutex<HashMap<String, Value>>>;
+/// What each series had when it was sent: the value, or the count of a histogram. Locked for a
+/// whole flush, so `stop` waits for the one under way.
+type Sent = Arc<tokio::sync::Mutex<HashMap<String, Value>>>;
 
 impl Default for StatsDReporter {
     fn default() -> Self {
@@ -118,7 +119,11 @@ impl MetricsReporter for StatsDReporter {
         let again = flush.clone();
         self.ticker.start(self.interval, move || {
             let flush = again.clone();
-            async move { flush.run().await }
+            // A task of its own: stopping the ticker must not cut a flush between datagrams,
+            // as what it has not sent is already counted as sent.
+            async move {
+                let _ = tokio::spawn(async move { flush.run().await }).await;
+            }
         });
         tokio::spawn(async move { flush.run().await });
         Box::pin(async { Ok(()) })
@@ -152,7 +157,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Flush {
     async fn run(&self) {
-        let lines = self.lines();
+        let mut sent = self.sent.lock().await;
+        let lines = self.lines(&mut sent);
         let mut rest = lines.as_slice();
         let mut first = true;
         while !rest.is_empty() {
@@ -190,10 +196,9 @@ impl Flush {
         }
     }
 
-    fn lines(&self) -> Vec<String> {
+    fn lines(&self, sent: &mut HashMap<String, Value>) -> Vec<String> {
         let list = self.registry.list(&self.filter);
         let mut lines = Vec::new();
-        let mut sent = lock(&self.sent);
         for metric in list.as_array().into_iter().flatten() {
             let name = clean(&self.naming.metric(&js_text(&metric["name"])));
             let tagged = metric["labelNames"]
