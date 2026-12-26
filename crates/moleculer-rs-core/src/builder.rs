@@ -45,6 +45,18 @@ pub struct BrokerBuilder {
     error_handler: Option<ErrorHandler>,
 }
 
+impl std::fmt::Debug for BrokerBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrokerBuilder")
+            .field("node_id", &self.options.node_id)
+            .field("namespace", &self.options.namespace)
+            .field("services", &self.services.len())
+            .field("middlewares", &self.middlewares.len())
+            .field("transporter", &self.transporter.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Makes context, event and ping IDs; see [`BrokerBuilder::uid_generator`].
 pub(crate) type UidGenerator = Arc<dyn Fn() -> String + Send + Sync>;
 /// Rebuilds an error received from another node; see [`BrokerBuilder::error_regenerator`].
