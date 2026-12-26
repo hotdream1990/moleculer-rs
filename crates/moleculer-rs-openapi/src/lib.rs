@@ -20,7 +20,8 @@ use std::sync::Arc;
 
 use moleculer_rs_core::{Action, Context, Result, Service, ServiceBroker, Value, json};
 
-const UI_ASSETS: &str = "https://unpkg.com/swagger-ui-dist@5";
+// An exact version, so that a new release does not reach the page by itself.
+const UI_ASSETS: &str = "https://unpkg.com/swagger-ui-dist@5.36.0";
 
 /// The `openapi` service, and the settings of the document.
 #[derive(Debug, Clone)]
