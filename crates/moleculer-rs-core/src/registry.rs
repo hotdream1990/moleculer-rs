@@ -129,7 +129,14 @@ impl<T: Endpoint> EndpointList<T> {
         }
     }
 
-    fn keep_position(&self, old: &Self) {
+    /// What a list has keeps over a change: its round-robin position and, as Moleculer, the
+    /// strategy it was made with, whichever service now comes first.
+    fn keep(&mut self, old: &Self) {
+        if self.strategy != old.strategy {
+            let local = !self.local.is_empty();
+            self._watch = old.strategy.as_ref().and_then(|s| s.watch(local));
+            self.strategy = old.strategy.clone();
+        }
         self.counter
             .store(old.counter.load(Ordering::Relaxed), Ordering::Relaxed);
     }
@@ -278,23 +285,22 @@ impl Registry {
         // than `MAX_EMPTY_LISTS` are kept, so names a peer announces and drops cannot pile up.
         let mut empty = 0;
         for (name, list) in &old.actions {
-            match catalog.actions.get(name) {
-                // The round-robin position survives a change, as the strategy does there.
-                Some(new) => new.keep_position(list),
+            match catalog.actions.get_mut(name) {
+                Some(new) => new.keep(list),
                 None if empty < MAX_EMPTY_LISTS => {
                     empty += 1;
-                    let list = EndpointList::new(name, None, false);
-                    catalog.actions.insert(name.clone(), list);
+                    let empty_list = EndpointList::new(name, list.strategy.clone(), false);
+                    catalog.actions.insert(name.clone(), empty_list);
                 }
                 None => {}
             }
         }
-        let new_lists: NameMap<_, _> = (catalog.events.iter())
+        let old_lists: NameMap<_, _> = (old.events.iter())
             .map(|l| ((&*l.name, &*l.group), l))
             .collect();
-        for old in &old.events {
-            if let Some(new) = new_lists.get(&(&*old.name, &*old.group)) {
-                new.endpoints.keep_position(&old.endpoints);
+        for new in &mut catalog.events {
+            if let Some(old) = old_lists.get(&(&*new.name, &*new.group)) {
+                new.endpoints.keep(&old.endpoints);
             }
         }
         catalog.latency = listed_latency(&catalog);
