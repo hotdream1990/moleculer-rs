@@ -112,8 +112,11 @@ impl Exporter for DatadogSimpleExporter {
                 let body = traces(&spans, &defaults).to_string();
                 let headers: [(&str, &str); 1] = [("Content-Type", "application/json")];
                 match post_json_with_headers(&url, &headers, &body).await {
+                    Ok(status) if status >= 300 => {
+                        tracing::warn!(status, "unable to upload tracing spans to Datadog")
+                    }
                     Ok(status) => {
-                        tracing::info!(
+                        tracing::debug!(
                             status,
                             bytes = body.len(),
                             "tracing spans uploaded to Datadog"
