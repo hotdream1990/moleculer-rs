@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use http_body_util::BodyExt;
-use hyper::body::Incoming;
+use hyper::body::{Body, Incoming};
 use moleculer_rs_core::{CallOptions, Context, Error, Stream, StreamSender, Value};
 
 use crate::errors::body_error;
@@ -30,42 +30,48 @@ pub(crate) async fn call_stream(
     };
     let (tx, stream) = Stream::channel(STREAM_CAPACITY, false);
     opts.stream = Some(stream);
-    let call = ctx.call_with_stream(action, params, opts);
-    let pump = pump(body, tx, deadline);
-    tokio::pin!(call, pump);
-    let mut pumping = true;
-    loop {
-        tokio::select! {
-            result = &mut call => return result,
-            () = &mut pump, if pumping => pumping = false,
-        }
+    // Its own task: the action may answer while the stream is still being read, as with a
+    // reply stream made from it, and the rest of the body must still arrive.
+    tokio::spawn(pump(body, tx, deadline));
+    ctx.call_with_stream(action, params, opts).await
+}
+
+/// Copies the body into the stream until it ends or the reader is gone; a broken or late body
+/// fails the stream. A closed connection (also when the gateway stops) breaks the body.
+async fn pump(mut body: Incoming, tx: StreamSender, deadline: Option<Instant>) {
+    let failed = match deadline {
+        Some(at) => tokio::time::timeout_at(at.into(), copy(&mut body, &tx))
+            .await
+            .unwrap_or_else(|_| Some(body_error("Request Timeout", 408, "request.timeout"))),
+        None => copy(&mut body, &tx).await,
+    };
+    // Frees the connection before waiting for a slow reader to take the error.
+    drop(body);
+    if let Some(err) = failed {
+        tx.fail(err).await;
     }
 }
 
-/// Copies the body into the stream; a broken or late body fails the stream.
-async fn pump(mut body: Incoming, tx: StreamSender, deadline: Option<Instant>) {
-    loop {
-        let next = match deadline {
-            Some(at) => match tokio::time::timeout_at(at.into(), body.frame()).await {
-                Ok(next) => next,
-                Err(_) => {
-                    return tx
-                        .fail(body_error("Request Timeout", 408, "request.timeout"))
-                        .await;
-                }
-            },
-            None => body.frame().await,
+/// The error of a broken body.
+async fn copy(body: &mut Incoming, tx: &StreamSender) -> Option<Error> {
+    // A body with a length is complete with its last byte: a client that closes right after
+    // it, having the answer already, has not aborted anything.
+    while !body.is_end_stream() {
+        let next = tokio::select! {
+            next = body.frame() => next,
+            () = tx.closed() => return None,
         };
         match next {
-            None => return,
+            None => return None,
             Some(Ok(frame)) => {
                 if let Ok(data) = frame.into_data()
                     && tx.send(data.to_vec()).await.is_err()
                 {
-                    return;
+                    return None;
                 }
             }
-            Some(Err(_)) => return tx.fail(Error::server("request aborted")).await,
+            Some(Err(_)) => return Some(Error::server("request aborted")),
         }
     }
+    None
 }
