@@ -15,4 +15,8 @@ let options = TcpOptions::default()
 let transporter = Tcp::new(options);
 ```
 
+UDP multicast goes out on every IPv4 interface except loopback; `udp_bind_address` picks one.
+
+A packet above `max_packet_size` (default 1 MiB) closes the connection: the receiving node logs a warning and emits `$transporter.error` of type `messageTooLarge`, the sender only sees the node disconnect.
+
 Internal crate of [moleculer-rs](https://github.com/hotdream1990/moleculer-rs). Depend on `moleculer-rs` instead.
