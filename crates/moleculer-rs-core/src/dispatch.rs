@@ -126,7 +126,14 @@ pub(crate) fn spawn_calls<C: Caller>(
 
 /// Runs the calls together and returns every outcome, in order.
 pub(crate) async fn settle<C: Caller>(caller: &C, calls: Vec<Call>) -> Vec<Result<Value>> {
-    let start = |(action, params, opts): Call| caller.call_def(action, params, opts);
+    let start = |(action, params, opts): Call| {
+        let call = caller.call_def(action, params, opts);
+        async move {
+            CatchPanic(std::pin::pin!(call))
+                .await
+                .unwrap_or_else(|payload| Err(panicked(payload)))
+        }
+    };
     join_all(calls.into_iter().map(start)).await
 }
 
@@ -152,7 +159,9 @@ pub(crate) async fn keyed_settled<C: Caller>(
 }
 
 impl ServiceBroker {
-    /// Calls an action. The endpoint is picked right away; await the result.
+    /// Calls an action. The endpoint is picked right away; await the result. A handler of this
+    /// node that panics unwinds into the caller's task; [`mcall`](Self::mcall) and
+    /// [`mcall_settled`](Self::mcall_settled) turn it into an error.
     pub fn call<'a>(
         &'a self,
         action: &'a str,
@@ -247,7 +256,9 @@ impl ServiceBroker {
         keyed_settled(self, keys, calls).await
     }
 
-    /// Emits a balanced event: one handler per group receives it.
+    /// Emits a balanced event: one handler per group receives it. When a single handler of
+    /// this node takes the event, its panic unwinds into the emitter's task; several are
+    /// guarded from each other.
     pub async fn emit(&self, event: &str, data: impl Into<Value>) -> Result<()> {
         self.event_inner(
             event,
@@ -432,7 +443,8 @@ fn swallow(err: Error, throw: bool) -> Result<()> {
 
 /// Calls the local handlers of `endpoints`, each with its own copy of `base`, and logs their
 /// errors; returns the first one. `remote` is for events that came from another node: even a
-/// lone handler gets a new context ID, and a handler that panics fails alone.
+/// lone handler gets a new context ID and is guarded against panics. Several handlers are
+/// always guarded, so one that panics fails alone.
 pub(crate) async fn deliver_local(
     base: Context,
     endpoints: &[Arc<EventEndpoint>],
@@ -464,10 +476,9 @@ pub(crate) async fn deliver_local(
         let mut ctx = base.clone();
         ctx.id = ctx.broker.uid();
         ctx.service = Some(ep.def.service.clone());
-        Some(match remote {
-            false => handler(ctx),
-            true => guarded_event(handler, ctx),
-        })
+        // Guarded wherever the event came from: a panic must not take the other handlers with
+        // it, nor reach the emitter.
+        Some(guarded_event(handler, ctx))
     });
     let mut first = Ok(());
     for err in join_all(deliveries)

@@ -2,11 +2,12 @@
 
 use std::sync::Arc;
 
+use futures_util::future::join_all;
 use serde_json::Map;
 
 use super::Transit;
 use crate::{
-    Context, EventInfo, EventType, Meta, Result, ServiceBroker,
+    BoxFuture, Context, EventInfo, EventType, Meta, Result, ServiceBroker,
     dispatch::deliver_local,
     packets::{EventPacket, PacketType},
     registry::EventEndpoint,
@@ -86,17 +87,20 @@ impl ServiceBroker {
             };
             targets[i].1.push(ep.def.group.to_string());
         }
-        for (node_id, groups) in targets {
+        let send = |(node_id, groups): (Arc<str>, Vec<String>)| {
             let groups = match broadcast {
                 true => Some(event.groups.clone()).filter(|g| !g.is_empty()),
                 false => Some(groups),
             };
             let packet = self.event_packet(transit, base, groups, broadcast);
-            transit
-                .publish(PacketType::Event, Some(&node_id), &packet)
-                .await?;
+            transit.send(PacketType::Event, Some(&node_id), &packet)
+        };
+        if targets.len() == 1
+            && let Some(target) = targets.pop()
+        {
+            return send(target)?.await;
         }
-        Ok(())
+        send_all(targets.into_iter().map(send).collect()).await
     }
 
     /// The `EVENT` packet of an event context.
@@ -131,4 +135,11 @@ impl ServiceBroker {
             need_ack: None,
         }
     }
+}
+
+/// Awaits the sends together, so a node that fails or hangs does not keep the others from
+/// their packet; returns the first error.
+pub(super) async fn send_all(sends: Vec<Result<BoxFuture<Result<()>>>>) -> Result<()> {
+    let sends = sends.into_iter().map(|send| async move { send?.await });
+    join_all(sends).await.into_iter().collect()
 }

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use super::Transit;
+use super::{Transit, events::send_all};
 use crate::{
     BalancedSubscription, Context, Result, ServiceBroker,
     packets::{PacketType, ServiceInfo},
@@ -51,12 +51,12 @@ impl ServiceBroker {
         let (Some(transit), Some(event)) = (self.transit(), &base.event) else {
             return Ok(());
         };
-        for group in groups {
+        let send = |group: String| {
             let topic =
                 transit.balanced_topic(PacketType::Event, &format!("{group}.{}", event.name));
             let packet = self.event_packet(transit, base, Some(vec![group]), false);
-            transit.send_on(topic, PacketType::Event, &packet)?.await?;
-        }
-        Ok(())
+            transit.send_on(topic, PacketType::Event, &packet)
+        };
+        send_all(groups.into_iter().map(send).collect()).await
     }
 }
