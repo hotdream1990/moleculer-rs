@@ -2965,6 +2965,7 @@ dependencies = [
  "sonic-rs",
  "tokio",
  "tracing",
+ "unicode-properties",
  "uuid",
 ]
 

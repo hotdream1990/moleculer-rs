@@ -3,7 +3,8 @@
 // (code points with `u`), case folding, classes, groups, named and numbered back references,
 // lookahead and lookbehind, greedy and lazy quantifiers. A match attempt stops after a budget
 // of steps (see `regex_exec.rs`), so a pattern like `^(a+)+$` cannot hold a thread for long.
-// `\p{..}` knows only a few properties; the `v` flag has no set notation.
+// `\p{..}` knows the General_Category values and a few binary properties, no scripts; the `v`
+// flag has no set notation.
 
 use super::regex_class::{Class, Mode, canon};
 use super::regex_parse::{Node, nullable, parse};

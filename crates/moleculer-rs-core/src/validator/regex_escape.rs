@@ -211,7 +211,14 @@ impl Parser {
             .filter_map(|c| char::from_u32(*c))
             .collect();
         self.pos += end + 1;
-        Ok(Item::Prop(Prop::named(&name).ok_or_else(bad)?, negated))
+        let prop = Prop::named(&name).ok_or_else(|| {
+            format!(
+                "Invalid property name: \\p{{{name}}} is not supported, only the General_Category \
+                 values and Any, ASCII, Assigned, Alphabetic, Uppercase, Lowercase and \
+                 White_Space; write other sets, such as a script, as code point ranges"
+            )
+        })?;
+        Ok(Item::Prop(prop, negated))
     }
 
     /// After `[`.
