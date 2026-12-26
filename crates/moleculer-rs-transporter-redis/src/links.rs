@@ -24,7 +24,9 @@ use tokio::{
 };
 
 use crate::{
-    publisher::{ANSWER_TIMEOUT, Conn, PING_EVERY, Publisher, Source, unanswering},
+    publisher::{
+        ANSWER_TIMEOUT, CONNECT_TIMEOUT, Conn, PING_EVERY, Publisher, Source, unanswering,
+    },
     redis_error,
 };
 
@@ -45,7 +47,15 @@ pub(crate) struct Link {
     pub reader: JoinHandle<()>,
 }
 
+/// A `$transporter.error` with the JS error `type`.
+fn report(attached: &Attached, kind: &str, err: &dyn std::fmt::Display) {
+    if let Some(cluster) = attached.get() {
+        cluster.transporter_error_of(kind, err);
+    }
+}
+
 fn lost(attached: &Attached) {
+    report(attached, "consumerError", &"Redis: connection lost");
     if let Some(cluster) = attached.get() {
         cluster.connection_lost();
     }
@@ -65,8 +75,8 @@ fn topics_and_kinds(subs: Vec<Subscription>) -> (Vec<String>, HashMap<String, Pa
     )
 }
 
-/// Whether a message of `size` bytes is over `max` (0: no limit); it is then logged.
-fn too_large(topic: &str, size: usize, max: usize) -> bool {
+/// Whether a message of `size` bytes is over `max` (0: no limit); it is then reported.
+fn too_large(attached: &Attached, topic: &str, size: usize, max: usize) -> bool {
     let over = max > 0 && size > max;
     if over {
         tracing::warn!(
@@ -75,6 +85,8 @@ fn too_large(topic: &str, size: usize, max: usize) -> bool {
             max,
             "Redis message dropped: larger than max_packet_size"
         );
+        let err = format!("message on {topic} dropped: {size} bytes, max_packet_size {max}");
+        report(attached, "messageTooLarge", &err);
     }
     over
 }
@@ -90,10 +102,15 @@ pub(crate) async fn connect_single(
     max_packet_size: usize,
 ) -> Result<Link> {
     let source = Source::Single(Box::new(client.clone()));
-    let publisher = Publisher::new(source.open().await.map_err(redis_error)?);
+    let opened = source.open().await.map_err(redis_error);
+    let publisher =
+        Publisher::new(opened.inspect_err(|err| report(&attached, "publisherError", err))?);
     let (topics, kinds) = topics_and_kinds(subs);
-    let (mut sink, mut messages) = subscribe_single(&client, &topics).await?;
+    let subscribed = subscribe_single(&client, &topics).await;
+    let (mut sink, mut messages) =
+        subscribed.inspect_err(|err| report(&attached, "consumerError", err))?;
     let check = publisher.clone();
+    let on_replace = attached.clone();
     let reading = async move {
         let mut attempt = 0;
         loop {
@@ -107,7 +124,8 @@ pub(crate) async fn connect_single(
                 let Some(msg) = msg else { break };
                 if let Some(kind) = kinds.get(msg.get_channel_name()) {
                     let data = msg.get_payload_bytes();
-                    if !too_large(msg.get_channel_name(), data.len(), max_packet_size) {
+                    let topic = msg.get_channel_name();
+                    if !too_large(&attached, topic, data.len(), max_packet_size) {
                         incoming(*kind, data);
                     }
                 }
@@ -129,16 +147,20 @@ pub(crate) async fn connect_single(
             reconnected(&attached);
         }
     };
-    Ok(spawn(publisher, source, reading))
+    Ok(spawn(publisher, source, on_replace, reading))
 }
 
 /// The task of a link: `reading` beside the replacement of a dead publisher.
 fn spawn(
     publisher: Publisher,
     source: Source,
+    attached: Attached,
     reading: impl Future<Output = ()> + Send + 'static,
 ) -> Link {
-    let keeping = publisher.clone().keep_alive(source);
+    let keeping = publisher.clone().keep_alive(source, move || {
+        let err = "Redis: the publishing connection does not answer";
+        report(&attached, "publisherError", &err);
+    });
     let reader = tokio::spawn(async move {
         tokio::select! {
             () = reading => {}
@@ -189,7 +211,9 @@ pub(crate) fn cluster_builder(
         return Err(redis_error("No nodes defined for cluster"));
     }
     // Without a response timeout a command on a half-open connection waits for ever.
-    let builder = ClusterClientBuilder::new(nodes.to_vec()).response_timeout(ANSWER_TIMEOUT);
+    let builder = ClusterClientBuilder::new(nodes.to_vec())
+        .response_timeout(ANSWER_TIMEOUT)
+        .connection_timeout(CONNECT_TIMEOUT);
     #[cfg(feature = "tls")]
     if let Some(certs) = tls.certs()? {
         if !nodes.iter().all(|n| crate::tls::is_tls_url(n)) {
@@ -213,9 +237,14 @@ pub(crate) async fn connect_cluster(
 ) -> Result<Link> {
     let source = Source::Cluster(Box::new(builder()?.build().map_err(redis_error)?));
     let (topics, kinds) = topics_and_kinds(subs);
-    let (mut sub, mut rx) = subscribe_cluster(builder()?, &topics).await?;
-    let publisher = Publisher::new(source.open().await.map_err(redis_error)?);
+    let subscribed = subscribe_cluster(builder()?, &topics).await;
+    let (mut sub, mut rx) =
+        subscribed.inspect_err(|err| report(&attached, "consumerError", err))?;
+    let opened = source.open().await.map_err(redis_error);
+    let publisher =
+        Publisher::new(opened.inspect_err(|err| report(&attached, "publisherError", err))?);
     let check = publisher.clone();
+    let on_replace = attached.clone();
     let reading = async move {
         // The retries so far, which the restoring future hands back when it is done.
         let mut attempt = 0;
@@ -234,7 +263,7 @@ pub(crate) async fn connect_cluster(
                                         && let Some((topic, kind)) = std::str::from_utf8(channel)
                                             .ok()
                                             .and_then(|c| kinds.get(c).map(|k| (c, k)))
-                                        && !too_large(topic, data.len(), max_packet_size)
+                                        && !too_large(&attached, topic, data.len(), max_packet_size)
                                     {
                                         incoming(*kind, data);
                                     }
@@ -292,7 +321,7 @@ pub(crate) async fn connect_cluster(
             reconnected(&attached);
         }
     };
-    Ok(spawn(publisher, source, reading))
+    Ok(spawn(publisher, source, on_replace, reading))
 }
 
 /// A new subscriber of all topics, with the channel its messages arrive on.
