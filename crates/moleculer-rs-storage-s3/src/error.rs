@@ -16,7 +16,11 @@ where
         SdkError::ServiceError(service) => {
             let code = service.err().code().unwrap_or_default();
             let status = service.raw().status().as_u16();
-            if status == 404 || matches!(code, "NoSuchKey" | "NotFound" | "NoSuchUpload") {
+            if code == "NoSuchBucket" {
+                // A wrong bucket name is a mistake of the setup, not a missing object. The answer
+                // to a `HEAD` has no code, so `head` cannot tell.
+                storage_error(message)
+            } else if status == 404 || matches!(code, "NoSuchKey" | "NotFound" | "NoSuchUpload") {
                 not_found(key)
             } else if status >= 500 || status == 429 {
                 unavailable(message)
