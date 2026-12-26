@@ -41,7 +41,7 @@ pub struct BrokerOptions {
     /// node go to `REQB.<action>` and emits to `EVENTB.<group>.<event>` topics, each served
     /// by one node of a queue group. Local endpoints are still called directly. Every node of
     /// the cluster must use the same setting. Ignored, with a warning, when the transporter
-    /// cannot balance (only NATS and AMQP can).
+    /// cannot balance (only NATS, AMQP and AMQP 1.0 can).
     pub disable_balancer: bool,
     /// Accepts packets of other protocol versions, as Moleculer's `disableVersionCheck`.
     pub disable_version_check: bool,
