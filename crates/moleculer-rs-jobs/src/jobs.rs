@@ -1,12 +1,12 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     future::Future,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use moleculer_rs_core::{BoxFuture, Result, ServiceBroker, Value};
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::{sync::watch, task::JoinHandle, time::Instant};
 
 use crate::{
     context::{JobContext, StopReason},
@@ -15,6 +15,20 @@ use crate::{
 };
 
 type OrphanHook = Arc<dyn Fn(Vec<Job>) -> BoxFuture<()> + Send + Sync>;
+
+/// How long the end of a job is tried to be written while the store fails.
+const RECORD_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// The ids of the jobs this process is running, of every [`Jobs`].
+static LIVE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+pub(crate) fn live() -> Vec<String> {
+    live_set().iter().cloned().collect()
+}
+
+fn live_set() -> MutexGuard<'static, HashSet<String>> {
+    LIVE.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// What [`Jobs::start`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +72,7 @@ struct Running(Arc<Inner>, String);
 impl Drop for Running {
     fn drop(&mut self) {
         self.0.local().jobs.remove(&self.1);
+        live_set().remove(&self.1);
     }
 }
 
@@ -142,6 +157,10 @@ impl Jobs {
     /// [`JobContext`]; what it returns is the result of the job, an error makes the job fail with
     /// its `kind` as the code, a panic makes it fail with `JOB_PANIC`.
     ///
+    /// The end of the job is written again while the store fails, for up to 10 minutes. A result
+    /// the store refuses, or cannot take in that time, makes the job fail with
+    /// `JOB_RESULT_NOT_STORED`.
+    ///
     /// The task is never aborted: after a cancellation or a shutdown signal, work that goes on
     /// runs to its end, and what it returns for a job no longer running is dropped.
     pub async fn start<F, Fut>(
@@ -160,6 +179,9 @@ impl Jobs {
             .id(id.clone())
             .node_id(broker.node_id())
             .lease(self.inner.lease);
+        // Listed before the store has it, so no cleanup of this process takes it for a lost one.
+        live_set().insert(id.clone());
+        let running = Running(self.inner.clone(), id.clone());
         match self.inner.store.create(&new, limits).await? {
             Admission::OwnerBusy => return Ok(Start::OwnerBusy),
             Admission::AtCapacity => return Ok(Start::AtCapacity),
@@ -173,7 +195,6 @@ impl Jobs {
             }
             local.jobs.insert(id.clone(), signal);
         }
-        let running = Running(self.inner.clone(), id.clone());
         let context = JobContext {
             id: id.clone(),
             store: self.inner.store.clone(),
@@ -288,26 +309,61 @@ impl Inner {
                 },
             }
         };
-        let recorded = match outcome {
-            Ok(Ok(result)) => self.store.finish(id, result, self.ttl).await,
-            Ok(Err(err)) => {
-                let error = JobError {
-                    code: err.kind.clone(),
-                    message: err.message.clone(),
-                };
-                self.store.fail(id, error, self.ttl).await
-            }
+        let end = match outcome {
+            Ok(Ok(result)) => Ok(result),
+            Ok(Err(err)) => Err(JobError {
+                // A database takes no NUL character in text.
+                code: err.kind.replace('\0', ""),
+                message: err.message.replace('\0', ""),
+            }),
             Err(err) => {
-                let error = JobError {
+                tracing::error!("job {id} panicked: {err}");
+                Err(JobError {
                     code: "JOB_PANIC".into(),
                     message: "The job stopped because of an internal error".into(),
-                };
-                tracing::error!("job {id} panicked: {err}");
-                self.store.fail(id, error, self.ttl).await
+                })
             }
         };
-        if let Err(err) = recorded {
-            tracing::error!("cannot record the end of job {id}: {err}");
+        self.record(id, end, every).await;
+    }
+
+    /// Writes how the job ended, again with a growing wait while the store fails, renewing the
+    /// lease meanwhile.
+    async fn record(
+        &self,
+        id: &str,
+        mut end: std::result::Result<Value, JobError>,
+        every: Duration,
+    ) {
+        let give_up = Instant::now() + RECORD_FOR;
+        let longest = every.min(Duration::from_secs(30));
+        let mut wait = longest.min(Duration::from_millis(500));
+        loop {
+            let recorded = match &end {
+                Ok(result) => self.store.finish(id, result.clone(), self.ttl).await,
+                Err(error) => self.store.fail(id, error.clone(), self.ttl).await,
+            };
+            let Err(err) = recorded else { return };
+            // A client error is about what is written: writing it again cannot help.
+            let refused = !err.retryable && (400..500).contains(&err.code);
+            if refused || Instant::now() >= give_up {
+                tracing::error!("cannot record the end of job {id}: {err}");
+                if end.is_err() {
+                    return;
+                }
+                end = Err(JobError {
+                    code: "JOB_RESULT_NOT_STORED".into(),
+                    message: "The job finished but its result could not be stored".into(),
+                });
+                continue;
+            }
+            tracing::warn!("cannot record the end of job {id}, will try again: {err}");
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(longest);
+            // No longer running: cancelled, failed elsewhere, or written after all.
+            if matches!(self.store.heartbeat(id, self.lease).await, Ok(false)) {
+                return;
+            }
         }
     }
 

@@ -4,7 +4,10 @@ use moleculer_rs_core::{Context, Event, Service};
 
 #[cfg(doc)]
 use crate::context::StopReason;
-use crate::{job::JobError, jobs::Jobs};
+use crate::{
+    job::JobError,
+    jobs::{Jobs, live},
+};
 
 impl Jobs {
     /// A mixin that prepares the store when the broker starts (a database creates its table if it
@@ -27,13 +30,13 @@ impl Jobs {
                     inner.store.init().await?;
                     let lost = inner
                         .store
-                        .fail_node(broker.node_id(), error, inner.ttl)
+                        .fail_node_except(broker.node_id(), &live(), error, inner.ttl)
                         .await?;
                     inner.report(lost).await;
                     Ok(())
                 }
             })
-            .on_stopped(move |broker| {
+            .on_stopped(move |_| {
                 let inner = stop.clone();
                 async move {
                     inner.shut_down();
@@ -45,10 +48,9 @@ impl Jobs {
                         code: "JOB_NODE_STOPPED".into(),
                         message: "The job was lost when the server stopped".into(),
                     };
-                    let lost = inner
-                        .store
-                        .fail_node(broker.node_id(), error, inner.ttl)
-                        .await?;
+                    // Only the jobs of this service: another may share the node and the table.
+                    let left: Vec<String> = inner.local().jobs.keys().cloned().collect();
+                    let lost = inner.store.fail_jobs(&left, error, inner.ttl).await?;
                     inner.report(lost).await;
                     Ok(())
                 }

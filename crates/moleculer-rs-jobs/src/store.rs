@@ -2,7 +2,7 @@ use std::{future::Future, pin::Pin, time::Duration};
 
 use moleculer_rs_core::{Result, Value};
 
-use crate::job::{Job, JobError};
+use crate::job::{Job, JobError, Status};
 
 /// The future of a [`JobStore`] call.
 pub type JobFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
@@ -161,6 +161,45 @@ pub trait JobStore: Send + Sync {
 
     /// Marks a running job cancelled. `false` when there is no such running job.
     fn cancel<'a>(&'a self, id: &'a str, ttl: Duration) -> JobFuture<'a, bool>;
+
+    /// Marks those of the jobs `ids` that are still running failed with `error`, and returns them
+    /// as they are after the change. The service calls it when it stops, for the jobs it did not
+    /// see end. Default: [`get`](Self::get) and [`fail`](Self::fail) one by one.
+    fn fail_jobs<'a>(
+        &'a self,
+        ids: &'a [String],
+        error: JobError,
+        ttl: Duration,
+    ) -> JobFuture<'a, Vec<Job>> {
+        Box::pin(async move {
+            let mut failed = Vec::new();
+            for id in ids {
+                if self
+                    .get(id)
+                    .await?
+                    .is_some_and(|job| job.status == Status::Running)
+                {
+                    self.fail(id, error.clone(), ttl).await?;
+                    failed.extend(self.get(id).await?);
+                }
+            }
+            Ok(failed)
+        })
+    }
+
+    /// [`fail_node`](Self::fail_node) but for the jobs in `keep`, which this process is running:
+    /// two services of one node may share a table, and the one that starts must not fail the
+    /// jobs of the other. Default: `fail_node`, which keeps none.
+    fn fail_node_except<'a>(
+        &'a self,
+        node_id: &'a str,
+        keep: &'a [String],
+        error: JobError,
+        ttl: Duration,
+    ) -> JobFuture<'a, Vec<Job>> {
+        let _ = keep;
+        self.fail_node(node_id, error, ttl)
+    }
 
     /// Marks every job still running on `node_id` failed with `error`, also one whose lease ran
     /// out, and returns them as they are after the change.
