@@ -64,7 +64,8 @@ impl Tx {
         }));
     }
 
-    /// Commits, then runs the after-commit hooks. A failed commit drops them.
+    /// Commits, gives the connection back to the pool, then runs the after-commit hooks, so a hook
+    /// can use the database. A failed commit drops them.
     ///
     /// When an earlier statement of the transaction failed (and its error was handled instead of
     /// returned), Postgres turns the `COMMIT` into a rollback without saying so; this checks first
@@ -77,6 +78,7 @@ impl Tx {
         }
         Transactions::commit(&mut self.conn).await.map_db()?;
         self.conn.ended();
+        drop(self.conn);
         for hook in self.after {
             hook.await;
         }
