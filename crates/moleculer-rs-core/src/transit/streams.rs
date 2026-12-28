@@ -12,7 +12,10 @@ use std::{
 
 use serde::Serialize;
 use serde_json::{Map, Value};
-use tokio::sync::{mpsc::UnboundedSender, oneshot};
+use tokio::sync::{
+    mpsc::{UnboundedSender, unbounded_channel},
+    oneshot,
+};
 
 use super::{Transit, lock};
 use crate::{
@@ -123,6 +126,8 @@ impl<T> Inbound<T> {
             if over {
                 // With the closing packet of a running stream, nothing more comes.
                 self.broken = !(closing && self.stream.is_none());
+                // The reader gets the end after the error, not a wait for the last packet.
+                self.tx = unbounded_channel().0;
                 self.pool.clear();
                 self.total.fetch_sub(self.pooled, Ordering::Relaxed);
                 self.pooled = 0;
