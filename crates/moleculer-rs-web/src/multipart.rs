@@ -431,6 +431,24 @@ pub(crate) async fn handle(
     answer
 }
 
+/// The sender of a file's stream. Dropping a sender ends its stream as a whole one, so a file
+/// that is `cut` fails it instead.
+struct FileSender {
+    tx: StreamSender,
+    cut: Option<Error>,
+}
+
+impl Drop for FileSender {
+    fn drop(&mut self) {
+        // Not awaited: an action that does not read must not hold up the answer.
+        if let Some(err) = self.cut.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(self.tx.clone().fail(err));
+        }
+    }
+}
+
 #[derive(Default)]
 struct Run {
     calls: JoinSet<(usize, Result<Value, Error>)>,
@@ -576,12 +594,13 @@ impl Run {
         put("$encoding", Some(&part.encoding));
         put("$mimetype", Some(&part.mime));
         self.spawn(up, merged(&head, up.params, &self.fields), Some(stream));
-        let copied = self.copy_file(field, &part, &tx, up).await;
-        if let Err(err) = &copied {
-            // Else dropping the sender would end a cut file as a whole one. Not awaited: an
-            // action that does not read must not hold up the answer.
-            tokio::spawn(tx.fail(err.clone()));
-        }
+        // Cut until copied whole: the request may be dropped on the way.
+        let mut file = FileSender {
+            tx,
+            cut: Some(Error::server("request aborted")),
+        };
+        let copied = self.copy_file(field, &part, &file.tx, up).await;
+        file.cut = copied.as_ref().err().cloned();
         copied
     }
 

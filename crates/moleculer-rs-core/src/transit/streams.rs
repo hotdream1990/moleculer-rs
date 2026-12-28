@@ -3,7 +3,10 @@
 use std::{
     collections::{BTreeMap, HashMap, hash_map::Entry},
     pin::pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -27,6 +30,8 @@ const MAX_OPEN_STREAMS: usize = 1024;
 const MAX_POOLED_CHUNKS: usize = 256;
 /// Most estimated bytes of those chunks.
 const MAX_POOLED_BYTES: usize = 16 * 1024 * 1024;
+/// Most estimated bytes of those chunks over all incoming streams of a node.
+const MAX_TOTAL_POOLED_BYTES: usize = 64 * 1024 * 1024;
 /// With [`MAX_OPEN_STREAMS`] open, one that got no packet for this long is closed to make room,
 /// as its sender is gone or stuck.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -59,12 +64,14 @@ pub(super) struct Inbound<T> {
     /// Pieces that came before an earlier one, with their estimated size.
     pool: BTreeMap<u64, (usize, Piece<T>)>,
     pooled: usize,
+    /// `pooled` of all the streams of the node.
+    total: Arc<AtomicUsize>,
     /// Time of the last packet.
     last: Instant,
 }
 
 impl<T> Inbound<T> {
-    fn new(sender: Arc<str>, headers: &Map<String, Value>) -> Self {
+    fn new(sender: Arc<str>, headers: &Map<String, Value>, total: &Arc<AtomicUsize>) -> Self {
         let object_mode = headers.get(OBJECT_MODE) == Some(&Value::Bool(true));
         let (tx, stream) = Stream::unbounded(object_mode);
         Self {
@@ -75,6 +82,7 @@ impl<T> Inbound<T> {
             next: 0,
             pool: BTreeMap::new(),
             pooled: 0,
+            total: total.clone(),
             last: Instant::now(),
         }
     }
@@ -115,6 +123,7 @@ impl<T> Inbound<T> {
             match self.pool.remove(&self.next) {
                 Some((size, next)) => {
                     self.pooled = self.pooled.saturating_sub(size);
+                    self.total.fetch_sub(size, Ordering::Relaxed);
                     piece = next;
                 }
                 None => return (started, false),
@@ -130,10 +139,15 @@ impl<T> Inbound<T> {
         }
         let size = match &piece {
             Piece::Chunk(value) => weight(value),
+            Piece::Fail(err) => {
+                let data = err.data.as_ref().map_or(0, weight);
+                err.message.len() + err.stack.as_ref().map_or(0, String::len) + data
+            }
             _ => 0,
         };
         if self.pool.len() >= MAX_POOLED_CHUNKS
             || self.pooled.saturating_add(size) > MAX_POOLED_BYTES
+            || !reserve(&self.total, size)
         {
             tracing::warn!(node = %self.sender, "stream closed, too many chunks out of order");
             let _ = self
@@ -149,6 +163,22 @@ impl<T> Inbound<T> {
     fn close(self, reason: Error) {
         let _ = self.tx.send(Err(reason));
     }
+}
+
+impl<T> Drop for Inbound<T> {
+    fn drop(&mut self) {
+        self.total.fetch_sub(self.pooled, Ordering::Relaxed);
+    }
+}
+
+/// Adds `size` to the pooled bytes of the node, unless that would pass the limit.
+fn reserve(total: &AtomicUsize, size: usize) -> bool {
+    let before = total.fetch_add(size, Ordering::Relaxed);
+    let fits = before.saturating_add(size) <= MAX_TOTAL_POOLED_BYTES;
+    if !fits {
+        total.fetch_sub(size, Ordering::Relaxed);
+    }
+    fits
 }
 
 /// Rough size of a value on the wire; a chunk of bytes is an array of numbers.
@@ -195,6 +225,7 @@ fn admit<'a, T>(
     sender: &Arc<str>,
     may_open: bool,
     headers: &Map<String, Value>,
+    total: &Arc<AtomicUsize>,
 ) -> Admitted<'a, T> {
     if may_open && streams.len() >= MAX_OPEN_STREAMS && !streams.contains_key(id) {
         sweep(streams);
@@ -211,7 +242,9 @@ fn admit<'a, T>(
             tracing::warn!(node = %sender, "stream refused, too many streams are open");
             Admitted::Full
         }
-        Entry::Vacant(slot) => Admitted::Open(slot.insert(Inbound::new(sender.clone(), headers))),
+        Entry::Vacant(slot) => {
+            Admitted::Open(slot.insert(Inbound::new(sender.clone(), headers, total)))
+        }
     }
 }
 
@@ -242,7 +275,8 @@ impl Transit {
         // close enough to be kept.
         let may_open = seq == 0 || (p.stream == Some(true) && seq <= MAX_POOLED_CHUNKS as u64);
         let headers = markers(self.v4, &p.meta, &p.headers);
-        let entry = match admit(&mut streams, &id, &p.sender, may_open, headers) {
+        let total = &self.pooled_bytes;
+        let entry = match admit(&mut streams, &id, &p.sender, may_open, headers, total) {
             Admitted::Open(entry) => entry,
             Admitted::Full if seq == 0 => return Routed::Refused(p, too_many_streams()),
             _ => return Routed::Taken,
@@ -302,7 +336,8 @@ impl Transit {
             Some((packet, None))
         };
         let headers = markers(self.v4, &p.meta, &p.headers);
-        let entry = match admit(&mut streams, &id, &p.sender, awaited, headers) {
+        let total = &self.pooled_bytes;
+        let entry = match admit(&mut streams, &id, &p.sender, awaited, headers, total) {
             Admitted::Open(entry) => entry,
             Admitted::Full => return refused(too_many_streams()),
             Admitted::Dropped => return None,

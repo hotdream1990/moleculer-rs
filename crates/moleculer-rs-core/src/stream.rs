@@ -78,6 +78,10 @@ impl Chunk {
 /// unless it was silent for 5 minutes when room is needed. A call that ends before its answer
 /// ends its request stream with an error on the other node, and `stop` ends the streams still
 /// coming in.
+///
+/// The protocol has no back pressure: incoming chunks are buffered until read, with no limit.
+/// Only those that arrive out of order are limited, to an estimated 16 MiB per stream and 64 MiB
+/// per node.
 #[derive(Clone)]
 pub struct Stream {
     inner: Arc<AsyncMutex<BoxStream<'static, Result<Chunk>>>>,
