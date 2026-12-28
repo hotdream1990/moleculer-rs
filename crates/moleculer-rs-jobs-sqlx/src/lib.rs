@@ -249,6 +249,12 @@ impl JobStore for PgJobStore {
                 .pg
                 .transaction(move |tx| {
                     Box::pin(async move {
+                        // The count must see what the holder of the lock before committed; a
+                        // stricter default of the database would count from before the wait.
+                        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                            .execute(&mut **tx)
+                            .await
+                            .map_db()?;
                         // One writer at a time per kind, so two nodes cannot both take the last place.
                         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
                             .bind(lock)
