@@ -251,8 +251,9 @@ impl ServiceBroker {
     /// is logged and sent as `$broker.error` (type `failedServicesStop`), other failures are
     /// logged, and a panicking hook counts as a failing one. A `start` that has not finished
     /// ends with an error. A `started` hook still running is waited for, up to the shutdown
-    /// timeout, so that the `stopped` hooks can release what it opens. Does nothing when the broker is already stopped or when one of
-    /// its own stop hooks calls it; while another `stop` runs, waits for it.
+    /// timeout, so that the `stopped` hooks can release what it opens. Does nothing when the
+    /// broker is already stopped or when one of its own stop hooks calls it; while another
+    /// `stop` runs, waits for it.
     pub async fn stop(&self) -> Result<()> {
         if *self.0.stopped.borrow() || self.in_own_stop() {
             return Ok(());
