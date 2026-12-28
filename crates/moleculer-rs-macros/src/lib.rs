@@ -344,27 +344,33 @@ fn fallback_call(ident: &syn::Ident) -> Tokens {
     }))
 }
 
-/// The handler call; the params are read from the context first.
+/// The handler call; the params are read from the context first. Each read is at the type of
+/// its argument, where a type that cannot be read (a `Context` after the params) is reported.
 fn invoke(ident: &syn::Ident, shape: &Shape) -> Tokens {
     let ctx = shape.ctx.then(|| quote!(ctx,));
     match &shape.args {
         Args::None => quote!(this.#ident(#ctx).await),
-        Args::Whole(ty) => quote!({
-            let params: #ty = ctx.params_as()?;
-            this.#ident(#ctx params).await
-        }),
+        Args::Whole(ty) => {
+            let span = ty.span().resolved_at(Span::call_site());
+            let read = quote_spanned!(span=> let params: #ty = ctx.params_as()?;);
+            quote!({
+                #read
+                this.#ident(#ctx params).await
+            })
+        }
         Args::Named(args) => {
             let vars: Vec<_> = (0..args.len())
                 .map(|i| quote::format_ident!("param_{i}"))
                 .collect();
             let reads = args.iter().zip(&vars).map(|((name, ty), var)| {
+                let span = ty.span().resolved_at(Span::call_site());
                 // `call("math.square", 5)`: the only param may also be sent bare.
                 match args.len() {
-                    1 => quote!(let #var: #ty = match ctx.params.is_object() || ctx.params.is_null() {
+                    1 => quote_spanned!(span=> let #var: #ty = match ctx.params.is_object() || ctx.params.is_null() {
                         true => ctx.param(#name)?,
                         false => ctx.params_as()?,
                     };),
-                    _ => quote!(let #var: #ty = ctx.param(#name)?;),
+                    _ => quote_spanned!(span=> let #var: #ty = ctx.param(#name)?;),
                 }
             });
             quote!({
