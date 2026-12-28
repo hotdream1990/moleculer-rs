@@ -278,7 +278,8 @@ impl Worker {
             }
         }
         let runs = self.runs.fetch_add(1, Ordering::Relaxed) + 1;
-        if runs.is_multiple_of(SWEEP_EVERY) || self.sweep_more.load(Ordering::Relaxed) {
+        // Cleared before the delete: one that fails waits for its turn again.
+        if self.sweep_more.swap(false, Ordering::Relaxed) || runs.is_multiple_of(SWEEP_EVERY) {
             self.sweep().await?;
         }
         self.warn_unhandled().await;
