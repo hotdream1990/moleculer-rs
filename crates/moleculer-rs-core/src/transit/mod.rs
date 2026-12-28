@@ -72,6 +72,8 @@ pub(crate) struct Transit {
     pending: Mutex<FxHashMap<Arc<str>, Pending>>,
     req_streams: Mutex<HashMap<Arc<str>, streams::Inbound<crate::packets::RequestPacket>>>,
     res_streams: Mutex<HashMap<Arc<str>, streams::Inbound<ResponsePacket>>>,
+    /// Cancels the streamed answers still being sent, by the node reading them.
+    res_pumps: Mutex<HashMap<Arc<str>, Vec<oneshot::Sender<()>>>>,
     nodes: Mutex<HashMap<Arc<str>, nodes::Node>>,
     /// Held while an INFO or a disconnect changes a node and the registry, so they apply one at
     /// a time: a transporter may read their topics in parallel. Taken before `nodes`.
@@ -129,6 +131,7 @@ impl Transit {
             pending: Mutex::default(),
             req_streams: Mutex::default(),
             res_streams: Mutex::default(),
+            res_pumps: Mutex::default(),
             nodes: Mutex::default(),
             catalog: Mutex::default(),
             announcements: OnceLock::new(),

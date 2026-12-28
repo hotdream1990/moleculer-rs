@@ -233,10 +233,11 @@ impl StreamSender {
     /// Waits until the reader is gone: every clone of the [`Stream`] was dropped, as when the
     /// HTTP client of a gateway on this node disconnects.
     ///
-    /// Only for a reader in this process. A stream that crosses nodes is read here by the
-    /// broker, which sends it on: the protocol has no packet to cancel a stream, so dropping
-    /// it on the other node does not complete this, and the chunks are still sent until the
-    /// stream ends. End such a stream yourself, for example after a time limit.
+    /// A stream that crosses nodes is read here by the broker, which sends it on: the protocol
+    /// has no packet to cancel a stream, so dropping it on the other node does not complete
+    /// this, and the chunks are still sent until the stream ends. End such a stream yourself,
+    /// for example after a time limit. Only a streamed answer whose caller's node leaves the
+    /// cluster is given up, which completes this.
     pub async fn closed(&self) {
         self.0.closed().await;
     }

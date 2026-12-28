@@ -92,6 +92,29 @@ impl Transit {
         !node_id.is_empty() && lock(&self.nodes).get(node_id).is_some_and(|n| !n.available)
     }
 
+    /// The cancel signal of a streamed answer to `reader`, sent at once if it has left.
+    fn watch_reader(&self, reader: &Arc<str>) -> oneshot::Receiver<()> {
+        let (cancel, cancelled) = oneshot::channel();
+        let mut pumps = lock(&self.res_pumps);
+        // Checked under the lock, so this or `cancel_pumps` sees a node that leaves now.
+        if self.has_left(reader) {
+            let _ = cancel.send(());
+        } else {
+            let of_reader = pumps.entry(reader.clone()).or_default();
+            // A pump that has ended dropped its receiver.
+            of_reader.retain(|c| !c.is_closed());
+            of_reader.push(cancel);
+        }
+        cancelled
+    }
+
+    /// Stops sending the streamed answers nobody reads any more.
+    pub(super) fn cancel_pumps(&self, node_id: &str) {
+        for cancel in lock(&self.res_pumps).remove(node_id).into_iter().flatten() {
+            let _ = cancel.send(());
+        }
+    }
+
     /// Fails the calls waiting on a node that left.
     pub(super) fn reject_pending(&self, node_id: &str) {
         lock(&self.pending).retain(|_, p| &*p.node_id != node_id);
@@ -391,7 +414,15 @@ impl ServiceBroker {
         (packet.stream, packet.seq) = streams::open(marks, &out);
         let opening = transit.send(PacketType::Response, Some(&sender), &packet)?;
         let chunk = streams::response_chunk(&packet);
-        let pump = streams::pump(self.clone(), PacketType::Response, sender, out, chunk, None);
+        let cancel = Some(transit.watch_reader(&sender));
+        let pump = streams::pump(
+            self.clone(),
+            PacketType::Response,
+            sender,
+            out,
+            chunk,
+            cancel,
+        );
         Box::pin(async move {
             opening.await?;
             drop(done);
