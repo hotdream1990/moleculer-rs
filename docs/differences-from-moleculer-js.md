@@ -9,6 +9,7 @@ are not. For moving a service over, see [replacing-a-js-service.md](replacing-a-
   of the runner are read by [`from_env`](environment-variables.md).
 - **Embedding the gateway** in another HTTP server (moleculer-web's `server: false` and `express()`): the
   gateway runs its own server.
+- **GraphQL**: there is no counterpart of moleculer-apollo-server.
 - **WebSockets** in the gateway (moleculer-web has none either; that is moleculer-io).
 - **Tracing exporters** `Jaeger` and the dd-trace based `Datadog`. For Jaeger use the OpenTelemetry bridge,
   `moleculer-rs-otel`. The `Datadog` exporter here is Moleculer's `DatadogSimple`.
@@ -28,7 +29,7 @@ are not. For moving a service over, see [replacing-a-js-service.md](replacing-a-
 - Nothing is logged until you set up a subscriber (`init_logging`, feature `logging`).
 - JSON object keys come out in alphabetical order, not in the order written.
 - Error classes are declared with [`error_class!`](errors.md).
-- Cache keys are built from sorted params: nodes of both kinds share entries when the action lists `keys`
-  or its params are already in alphabetical order.
+- Cache keys are built with object keys sorted; when nodes of both kinds share entries is in
+  [replacing a JS service](replacing-a-js-service.md).
 - The gateway is stricter in a few places; see
   [its README](../crates/moleculer-rs-web/README.md).
