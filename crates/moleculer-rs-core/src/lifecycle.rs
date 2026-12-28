@@ -23,6 +23,9 @@ tokio::task_local! {
     /// The broker this task is stopping, so a `stop` from one of its hooks does not wait for
     /// itself.
     static STOPPING: usize;
+    /// The services whose `started` hooks this task is running, so a `stop` or a
+    /// `remove_service` from one of them does not wait for it.
+    static STARTING: Vec<usize>;
 }
 
 /// Whether a service waited for by [`ServiceBroker::wait_for_services`] is published by some
@@ -205,14 +208,13 @@ impl ServiceBroker {
                 () = other_failed => return Ok(()),
             }
         }
-        for hook in &svc.started {
-            if *self.0.stops.borrow() != stops {
-                return Err(start_interrupted());
-            }
-            if *svc.removed.borrow() {
+        if !svc.started.is_empty() {
+            let mut here = STARTING.try_with(Vec::clone).unwrap_or_default();
+            here.push(std::ptr::from_ref(svc) as usize);
+            let hooks = STARTING.scope(here, self.run_started_hooks(svc, stops));
+            if !hooks.await? {
                 return Ok(());
             }
-            hook(self.clone()).await?;
         }
         if *self.0.stops.borrow() != stops {
             return Err(start_interrupted());
@@ -227,13 +229,29 @@ impl ServiceBroker {
         Ok(())
     }
 
+    /// The `started` hooks one after another; `false` when the service was removed meanwhile.
+    async fn run_started_hooks(&self, svc: &Prepared, stops: u64) -> Result<bool> {
+        let _starting = svc.starting.lock().await;
+        for hook in &svc.started {
+            if *self.0.stops.borrow() != stops {
+                return Err(start_interrupted());
+            }
+            if *svc.removed.borrow() {
+                return Ok(false);
+            }
+            hook(self.clone()).await?;
+        }
+        Ok(true)
+    }
+
     /// Unpublishes the services, waits for running requests, runs the `stopped` hooks, then
     /// disconnects.
     ///
     /// As in Moleculer, it always finishes the stop and resolves: a failing `stopped` hook
     /// is logged and sent as `$broker.error` (type `failedServicesStop`), other failures are
     /// logged, and a panicking hook counts as a failing one. A `start` that has not finished
-    /// ends with an error. Does nothing when the broker is already stopped or when one of
+    /// ends with an error. A `started` hook still running is waited for, up to the shutdown
+    /// timeout, so that the `stopped` hooks can release what it opens. Does nothing when the broker is already stopped or when one of
     /// its own stop hooks calls it; while another `stop` runs, waits for it.
     pub async fn stop(&self) -> Result<()> {
         if *self.0.stopped.borrow() || self.in_own_stop() {
@@ -353,6 +371,19 @@ impl ServiceBroker {
     /// Runs the `stopped` hooks of a service one after another, the last added (the service's
     /// own) first, then the mixins'; stops at the first failure, as Moleculer.
     pub(crate) async fn run_stopped(&self, svc: &Prepared) -> Result<()> {
+        let this = std::ptr::from_ref(svc) as usize;
+        let own = STARTING.try_with(|s| s.contains(&this)).unwrap_or(false);
+        if !own {
+            let timeout = svc
+                .shutdown_timeout
+                .unwrap_or(self.options().shutdown_timeout);
+            if tokio::time::timeout(timeout, svc.starting.lock())
+                .await
+                .is_err()
+            {
+                tracing::error!(service = %svc.entry.name, ?timeout, "`started` is still running, stopping the service anyway");
+            }
+        }
         guarded(self.run_stopped_hooks(svc)).await
     }
 

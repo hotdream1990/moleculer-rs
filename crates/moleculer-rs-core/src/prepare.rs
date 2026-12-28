@@ -43,6 +43,8 @@ pub(crate) struct Prepared {
     pub removed: watch::Sender<bool>,
     /// One more than the stop count of the start that started it; `0` before.
     pub up: AtomicU64,
+    /// Held while the `started` hooks run, so the `stopped` hooks come after them.
+    pub starting: tokio::sync::Mutex<()>,
     pub started: Vec<Hook>,
     pub stopped: Vec<Hook>,
     /// `$dependencyTimeout` setting; `None` (or zero) uses the broker's.
@@ -213,6 +215,7 @@ pub(crate) fn prepare_with(
         invalid,
         removed: watch::Sender::new(false),
         up: AtomicU64::new(0),
+        starting: tokio::sync::Mutex::default(),
         started: svc.started,
         stopped: svc.stopped,
         dependency_timeout,
