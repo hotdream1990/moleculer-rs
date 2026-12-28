@@ -236,7 +236,7 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                 // Without this, a handler that returns no `Result` is reported in the code that
                 // reads its params, which the user did not write.
                 let span = output_span(&method.sig);
-                let done = quote_spanned!(span=> ::core::result::Result::Ok(res?));
+                let done = quote_spanned!(span=> let () = res?;);
                 let group = group.map(|g| quote!(.group(#g)));
                 let debounce =
                     debounce.map(|ms| quote!(.debounce(::std::time::Duration::from_millis(#ms))));
@@ -249,6 +249,7 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                         async move {
                             let res = #call;
                             #done
+                            ::core::result::Result::Ok(())
                         }
                     }
                 }) #group #debounce #throttle #(#options)*))
