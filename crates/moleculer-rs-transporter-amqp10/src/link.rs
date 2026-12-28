@@ -28,6 +28,8 @@ use tokio::{
     task::JoinSet,
 };
 
+mod replies;
+
 /// Bound of attaching a sender and of one send, on a broker that does not answer or that gives
 /// no credit.
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);

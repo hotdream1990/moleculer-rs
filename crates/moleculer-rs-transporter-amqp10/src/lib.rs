@@ -390,6 +390,7 @@ async fn establish(
         target.max_packet_size,
     ));
     let mut consumers = Vec::with_capacity(subscriptions.len());
+    let (mut responses, mut disconnects) = (None, None);
     for Subscription { topic, kind } in subscriptions.clone() {
         let ack = kind == PacketType::Request;
         let (address, credit) = if targeted(&topic, target.prefix_len) {
@@ -397,11 +398,33 @@ async fn establish(
         } else {
             (format!("{}{topic}", target.prefix), 0)
         };
-        consumers.push(
-            links
-                .consume(address, kind, ack, credit, incoming.clone())
-                .await?,
-        );
+        match kind {
+            PacketType::Response => responses = Some(address),
+            PacketType::Disconnect => disconnects = Some(address),
+            _ => {
+                let incoming = incoming.clone();
+                consumers.push(links.consume(address, kind, ack, credit, incoming).await?);
+            }
+        }
+    }
+    match (responses, disconnects) {
+        (Some(responses), Some(disconnects)) => {
+            let incoming = incoming.clone();
+            consumers.push(
+                links
+                    .consume_replies(responses, disconnects, incoming)
+                    .await?,
+            );
+        }
+        // One without the other has no order to keep.
+        (responses, disconnects) => {
+            let responses = responses.map(|a| (a, PacketType::Response));
+            let disconnects = disconnects.map(|a| (a, PacketType::Disconnect));
+            for (address, kind) in responses.into_iter().chain(disconnects) {
+                let incoming = incoming.clone();
+                consumers.push(links.consume(address, kind, false, 0, incoming).await?);
+            }
+        }
     }
     Ok(State {
         links,
