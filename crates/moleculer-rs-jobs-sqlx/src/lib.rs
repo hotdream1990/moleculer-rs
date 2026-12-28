@@ -26,7 +26,7 @@ use std::{
 
 use moleculer_rs_core::{Error, Result, Value};
 use moleculer_rs_jobs::{Admission, Job, JobError, JobFuture, JobStore, Limits, NewJob, Status};
-use moleculer_rs_sqlx::{DbResultExt, Pg, sqlx};
+use moleculer_rs_sqlx::{DbResultExt, Pg, retry_conflicts, sqlx};
 use sqlx::{Row, postgres::PgRow};
 
 /// How long a running job whose lease ran out is kept, for `fail_node` to report it.
@@ -211,22 +211,26 @@ impl JobStore for PgJobStore {
         Box::pin(async move {
             // A table that has what is needed is left alone: the role may not be allowed to create.
             let pool = self.pg.pool()?;
-            let ready: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM pg_attribute
-                   WHERE attrelid = to_regclass($1) AND attname = 'progress' AND NOT attisdropped)",
-            )
-            .bind(&self.table)
-            .fetch_one(&pool)
+            let ready: bool = retry_conflicts(|| {
+                sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_attribute
+                       WHERE attrelid = to_regclass($1) AND attname = 'progress'
+                         AND NOT attisdropped)",
+                )
+                .bind(&self.table)
+                .fetch_one(&pool)
+            })
             .await
             .map_db()?;
             if !ready {
                 self.ensure_table().await?;
             }
             if self.sweep_due() {
-                sqlx::query(sqlx::AssertSqlSafe(self.sweep_sql()))
-                    .execute(&pool)
-                    .await
-                    .map_db()?;
+                retry_conflicts(|| {
+                    sqlx::query(sqlx::AssertSqlSafe(self.sweep_sql())).execute(&pool)
+                })
+                .await
+                .map_db()?;
             }
             Ok(())
         })
@@ -295,9 +299,10 @@ impl JobStore for PgJobStore {
                 let pool = self.pg.pool()?;
                 let sql = self.sweep_sql();
                 tokio::spawn(async move {
-                    if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                        .execute(&pool)
-                        .await
+                    if let Err(err) = retry_conflicts(|| {
+                        sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).execute(&pool)
+                    })
+                    .await
                     {
                         tracing::warn!("jobs: cannot delete expired jobs: {err}");
                     }
@@ -315,12 +320,14 @@ impl JobStore for PgJobStore {
                  AND expires_at > now() AND ($2::text IS NULL OR owner = $2)",
                 self.table
             );
-            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(kind)
-                .bind(owner)
-                .fetch_one(&pool)
-                .await
-                .map_db()?;
+            let count: i64 = retry_conflicts(|| {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(kind)
+                    .bind(owner)
+                    .fetch_one(&pool)
+            })
+            .await
+            .map_db()?;
             Ok(usize::try_from(count).unwrap_or_default())
         })
     }
@@ -333,11 +340,13 @@ impl JobStore for PgJobStore {
                 Self::columns(),
                 self.table
             );
-            let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(id)
-                .fetch_optional(&pool)
-                .await
-                .map_db()?;
+            let row = retry_conflicts(|| {
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(id)
+                    .fetch_optional(&pool)
+            })
+            .await
+            .map_db()?;
             row.as_ref().map(job).transpose()
         })
     }
@@ -350,12 +359,14 @@ impl JobStore for PgJobStore {
                  WHERE id = $1 AND status = 'running'",
                 self.table
             );
-            let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(id)
-                .bind(lease.as_secs_f64())
-                .execute(&pool)
-                .await
-                .map_db()?;
+            let done = retry_conflicts(|| {
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(id)
+                    .bind(lease.as_secs_f64())
+                    .execute(&pool)
+            })
+            .await
+            .map_db()?;
             Ok(done.rows_affected() > 0)
         })
     }
@@ -367,12 +378,14 @@ impl JobStore for PgJobStore {
                 "UPDATE {} SET progress = $2 WHERE id = $1 AND status = 'running'",
                 self.table
             );
-            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(id)
-                .bind(progress)
-                .execute(&pool)
-                .await
-                .map_db()?;
+            retry_conflicts(|| {
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(id)
+                    .bind(&progress)
+                    .execute(&pool)
+            })
+            .await
+            .map_db()?;
             Ok(())
         })
     }
@@ -386,13 +399,15 @@ impl JobStore for PgJobStore {
                  WHERE id = $1 AND status = 'running'",
                 self.table
             );
-            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(id)
-                .bind(result)
-                .bind(ttl.as_secs_f64())
-                .execute(&pool)
-                .await
-                .map_db()?;
+            retry_conflicts(|| {
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(id)
+                    .bind(&result)
+                    .bind(ttl.as_secs_f64())
+                    .execute(&pool)
+            })
+            .await
+            .map_db()?;
             Ok(())
         })
     }
@@ -406,14 +421,16 @@ impl JobStore for PgJobStore {
                  WHERE id = $1 AND status = 'running'",
                 self.table
             );
-            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(id)
-                .bind(error.code)
-                .bind(error.message)
-                .bind(ttl.as_secs_f64())
-                .execute(&pool)
-                .await
-                .map_db()?;
+            retry_conflicts(|| {
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(id)
+                    .bind(&error.code)
+                    .bind(&error.message)
+                    .bind(ttl.as_secs_f64())
+                    .execute(&pool)
+            })
+            .await
+            .map_db()?;
             Ok(())
         })
     }
@@ -426,12 +443,14 @@ impl JobStore for PgJobStore {
                  WHERE id = $1 AND status = 'running' AND expires_at > now()",
                 self.table
             );
-            let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(id)
-                .bind(ttl.as_secs_f64())
-                .execute(&pool)
-                .await
-                .map_db()?;
+            let done = retry_conflicts(|| {
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(id)
+                    .bind(ttl.as_secs_f64())
+                    .execute(&pool)
+            })
+            .await
+            .map_db()?;
             Ok(done.rows_affected() > 0)
         })
     }
@@ -463,15 +482,17 @@ impl JobStore for PgJobStore {
                 t = self.table,
                 columns = Self::columns()
             );
-            let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(node_id)
-                .bind(error.code)
-                .bind(error.message)
-                .bind(ttl.as_secs_f64())
-                .bind(keep)
-                .fetch_all(&pool)
-                .await
-                .map_db()?;
+            let rows = retry_conflicts(|| {
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(node_id)
+                    .bind(&error.code)
+                    .bind(&error.message)
+                    .bind(ttl.as_secs_f64())
+                    .bind(keep)
+                    .fetch_all(&pool)
+            })
+            .await
+            .map_db()?;
             rows.iter().map(job).collect()
         })
     }
@@ -492,14 +513,16 @@ impl JobStore for PgJobStore {
                 t = self.table,
                 columns = Self::columns()
             );
-            let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(ids)
-                .bind(error.code)
-                .bind(error.message)
-                .bind(ttl.as_secs_f64())
-                .fetch_all(&pool)
-                .await
-                .map_db()?;
+            let rows = retry_conflicts(|| {
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(ids)
+                    .bind(&error.code)
+                    .bind(&error.message)
+                    .bind(ttl.as_secs_f64())
+                    .fetch_all(&pool)
+            })
+            .await
+            .map_db()?;
             rows.iter().map(job).collect()
         })
     }
