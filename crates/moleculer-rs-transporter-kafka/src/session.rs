@@ -36,6 +36,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(2);
+/// Bound of the wait for the answers ahead of a `DISCONNECT`, and how often it looks.
+const LAST_ANSWERS_MAX: Duration = Duration::from_secs(2);
+const LAST_ANSWERS_POLL: Duration = Duration::from_millis(10);
 
 /// How to reach the brokers; builds a new client each time.
 pub(crate) struct Connector {
@@ -60,6 +63,29 @@ impl Connector {
             return builder.tls_config(tls.clone());
         }
         builder
+    }
+}
+
+/// How far the answers are read, for the reader of the goodbyes: a node answers and then says
+/// goodbye, but each topic has a fetch of its own, and the goodbye delivered first would fail a
+/// call that has its answer.
+struct Answers {
+    part: Arc<PartitionClient>,
+    cursor: Cursor,
+}
+
+impl Answers {
+    /// Waits until every answer written by now is delivered.
+    async fn delivered(&self) {
+        let caught_up = async {
+            let Ok(latest) = self.part.get_offset(OffsetAt::Latest).await else {
+                return;
+            };
+            while self.cursor.load(Ordering::Acquire) < latest {
+                tokio::time::sleep(LAST_ANSWERS_POLL).await;
+            }
+        };
+        let _ = tokio::time::timeout(LAST_ANSWERS_MAX, caught_up).await;
     }
 }
 
@@ -119,11 +145,19 @@ impl Session {
             planned.push((part, *kind, cursor.clone()));
         }
         // Spawned only once nothing can fail or time out: a dropped handle does not stop a task.
+        let answers = planned
+            .iter()
+            .find(|(_, kind, _)| *kind == PacketType::Response)
+            .map(|(part, _, cursor)| (part.clone(), cursor.clone()));
         let readers = planned
             .into_iter()
             .map(|(part, kind, cursor)| {
                 let max = connector.max_packet_size;
-                tokio::spawn(read(part, kind, cursor, incoming.clone(), max))
+                let answers = answers
+                    .clone()
+                    .filter(|_| kind == PacketType::Disconnect)
+                    .map(|(part, cursor)| Answers { part, cursor });
+                tokio::spawn(read(part, kind, cursor, incoming.clone(), max, answers))
             })
             .collect();
         Ok(Session {
@@ -174,6 +208,7 @@ async fn read(
     cursor: Cursor,
     incoming: Incoming,
     max_packet_size: usize,
+    answers: Option<Answers>,
 ) {
     loop {
         let next = cursor.load(Ordering::Acquire);
@@ -187,7 +222,9 @@ async fn read(
         while let Some(item) = stream.next().await {
             match item {
                 Ok((record, _)) => {
-                    cursor.store(record.offset + 1, Ordering::Release);
+                    if let Some(answers) = &answers {
+                        answers.delivered().await;
+                    }
                     if let Some(value) = record.record.value {
                         if max_packet_size > 0 && value.len() > max_packet_size {
                             tracing::warn!(
@@ -199,6 +236,8 @@ async fn read(
                             incoming(kind, &value);
                         }
                     }
+                    // After the delivery: the reader of the goodbyes goes by it.
+                    cursor.store(record.offset + 1, Ordering::Release);
                 }
                 Err(err) => {
                     tracing::warn!(%err, "Kafka consumer error");
