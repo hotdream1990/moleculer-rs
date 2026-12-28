@@ -41,12 +41,22 @@ struct PendingGuard {
     /// Stops the task sending the request stream. A call that ends before a successful answer
     /// (timeout, error, dropped) does, so it does not go on sending.
     pump: Option<oneshot::Sender<()>>,
+    /// That task, until the `REQ` is out.
+    unsent: Option<(BoxFuture<()>, oneshot::Sender<()>)>,
 }
 
 impl Drop for PendingGuard {
     fn drop(&mut self) {
         if let Some(cancel) = self.pump.take() {
             let _ = cancel.send(());
+        }
+        // Dropped while the `REQ` was being sent: it may still arrive, and whoever got it
+        // waits for its stream to end.
+        if let Some((pump, cancel)) = self.unsent.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let _ = cancel.send(());
+            runtime.spawn(pump);
         }
         if let Some(transit) = self.broker.transit() {
             lock(&transit.pending).remove(&self.id);
@@ -92,18 +102,33 @@ impl Transit {
         !node_id.is_empty() && lock(&self.nodes).get(node_id).is_some_and(|n| !n.available)
     }
 
-    /// The cancel signal of a streamed answer to `reader`, sent at once if it has left.
-    fn watch_reader(&self, reader: &Arc<str>) -> oneshot::Receiver<()> {
+    /// The cancel signal of a streamed answer to `reader`.
+    fn watch_reader(&self, broker: &ServiceBroker, reader: &Arc<str>) -> oneshot::Receiver<()> {
         let (cancel, cancelled) = oneshot::channel();
         let mut pumps = lock(&self.res_pumps);
-        // Checked under the lock, so this or `cancel_pumps` sees a node that leaves now.
-        if self.has_left(reader) {
+        // Both checked under the lock, so this or a `cancel_*pumps` sees what happens now.
+        if !self.connected.load(Ordering::Acquire) {
             let _ = cancel.send(());
-        } else {
-            let of_reader = pumps.entry(reader.clone()).or_default();
-            // A pump that has ended dropped its receiver.
-            of_reader.retain(|c| !c.is_closed());
-            of_reader.push(cancel);
+            return cancelled;
+        }
+        let of_reader = pumps.entry(reader.clone()).or_default();
+        // A pump that has ended dropped its receiver.
+        of_reader.retain(|c| !c.is_closed());
+        of_reader.push(cancel);
+        if self.has_left(reader) {
+            // It may only be late with its heartbeat: it asked for this. It gets the time to
+            // show up again.
+            let grace = broker.options().heartbeat_timeout;
+            let (broker, reader) = (Arc::downgrade(&broker.0), reader.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(grace).await;
+                let Some(broker) = broker.upgrade().map(ServiceBroker) else {
+                    return;
+                };
+                if let Some(transit) = broker.transit().filter(|t| t.has_left(&reader)) {
+                    transit.cancel_pumps(&reader);
+                }
+            });
         }
         cancelled
     }
@@ -111,6 +136,13 @@ impl Transit {
     /// Stops sending the streamed answers nobody reads any more.
     pub(super) fn cancel_pumps(&self, node_id: &str) {
         for cancel in lock(&self.res_pumps).remove(node_id).into_iter().flatten() {
+            let _ = cancel.send(());
+        }
+    }
+
+    /// Stops sending every streamed answer: nothing leaves a closed transporter.
+    pub(super) fn cancel_all_pumps(&self) {
+        for cancel in lock(&self.res_pumps).drain().flat_map(|(_, of)| of) {
             let _ = cancel.send(());
         }
     }
@@ -237,11 +269,16 @@ impl ServiceBroker {
             broker: self,
             id: ctx.id,
             pump: None,
+            unsent: pump,
         };
         Ok(async move {
             let mut guard = guard;
-            sent.await?;
-            guard.pump = pump.map(|(pump, cancel)| {
+            if let Err(err) = sent.await {
+                // It did not leave, so there is no stream to end.
+                guard.unsent = None;
+                return Err(err);
+            }
+            guard.pump = guard.unsent.take().map(|(pump, cancel)| {
                 tokio::spawn(pump);
                 cancel
             });
@@ -421,7 +458,7 @@ impl ServiceBroker {
         (packet.stream, packet.seq) = streams::open(marks, &out);
         let opening = transit.send(PacketType::Response, Some(&sender), &packet)?;
         let chunk = streams::response_chunk(&packet);
-        let cancel = Some(transit.watch_reader(&sender));
+        let cancel = Some(transit.watch_reader(&self, &sender));
         let pump = streams::pump(
             self.clone(),
             PacketType::Response,

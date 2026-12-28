@@ -12,7 +12,10 @@ use std::{
 
 use serde::Serialize;
 use serde_json::{Map, Value};
-use tokio::sync::{mpsc::UnboundedSender, oneshot};
+use tokio::sync::{
+    mpsc::{UnboundedSender, unbounded_channel},
+    oneshot,
+};
 
 use super::{Transit, lock};
 use crate::{
@@ -68,6 +71,9 @@ pub(super) struct Inbound<T> {
     total: Arc<AtomicUsize>,
     /// Time of the last packet.
     last: Instant,
+    /// Closed for too many chunks out of order. A request stream stays until its last packet,
+    /// so that a late chunk does not open it again.
+    broken: bool,
 }
 
 impl<T> Inbound<T> {
@@ -84,6 +90,7 @@ impl<T> Inbound<T> {
             pooled: 0,
             total: total.clone(),
             last: Instant::now(),
+            broken: false,
         }
     }
 
@@ -91,7 +98,7 @@ impl<T> Inbound<T> {
     /// the marker (protocol version 4 sends `meta` once). Nothing was read yet.
     fn opening(&mut self, headers: &Map<String, Value>) {
         let object_mode = headers.get(OBJECT_MODE) == Some(&Value::Bool(true));
-        if object_mode != self.object_mode && self.stream.is_some() {
+        if object_mode != self.object_mode && self.stream.is_some() && !self.broken {
             let (tx, stream) = Stream::unbounded(object_mode);
             (self.tx, self.stream, self.object_mode) = (tx, Some(stream), object_mode);
         }
@@ -101,9 +108,30 @@ impl<T> Inbound<T> {
     /// whether the stream is over.
     fn push(&mut self, seq: u64, piece: Piece<T>) -> (Option<(T, Stream)>, bool) {
         self.last = Instant::now();
+        if self.broken {
+            // The reader has its error. The request is still to run, or the last packet of a
+            // running one ends this.
+            let (started, done) = match piece {
+                Piece::Start(packet) => (self.stream.take().map(|s| (packet, s)), true),
+                Piece::End | Piece::Fail(_) => (None, self.stream.is_none()),
+                Piece::Chunk(_) => (None, false),
+            };
+            self.broken = !done;
+            return (started, done);
+        }
         if seq != self.next {
             // A pool that is full ends the stream.
+            let closing = matches!(piece, Piece::End | Piece::Fail(_));
             let over = seq > self.next && !self.hold(seq, piece);
+            if over {
+                // With the closing packet of a running stream, nothing more comes.
+                self.broken = !(closing && self.stream.is_none());
+                // The reader gets the end after the error, not a wait for the last packet.
+                self.tx = unbounded_channel().0;
+                self.pool.clear();
+                self.total.fetch_sub(self.pooled, Ordering::Relaxed);
+                self.pooled = 0;
+            }
             return (None, over);
         }
         let (mut started, mut piece) = (None, piece);
@@ -293,7 +321,7 @@ impl Transit {
             },
         };
         let (started, done) = entry.push(seq, piece);
-        if done {
+        if done && !entry.broken {
             streams.remove(&id);
         }
         match started {
@@ -430,7 +458,7 @@ pub(super) async fn pump<T: Serialize>(
             () = &mut cancelled => {
                 // The other side still waits for the stream to end.
                 let gave_up = Error::new(
-                    "Stream cancelled, the call ended before it",
+                    "Stream cancelled, the other side no longer waits for it",
                     500,
                     "STREAM_CANCELLED",
                 );

@@ -28,7 +28,7 @@ use std::{
 };
 
 use moleculer_rs_core::{Error, Result};
-use moleculer_rs_sqlx::{DbResultExt, Pg, sqlx};
+use moleculer_rs_sqlx::{DbResultExt, Pg, retry_conflicts, sqlx};
 use moleculer_rs_web::{RateLimitStore, StoreFactory, StoreFuture};
 
 /// Expired counters are deleted once in this many hits of a store.
@@ -224,12 +224,15 @@ impl Store {
         let end = self.window_end();
         // A key from a client can be long, and Postgres refuses a NUL in text.
         let key = key.replace('\0', "");
-        let hit = sqlx::query_scalar(sqlx::AssertSqlSafe(self.hit_sql.as_str()))
-            .bind(self.row_prefix(end))
-            .bind(end as f64)
-            .bind(&key)
-            .bind(MAX_KEY)
-            .fetch_one(&pool);
+        let prefix = self.row_prefix(end);
+        let hit = retry_conflicts(|| {
+            sqlx::query_scalar(sqlx::AssertSqlSafe(self.hit_sql.as_str()))
+                .bind(&prefix)
+                .bind(end as f64)
+                .bind(&key)
+                .bind(MAX_KEY)
+                .fetch_one(&pool)
+        });
         let count: i64 = match tokio::time::timeout(self.base.timeout, hit).await {
             Ok(done) => done.map_db()?,
             Err(_) => {
@@ -247,9 +250,10 @@ impl Store {
             );
             tokio::spawn(async move {
                 // A minute of margin: the window ends by the clock of a node, this is the database's.
-                let swept = sqlx::query(sqlx::AssertSqlSafe(delete))
-                    .execute(&pool)
-                    .await;
+                let swept = retry_conflicts(|| {
+                    sqlx::query(sqlx::AssertSqlSafe(delete.as_str())).execute(&pool)
+                })
+                .await;
                 if let Err(err) = swept {
                     tracing::warn!("rate limit: cannot delete expired counters: {err}");
                 }
@@ -277,11 +281,13 @@ impl RateLimitStore for Store {
             let pool = self.base.pg.pool()?;
             let start = format!("{}:{}:", self.base.prefix, self.window_ms());
             let delete = format!("DELETE FROM {} WHERE starts_with(key, $1)", self.base.table);
-            sqlx::query(sqlx::AssertSqlSafe(delete))
-                .bind(start)
-                .execute(&pool)
-                .await
-                .map_db()?;
+            retry_conflicts(|| {
+                sqlx::query(sqlx::AssertSqlSafe(delete.as_str()))
+                    .bind(&start)
+                    .execute(&pool)
+            })
+            .await
+            .map_db()?;
             Ok(())
         })
     }

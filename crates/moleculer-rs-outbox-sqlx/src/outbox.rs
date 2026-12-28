@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use moleculer_rs_core::{Error, Result, Value};
-use moleculer_rs_sqlx::{DbResultExt, Pg, sqlx};
+use moleculer_rs_sqlx::{DbResultExt, Pg, retry_conflicts, sqlx};
 use sqlx::PgExecutor;
 
 use crate::{
@@ -254,14 +254,18 @@ impl Outbox {
             topic = c.topic,
             created = c.created_at,
         );
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(request.id)
-            .bind(request.topic)
-            .bind(request.within.map(|within| within.as_secs_f64()));
-        for value in values {
-            query = query.bind(value);
-        }
-        let done = query.execute(&pool).await.map_db()?;
+        let done = retry_conflicts(|| {
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(&request.id)
+                .bind(&request.topic)
+                .bind(request.within.map(|within| within.as_secs_f64()));
+            for value in &values {
+                query = query.bind(value);
+            }
+            query.execute(&pool)
+        })
+        .await
+        .map_db()?;
         Ok(done.rows_affected())
     }
 

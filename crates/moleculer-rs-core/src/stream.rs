@@ -241,7 +241,7 @@ impl StreamSender {
     /// has no packet to cancel a stream, so dropping it on the other node does not complete
     /// this, and the chunks are still sent until the stream ends. End such a stream yourself,
     /// for example after a time limit. Only a streamed answer whose caller's node leaves the
-    /// cluster is given up, which completes this.
+    /// cluster, or whose own broker stops, is given up, which completes this.
     pub async fn closed(&self) {
         self.0.closed().await;
     }

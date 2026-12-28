@@ -427,17 +427,6 @@ pub fn handler_shape(method: &ImplItemFn) -> syn::Result<Shape> {
     if ctx {
         args.remove(0);
     }
-    // By name and type: a param may be called `ctx`, and a type of a user `Context`.
-    let late = |a: &&&PatType| {
-        is_context(a)
-            && name_of(&a.pat).is_some_and(|n| n == "ctx" || n == "_ctx")
-            && matches!(&*a.ty, Type::Path(p)
-                if p.path.segments.last().is_some_and(|s| s.ident == "Context" || s.ident == "Ctx"))
-    };
-    if let Some(arg) = args.iter().find(late) {
-        let message = "`ctx: Context` comes right after `&self`, before the params";
-        return Err(syn::Error::new_spanned(arg, message));
-    }
     if let Some(arg) = args.iter().find(|a| matches!(*a.ty, Type::Reference(_))) {
         let message = "a param is an owned value: take `String` for `&str`, `Vec<T>` for `&[T]`";
         return Err(syn::Error::new_spanned(&arg.ty, message));

@@ -10,7 +10,7 @@ use std::{
 
 use futures_util::StreamExt;
 use lapin::{
-    Channel, Connection,
+    Channel, Connection, Consumer,
     message::Delivery,
     options::{BasicAckOptions, BasicConsumeOptions, BasicQosOptions},
     types::FieldTable,
@@ -19,7 +19,10 @@ use moleculer_rs_core::{
     BalancedSubscription, BoxFuture, Cluster, Incoming, PacketType, Result, Subscription,
     receive_tracked,
 };
-use tokio::sync::watch;
+use tokio::{
+    sync::watch,
+    time::{Instant, timeout},
+};
 
 use crate::{
     Balanced, State, Target, amqp_error,
@@ -31,6 +34,10 @@ use crate::{
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 const DISCONNECT_WAIT: Duration = Duration::from_secs(2);
+/// A `DISCONNECT` is delivered once no answer has come for this long, and at the latest after
+/// [`LAST_ANSWERS_MAX`].
+const LAST_ANSWERS_QUIET: Duration = Duration::from_millis(50);
+const LAST_ANSWERS_MAX: Duration = Duration::from_millis(500);
 
 /// A running consumer.
 pub(crate) struct Consumed {
@@ -85,6 +92,78 @@ impl Unacked {
     }
 }
 
+impl Shared {
+    /// Whether `delivery` is above the limit; says so when it is.
+    fn too_large(&self, queue: &str, delivery: &Delivery) -> bool {
+        let max = self.max_packet_size;
+        let over = max > 0 && delivery.data.len() > max;
+        if over {
+            tracing::warn!(
+                queue = %queue,
+                size = delivery.data.len(),
+                max,
+                "AMQP message dropped: larger than max_packet_size"
+            );
+        }
+        over
+    }
+}
+
+async fn subscribe(channel: &Channel, queue: &str, no_ack: bool) -> Result<Consumer> {
+    let options = BasicConsumeOptions {
+        no_ack,
+        ..Default::default()
+    };
+    channel
+        .basic_consume(queue.into(), "".into(), options, FieldTable::default())
+        .await
+        .map_err(amqp_error)
+}
+
+/// One task for `RES` and `DISCONNECT`: a node answers and then says goodbye, and the goodbye
+/// handled first would fail a call that has its answer. The broker does not keep the order of
+/// two queues, so the goodbye waits until the answers go quiet.
+fn read_replies(
+    (mut responses, response_queue): (Consumer, String),
+    (mut disconnects, disconnect_queue): (Consumer, String),
+    shared: Shared,
+) {
+    let response = move |shared: &Shared, delivery: Delivery| {
+        if !shared.too_large(&response_queue, &delivery) {
+            (shared.incoming)(PacketType::Response, &delivery.data);
+        }
+    };
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                next = responses.next() => {
+                    let Some(Ok(delivery)) = next else { break };
+                    response(&shared, delivery);
+                }
+                next = disconnects.next() => {
+                    let Some(Ok(goodbye)) = next else { break };
+                    let until = Instant::now() + LAST_ANSWERS_MAX;
+                    loop {
+                        let left = until.saturating_duration_since(Instant::now());
+                        let wait = left.min(LAST_ANSWERS_QUIET);
+                        let next = timeout(wait, responses.next()).await;
+                        let Ok(Some(Ok(delivery))) = next else { break };
+                        response(&shared, delivery);
+                        if left.is_zero() {
+                            break;
+                        }
+                    }
+                    if !shared.too_large(&disconnect_queue, &goodbye) {
+                        (shared.incoming)(PacketType::Disconnect, &goodbye.data);
+                    }
+                }
+            }
+        }
+        // Never cancelled by this node.
+        shared.lost.store(true, Ordering::Release);
+    });
+}
+
 /// Consumes `queue`, handing every message to `incoming`. With `ack` a message is acknowledged
 /// once it is handled; one that is too large is acknowledged and dropped.
 pub(crate) async fn consume(
@@ -94,37 +173,26 @@ pub(crate) async fn consume(
     ack: bool,
     shared: Shared,
 ) -> Result<Consumed> {
-    let options = BasicConsumeOptions {
-        no_ack: !ack,
-        ..Default::default()
-    };
-    let mut consumer = channel
-        .basic_consume(queue.into(), "".into(), options, FieldTable::default())
-        .await
-        .map_err(amqp_error)?;
+    let mut consumer = subscribe(channel, queue, !ack).await?;
     let tag = consumer.tag().to_string();
     let queue = queue.to_owned();
     let cancelled = Arc::new(AtomicBool::new(false));
     let ours = cancelled.clone();
     tokio::spawn(async move {
-        let max = shared.max_packet_size;
         if let (true, Some(cluster)) = (ack, &shared.cluster) {
             // The queue may hold requests already.
             cluster.until_connected().await;
         }
         while let Some(Ok(delivery)) = consumer.next().await {
-            if max > 0 && delivery.data.len() > max {
-                tracing::warn!(
-                    queue = %queue,
-                    size = delivery.data.len(),
-                    max,
-                    "AMQP message dropped: larger than max_packet_size"
-                );
-            } else if !ack {
-                (shared.incoming)(kind, &delivery.data);
-            } else if let Some(handled) = receive_tracked(&shared.incoming, kind, &delivery.data) {
-                shared.unacked.clone().ack_after(handled, delivery);
-                continue;
+            if !shared.too_large(&queue, &delivery) {
+                if !ack {
+                    (shared.incoming)(kind, &delivery.data);
+                } else if let Some(handled) =
+                    receive_tracked(&shared.incoming, kind, &delivery.data)
+                {
+                    shared.unacked.clone().ack_after(handled, delivery);
+                    continue;
+                }
             }
             if ack {
                 let _ = delivery.ack(BasicAckOptions::default()).await;
@@ -200,6 +268,7 @@ async fn consume_all(
         .await
         .map_err(amqp_error)?;
     let mut bindings = Vec::new();
+    let (mut responses, mut disconnects) = (None, None);
     for Subscription { topic, kind } in subscriptions {
         let queue = if targeted(topic, target.prefix_len) {
             topic.clone()
@@ -211,8 +280,47 @@ async fn consume_all(
             queue
         };
         declare_queue(&channel, &queue, *kind, &target.queues).await?;
-        let ack = *kind == PacketType::Request;
-        consume(&channel, &queue, *kind, ack, shared.clone()).await?;
+        match kind {
+            PacketType::Response => responses = Some(queue),
+            PacketType::Disconnect => disconnects = Some(queue),
+            _ => {
+                let ack = *kind == PacketType::Request;
+                consume(&channel, &queue, *kind, ack, shared.clone()).await?;
+            }
+        }
+    }
+    match (responses, disconnects) {
+        (Some(responses), Some(disconnects)) => {
+            let answers = subscribe(&channel, &responses, true).await?;
+            let goodbyes = subscribe(&channel, &disconnects, true).await?;
+            read_replies(
+                (answers, responses),
+                (goodbyes, disconnects),
+                shared.clone(),
+            );
+        }
+        // One without the other has no order to keep.
+        (Some(queue), None) => {
+            consume(
+                &channel,
+                &queue,
+                PacketType::Response,
+                false,
+                shared.clone(),
+            )
+            .await?;
+        }
+        (None, Some(queue)) => {
+            consume(
+                &channel,
+                &queue,
+                PacketType::Disconnect,
+                false,
+                shared.clone(),
+            )
+            .await?;
+        }
+        (None, None) => {}
     }
     Ok((channel, bindings))
 }
