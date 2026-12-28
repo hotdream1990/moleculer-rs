@@ -4,6 +4,24 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [1.5.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-core-v1.5.0...moleculer-rs-core-v1.5.1) - 2026-12-28
+
+### Fixed
+
+- *(moleculer-rs-core)* a node late with its heartbeat keeps its streamed answers, and a stream closed for overflow ends
+- *(moleculer-rs-core)* streams end when a call is dropped mid-send, when the broker stops, and stay closed after an overflow
+- *(moleculer-rs-core)* stopped hooks run after a started hook still running, not before it
+- *(moleculer-rs-core)* a streamed answer stops when the node reading it leaves
+- *(moleculer-rs-core)* with tracking, stop sends the answers of finished requests before DISCONNECT
+- *(moleculer-rs-core)* limit the out-of-order stream chunks held by a node to an estimated 64 MiB
+- *(moleculer-rs-core)* refuse a request under the node's own ID for a protected action unless the node sent it
+
+### Other
+
+- *(moleculer-rs-core)* rewrap the rustdoc of stop
+- Merge branch 'main' of https://github.com/hotdream1990/moleculer-rs into fix/core-audit
+- add the changelog sections of moleculer-rs 1.7.0, core 1.5.0 and cli 0.13.0
+
 ## [1.5.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-core-v1.4.0...moleculer-rs-core-v1.5.0) - 2026-12-26
 
 ### Added

@@ -4,6 +4,13 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [1.1.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-transporter-nats-v1.1.0...moleculer-rs-transporter-nats-v1.1.1) - 2026-12-28
+
+### Fixed
+
+- *(moleculer-rs-transporter-nats)* a RESPONSE or DISCONNECT subscription without the other is read
+- *(moleculer-rs-transporter-nats)* a call answered by a node that is leaving is no longer rejected
+
 ## [1.1.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-transporter-nats-v1.0.1...moleculer-rs-transporter-nats-v1.1.0) - 2026-12-26
 
 ### Added

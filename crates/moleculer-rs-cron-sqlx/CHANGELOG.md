@@ -4,6 +4,12 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.5.2](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-cron-sqlx-v0.5.1...moleculer-rs-cron-sqlx-v0.5.2) - 2026-12-28
+
+### Fixed
+
+- *(moleculer-rs-cron-sqlx)* claim runs without errors when the default isolation is stricter than read committed
+
 ## [0.5.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-cron-sqlx-v0.5.0...moleculer-rs-cron-sqlx-v0.5.1) - 2026-12-26
 
 ### Added

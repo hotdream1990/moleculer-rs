@@ -4,6 +4,17 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.6.2](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-sqlx-v0.6.1...moleculer-rs-sqlx-v0.6.2) - 2026-12-28
+
+### Fixed
+
+- *(moleculer-rs-sqlx)* add retry_conflicts for statements refused under a stricter default isolation
+- *(sqlx)* after-commit hooks run with the connection already back in the pool
+
+### Other
+
+- how to move from 0.12 or 0.13 to 1.x
+
 ## [0.6.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-sqlx-v0.6.0...moleculer-rs-sqlx-v0.6.1) - 2026-12-26
 
 ### Added

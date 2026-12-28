@@ -4,6 +4,20 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [1.7.1](https://github.com/hotdream1990/moleculer-rs/compare/v1.7.0...v1.7.1) - 2026-12-28
+
+### Fixed
+
+- *(moleculer-rs)* document when strategy options are warned about
+- *(moleculer-rs)* warn about plain variables spelt as after MOL_
+- *(moleculer-rs)* apply strategy options to the current strategy, warn when cacher options have no effect
+
+### Other
+
+- add the changelog sections of moleculer-rs 1.7.0, core 1.5.0 and cli 0.13.0
+- drop the affiliation note
+- how to move from 0.12 or 0.13 to 1.x
+
 ## [1.7.0](https://github.com/hotdream1990/moleculer-rs/compare/v1.6.0...v1.7.0) - 2026-12-26
 
 ### Added
