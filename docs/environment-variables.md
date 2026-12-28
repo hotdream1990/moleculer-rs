@@ -88,7 +88,7 @@ after `from_env`: `.transporter(Amqp::new(url).prefetch(20))`.
 | `REGISTRY_PREFERLOCAL` | `false` also balances to other nodes when the service is local |
 | `REGISTRY_STOPDELAY` | Default 100 |
 
-Without `REGISTRY_STRATEGY`, the strategy options change the strategy set in code; one it does not take is warned about.
+Without `REGISTRY_STRATEGY`, the strategy options change the strategy set in code; they are warned about when it takes none of them.
 
 ## Discovery
 

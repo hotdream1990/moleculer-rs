@@ -88,7 +88,7 @@ pub trait BrokerBuilderEnv: Sized + sealed::Sealed {
     /// them overwrite its config file. A variable of the retry policy, circuit breaker,
     /// bulkhead, tracking, tracing or strategy changes only its own field; only an `_ENABLED`
     /// variable turns one of these on or off. Strategy options without `REGISTRY_STRATEGY`
-    /// change the strategy already set, and are warned about when it does not take them.
+    /// change the strategy already set, and are warned about when it takes none of them.
     /// `CACHER_OPTIONS_*` without `CACHER` change nothing, not even a cacher set in code, and
     /// are warned about. So is a plain variable spelt as after `MOL_`, such as
     /// `REQUEST_TIMEOUT` for `REQUESTTIMEOUT`; it is not read.
