@@ -4,6 +4,19 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.7.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-jobs-sqlx-v0.7.0...moleculer-rs-jobs-sqlx-v0.7.1) - 2026-12-28
+
+### Fixed
+
+- *(moleculer-rs-jobs-sqlx)* no conflict errors from job updates under a stricter default isolation
+- *(jobs-sqlx)* job limits hold when the database defaults to a stricter isolation level
+- *(jobs-sqlx)* ensure_table no longer locks an up to date table
+
+### Other
+
+- how to move from 0.12 or 0.13 to 1.x
+- release ([#93](https://github.com/hotdream1990/moleculer-rs/pull/93))
+
 ## [0.7.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-jobs-sqlx-v0.6.0...moleculer-rs-jobs-sqlx-v0.7.0) - 2026-12-26
 
 ### Added

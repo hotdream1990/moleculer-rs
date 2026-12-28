@@ -4,6 +4,18 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [1.4.2](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-web-v1.4.1...moleculer-rs-web-v1.4.2) - 2026-12-28
+
+### Fixed
+
+- *(moleculer-rs-web)* fail the file stream of a multipart request that is cancelled mid-upload
+- *(web)* warn when PORT is not a port number
+
+### Other
+
+- *(moleculer-rs-web)* action visibility and properties are checked on one instance
+- *(web)* add the request body fix to the 1.4.1 changelog
+
 ## [1.4.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-web-v1.4.0...moleculer-rs-web-v1.4.1) - 2026-12-26
 
 ### Fixed

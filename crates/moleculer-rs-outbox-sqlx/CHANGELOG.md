@@ -4,6 +4,19 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.7.2](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-outbox-sqlx-v0.7.1...moleculer-rs-outbox-sqlx-v0.7.2) - 2026-12-28
+
+### Fixed
+
+- *(moleculer-rs-outbox-sqlx)* a failing delete of finished messages waits for its turn instead of running on every poll
+- *(moleculer-rs-outbox-sqlx)* record deliveries when the default isolation is stricter than read committed
+- *(outbox-sqlx)* old finished messages are deleted in batches, so a large backlog clears
+- *(outbox-sqlx)* ensure_table no longer blocks writes on a complete table
+
+### Other
+
+- how to move from 0.12 or 0.13 to 1.x
+
 ## [0.7.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-outbox-sqlx-v0.7.0...moleculer-rs-outbox-sqlx-v0.7.1) - 2026-12-26
 
 ### Added

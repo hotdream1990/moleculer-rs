@@ -4,6 +4,16 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.13.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-cli-v0.13.0...moleculer-rs-cli-v0.13.1) - 2026-12-28
+
+### Fixed
+
+- *(cli)* warn about cluster variables that mol does not read
+
+### Other
+
+- add the changelog sections of moleculer-rs 1.7.0, core 1.5.0 and cli 0.13.0
+
 ## [0.13.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-cli-v0.12.0...moleculer-rs-cli-v0.13.0) - 2026-12-26
 
 ### Added

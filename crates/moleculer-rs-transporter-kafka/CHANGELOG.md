@@ -4,6 +4,16 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.7.2](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-transporter-kafka-v0.7.1...moleculer-rs-transporter-kafka-v0.7.2) - 2026-12-28
+
+### Fixed
+
+- *(moleculer-rs-transporter-kafka)* a call answered just before its node leaves no longer fails
+
+### Other
+
+- *(kafka)* say that a message is not delivered again
+
 ## [0.7.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-transporter-kafka-v0.7.0...moleculer-rs-transporter-kafka-v0.7.1) - 2026-12-26
 
 ### Added

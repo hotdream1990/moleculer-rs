@@ -4,6 +4,13 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.7.2](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-rate-limit-sqlx-v0.7.1...moleculer-rs-rate-limit-sqlx-v0.7.2) - 2026-12-28
+
+### Fixed
+
+- *(moleculer-rs-rate-limit-sqlx)* count every hit when the default isolation is repeatable read or serializable
+- *(rate-limit-sqlx)* ensure_table no longer blocks writes on a complete table
+
 ## [0.7.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-rate-limit-sqlx-v0.7.0...moleculer-rs-rate-limit-sqlx-v0.7.1) - 2026-12-26
 
 ### Added

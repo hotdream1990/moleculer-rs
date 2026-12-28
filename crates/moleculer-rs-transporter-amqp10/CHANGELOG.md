@@ -4,6 +4,16 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.9.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-transporter-amqp10-v0.9.0...moleculer-rs-transporter-amqp10-v0.9.1) - 2026-12-28
+
+### Fixed
+
+- *(moleculer-rs-transporter-amqp10)* a call answered just before its node leaves no longer fails
+
+### Other
+
+- ask for core 1.5 inside the workspace
+
 ## [0.8.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-transporter-amqp10-v0.7.0...moleculer-rs-transporter-amqp10-v0.8.0) - 2026-12-26
 
 ### Added
