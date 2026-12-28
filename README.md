@@ -189,6 +189,8 @@ Measurements and details: [docs/tuning.md](https://github.com/hotdream1990/molec
 
 Running a Rust service next to Moleculer JS ones, or in place of one: [docs/replacing-a-js-service.md](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/replacing-a-js-service.md).
 
+gRPC services behind actions: [docs/grpc-services.md](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/grpc-services.md).
+
 Python services in the same cluster, with a third-party port of Moleculer: [docs/python-services.md](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/python-services.md).
 
 ## Roadmap

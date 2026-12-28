@@ -30,6 +30,25 @@ broker.run().await
 
 (`?` here needs a `main` whose error type takes `std::io::Error`, such as `Box<dyn std::error::Error>`.)
 
+## A gateway node
+
+The HTTP gateway can run on nodes of its own, with no other service. It finds the actions of the cluster
+through the transporter, so services come and go without a change to it, and only these nodes need a public
+port:
+
+```rust,ignore
+let mut api = RouteConfig::new("/api");
+api.auto_aliases = true;                                 // the `rest` paths of the actions
+api.whitelist = Some(vec!["users.*".into(), "orders.*".into()]);
+
+let broker = BrokerBuilder::from_env()?.build();         // TRANSPORTER=nats://nats:4222
+broker.add_service(ApiGateway::new(Settings::default().port(3000).route(api))).await?;
+broker.run().await
+```
+
+Run two or more behind a load balancer. List what is public in `whitelist`: without one, a route serves every
+published action of the cluster.
+
 ## Node ID
 
 Every node needs its own node ID within its namespace. **Two nodes with one ID stop each other**, the one
