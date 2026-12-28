@@ -8,7 +8,7 @@ use std::{
     future::Future,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -26,6 +26,9 @@ use crate::{
 
 /// Finished messages are deleted once in this many runs of the worker.
 const SWEEP_EVERY: u64 = 100;
+
+/// How many one delete takes: a large backlog goes in pieces, so no statement runs long.
+const SWEEP_BATCH: u64 = 5_000;
 
 /// How often the worker looks for due messages that no handler takes, to say so in the log.
 const UNHANDLED_CHECK_EVERY_SECS: u64 = 600;
@@ -50,6 +53,8 @@ pub struct Worker {
     claim_where: Vec<&'static str>,
     skip_where: Vec<(&'static str, String)>,
     runs: Arc<AtomicU64>,
+    /// The last delete was full: the next run goes on.
+    sweep_more: Arc<AtomicBool>,
     unhandled_checked: Arc<AtomicU64>,
 }
 
@@ -84,6 +89,7 @@ impl Worker {
             claim_where: Vec::new(),
             skip_where: Vec::new(),
             runs: Arc::new(AtomicU64::new(0)),
+            sweep_more: Arc::default(),
             unhandled_checked: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -163,6 +169,7 @@ impl Worker {
     }
 
     /// How long `sent` and `skipped` messages are kept. Default 7 days; `failed` ones stay.
+    /// Older ones are deleted now and then, at most 5,000 in one run until none is left.
     #[must_use]
     pub fn keep(mut self, keep: Duration) -> Self {
         self.keep = Some(keep);
@@ -270,7 +277,8 @@ impl Worker {
                 break;
             }
         }
-        if (self.runs.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(SWEEP_EVERY) {
+        let runs = self.runs.fetch_add(1, Ordering::Relaxed) + 1;
+        if runs.is_multiple_of(SWEEP_EVERY) || self.sweep_more.load(Ordering::Relaxed) {
             self.sweep().await?;
         }
         self.warn_unhandled().await;
@@ -573,18 +581,24 @@ impl Worker {
             &c.finished_at
         };
         let sql = format!(
-            "DELETE FROM {t} WHERE
-               ({status} = 'sent' AND {finished} < now() - make_interval(secs => $1))
-               OR ({status} = 'skipped' AND {skipped_at} < now() - make_interval(secs => $1))",
+            "DELETE FROM {t} WHERE {id} = ANY(ARRAY(
+               SELECT {id} FROM {t} WHERE
+                 ({status} = 'sent' AND {finished} < now() - make_interval(secs => $1))
+                 OR ({status} = 'skipped' AND {skipped_at} < now() - make_interval(secs => $1))
+               LIMIT {SWEEP_BATCH} FOR UPDATE SKIP LOCKED))",
             t = self.outbox.table,
+            id = c.id,
             status = c.status,
             finished = c.finished_at,
         );
-        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let deleted = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(keep.as_secs_f64())
             .execute(&pool)
             .await
-            .map_db()?;
+            .map_db()?
+            .rows_affected();
+        self.sweep_more
+            .store(deleted >= SWEEP_BATCH, Ordering::Relaxed);
         Ok(())
     }
 }
