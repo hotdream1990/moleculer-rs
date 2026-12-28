@@ -15,7 +15,7 @@ use std::{
 
 use moleculer_rs_core::{BoxFuture, Error, EventOptions, Result, Service, ServiceBroker, Value};
 use moleculer_rs_cron::{Cron, Job, Shutdown};
-use moleculer_rs_sqlx::{DbResultExt, sqlx};
+use moleculer_rs_sqlx::{DbResultExt, retry_conflicts, sqlx};
 use sqlx::Row;
 
 use crate::{
@@ -278,7 +278,8 @@ impl Worker {
             }
         }
         let runs = self.runs.fetch_add(1, Ordering::Relaxed) + 1;
-        if runs.is_multiple_of(SWEEP_EVERY) || self.sweep_more.load(Ordering::Relaxed) {
+        // Cleared before the delete: one that fails waits for its turn again.
+        if self.sweep_more.swap(false, Ordering::Relaxed) || runs.is_multiple_of(SWEEP_EVERY) {
             self.sweep().await?;
         }
         self.warn_unhandled().await;
@@ -338,11 +339,13 @@ impl Worker {
             due = c.next_attempt_at,
         );
         let topics: Vec<String> = self.handlers.keys().cloned().collect();
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(topics)
-            .fetch_all(&pool)
-            .await
-            .map_db()?;
+        let rows = retry_conflicts(|| {
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(&topics)
+                .fetch_all(&pool)
+        })
+        .await
+        .map_db()?;
         rows.iter()
             .map(|row| {
                 let n: i64 = row.try_get("n").map_db()?;
@@ -404,13 +407,15 @@ impl Worker {
             due = c.next_attempt_at,
             topic = c.topic,
         );
-        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(self.stuck_after.as_secs_f64())
-            .bind(self.takes_any_topic())
-            .bind(topics)
-            .execute(&pool)
-            .await
-            .map_db()?;
+        retry_conflicts(|| {
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(self.stuck_after.as_secs_f64())
+                .bind(self.takes_any_topic())
+                .bind(&topics)
+                .execute(&pool)
+        })
+        .await
+        .map_db()?;
         Ok(())
     }
 
@@ -439,13 +444,15 @@ impl Worker {
                 last_error = c.last_error,
                 topic = c.topic,
             );
-            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(any_topic)
-                .bind(&topics)
-                .bind(without_nul(reason))
-                .execute(&pool)
-                .await
-                .map_db()?;
+            retry_conflicts(|| {
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(any_topic)
+                    .bind(&topics)
+                    .bind(without_nul(reason))
+                    .execute(&pool)
+            })
+            .await
+            .map_db()?;
         }
         Ok(())
     }
@@ -496,13 +503,15 @@ impl Worker {
             topic = c.topic,
             attempts = c.attempts,
         );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(self.batch)
-            .bind(self.takes_any_topic())
-            .bind(topics)
-            .fetch_all(&pool)
-            .await
-            .map_db()?;
+        let rows = retry_conflicts(|| {
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(self.batch)
+                .bind(self.takes_any_topic())
+                .bind(&topics)
+                .fetch_all(&pool)
+        })
+        .await
+        .map_db()?;
         let mut taken = Vec::with_capacity(rows.len());
         for row in &rows {
             let id: String = row.try_get("id").map_db()?;
@@ -591,12 +600,14 @@ impl Worker {
             status = c.status,
             finished = c.finished_at,
         );
-        let deleted = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(keep.as_secs_f64())
-            .execute(&pool)
-            .await
-            .map_db()?
-            .rows_affected();
+        let deleted = retry_conflicts(|| {
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(keep.as_secs_f64())
+                .execute(&pool)
+        })
+        .await
+        .map_db()?
+        .rows_affected();
         self.sweep_more
             .store(deleted >= SWEEP_BATCH, Ordering::Relaxed);
         Ok(())

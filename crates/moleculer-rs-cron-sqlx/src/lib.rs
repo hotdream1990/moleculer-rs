@@ -21,7 +21,7 @@ use std::{
 
 use moleculer_rs_core::Result;
 use moleculer_rs_cron::{CronLock, LockFuture};
-use moleculer_rs_sqlx::{DbResultExt, Pg, sqlx};
+use moleculer_rs_sqlx::{DbResultExt, Pg, retry_conflicts, sqlx};
 
 /// How long claims are kept before they are deleted. Default.
 const RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
@@ -124,13 +124,15 @@ impl CronLock for PgCronLock {
                 "INSERT INTO {} (job, slot) VALUES ($1, $2) ON CONFLICT DO NOTHING",
                 self.table
             );
-            let inserted = sqlx::query(sqlx::AssertSqlSafe(insert))
-                .bind(job)
-                .bind(slot as i64)
-                .execute(&pool)
-                .await
-                .map_db()?
-                .rows_affected();
+            let inserted = retry_conflicts(|| {
+                sqlx::query(sqlx::AssertSqlSafe(insert.as_str()))
+                    .bind(job)
+                    .bind(slot as i64)
+                    .execute(&pool)
+            })
+            .await
+            .map_db()?
+            .rows_affected();
             if (self.claims.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(SWEEP_EVERY) {
                 let delete = format!(
                     "DELETE FROM {table} AS old
@@ -141,10 +143,12 @@ impl CronLock for PgCronLock {
                 );
                 let keep = self.retention.as_secs_f64();
                 tokio::spawn(async move {
-                    let swept = sqlx::query(sqlx::AssertSqlSafe(delete))
-                        .bind(keep)
-                        .execute(&pool)
-                        .await;
+                    let swept = retry_conflicts(|| {
+                        sqlx::query(sqlx::AssertSqlSafe(delete.as_str()))
+                            .bind(keep)
+                            .execute(&pool)
+                    })
+                    .await;
                     if let Err(err) = swept {
                         tracing::warn!("cron: cannot delete old claims: {err}");
                     }

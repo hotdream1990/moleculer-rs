@@ -34,8 +34,9 @@ points before the switch.
   as `NotFoundError` with its code and type, declare it once with `error_class!` (since 0.6.0).
 - **JSON key order.** Replies keep keys in alphabetical order; Moleculer JS keeps the order they were written in
   (`success` first). The JSON means the same; do not compare raw bytes, compare parsed values.
-- **Cache keys.** Keys are built from sorted params, so a Rust node and a JS node share cache entries only when the
-  action lists `keys`, or its params are already in alphabetical order.
+- **Cache keys.** Keys are built with object keys sorted, so a Rust node and a JS node share a cache entry only when
+  every object that goes into the key (all the params, or the values of `keys`) already has its keys in alphabetical
+  order, at every level. Else each misses the other's entry. Numbers and text listed in `keys` are always shared.
 - **Headers.** Moleculer 0.14 (protocol v4) has no request or event headers; they are dropped on a link to a 0.14 node.
 - **Types.** `use moleculer_rs::prelude::*;` gives `Value`, `Map` and `json!`; the whole crate is at
   `moleculer_rs::serde_json`, so you do not need to add `serde_json` to `Cargo.toml` for them.
