@@ -241,10 +241,22 @@ impl Transporter for Nats {
                         }
                     }
                 }
-                if let (Some(responses), Some(disconnects)) = (responses, disconnects) {
-                    let limit = Limit::new(max, &reporter);
-                    let incoming = incoming.clone();
-                    readers.push(read_replies(responses, disconnects, incoming, limit));
+                let limit = Limit::new(max, &reporter);
+                match (responses, disconnects) {
+                    (Some(responses), Some(disconnects)) => {
+                        let incoming = incoming.clone();
+                        readers.push(read_replies(responses, disconnects, incoming, limit));
+                    }
+                    // One without the other has no order to keep.
+                    (Some(subscriber), None) => {
+                        let kind = PacketType::Response;
+                        readers.push(read(subscriber, kind, incoming.clone(), limit));
+                    }
+                    (None, Some(subscriber)) => {
+                        let kind = PacketType::Disconnect;
+                        readers.push(read(subscriber, kind, incoming.clone(), limit));
+                    }
+                    (None, None) => {}
                 }
                 // Subscriptions must reach the server before the first DISCOVER goes out.
                 client.flush().await.map_err(nats_error)?;
