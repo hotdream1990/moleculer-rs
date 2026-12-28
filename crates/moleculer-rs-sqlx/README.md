@@ -142,6 +142,14 @@ Over the same runs the default served 15 to 31 percent more queries than the poo
   fails one query. Use 1 to 5 s; for a higher one raise `idle_timeout` above it, or use `None` to
   ping every time. The pool logs a warning when it opens with a threshold it cannot reach.
 
+## Stricter default isolation
+
+A database whose default is `repeatable read` or `serializable` refuses a statement now and then
+because of a concurrent one (SQLSTATE 40001). `retry_conflicts(|| query.execute(&db))` runs such a
+statement again; the jobs, outbox, cron and rate limit stores use it for their own. It is for a
+statement that is a transaction of its own: a transaction of yours keeps its isolation level, and
+a refused one has to be run again as a whole.
+
 ## Events and metrics
 
 The mixin `pg.service()` tells the broker how the database is doing, as the transporter does.

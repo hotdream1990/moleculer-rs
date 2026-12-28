@@ -5,7 +5,7 @@
 use std::{collections::VecDeque, time::Duration};
 
 use moleculer_rs_core::{Error, Result};
-use moleculer_rs_sqlx::{DbResultExt, sqlx};
+use moleculer_rs_sqlx::{DbResultExt, retry_conflicts, sqlx};
 
 use crate::{
     delivery::{Delivery, Message, Outcome},
@@ -27,12 +27,14 @@ impl Worker {
             status = c.status,
             attempts = c.attempts,
         );
-        let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(&message.id)
-            .bind(message.attempt)
-            .execute(&pool)
-            .await
-            .map_db()?;
+        let done = retry_conflicts(|| {
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(&message.id)
+                .bind(message.attempt)
+                .execute(&pool)
+        })
+        .await
+        .map_db()?;
         Ok(done.rows_affected() > 0)
     }
 
@@ -51,12 +53,14 @@ impl Worker {
             id_type = c.id_type.sql(),
         );
         for message in messages {
-            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(&message.id)
-                .bind(message.attempt)
-                .execute(&pool)
-                .await
-                .map_db()?;
+            retry_conflicts(|| {
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(&message.id)
+                    .bind(message.attempt)
+                    .execute(&pool)
+            })
+            .await
+            .map_db()?;
         }
         Ok(())
     }
@@ -118,14 +122,16 @@ impl Worker {
             id_type = c.id_type.sql(),
             attempts = c.attempts,
         );
-        let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(id)
-            .bind(status)
-            .bind(note)
-            .bind(attempt)
-            .execute(&pool)
-            .await
-            .map_db()?;
+        let done = retry_conflicts(|| {
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(id)
+                .bind(status)
+                .bind(note)
+                .bind(attempt)
+                .execute(&pool)
+        })
+        .await
+        .map_db()?;
         self.check_taken_over(id, done.rows_affected());
         Ok(())
     }
@@ -163,14 +169,16 @@ impl Worker {
             id_type = c.id_type.sql(),
             attempts = c.attempts,
         );
-        let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(id)
-            .bind(note)
-            .bind(wait)
-            .bind(attempt)
-            .execute(&pool)
-            .await
-            .map_db()?;
+        let done = retry_conflicts(|| {
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(id)
+                .bind(&note)
+                .bind(wait)
+                .bind(attempt)
+                .execute(&pool)
+        })
+        .await
+        .map_db()?;
         self.check_taken_over(id, done.rows_affected());
         Ok(())
     }

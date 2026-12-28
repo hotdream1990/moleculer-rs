@@ -186,7 +186,7 @@ mod pg;
 mod tx;
 mod watch;
 
-pub use error::{DbResultExt, db_error};
+pub use error::{DbResultExt, db_error, retry_conflicts};
 pub use fast::{Pool, PoolConn};
 pub use filter::{Filter, Param};
 pub use pg::{Pg, PgOptions};
