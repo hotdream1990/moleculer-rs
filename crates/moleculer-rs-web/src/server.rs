@@ -74,6 +74,7 @@ pub(crate) struct Server {
     action: String,
     ip: String,
     port: u16,
+    ignored_port: Option<String>,
     https: Option<Https>,
     http2: bool,
     request_timeout: Duration,
@@ -97,6 +98,7 @@ impl Server {
             action: format!("{}.rest", settings.name),
             ip: settings.ip.clone(),
             port: settings.port,
+            ignored_port: settings.ignored_port.clone(),
             https: settings.https.clone(),
             http2: settings.http2,
             request_timeout: settings.request_timeout,
@@ -161,6 +163,10 @@ impl Server {
             .as_ref()
             .map(|https| https.acceptor(self.http2))
             .transpose()?;
+        // Not when the code set another port after the defaults.
+        if let Some(value) = self.ignored_port.as_ref().filter(|_| self.port == 3000) {
+            tracing::warn!(variable = "PORT", value = %value, "not a port number, listening on 3000");
+        }
         let listener = TcpListener::bind((self.ip.as_str(), self.port))
             .await
             .map_err(|e| {

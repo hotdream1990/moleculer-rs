@@ -1,7 +1,7 @@
 //! Broker options from environment variables, as moleculer-runner reads them.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
     str::FromStr,
     time::{Duration, Instant},
@@ -87,7 +87,11 @@ pub trait BrokerBuilderEnv: Sized + sealed::Sealed {
     /// Applies the environment variables over the options already set, as the runner lets
     /// them overwrite its config file. A variable of the retry policy, circuit breaker,
     /// bulkhead, tracking, tracing or strategy changes only its own field; only an `_ENABLED`
-    /// variable turns one of these on or off.
+    /// variable turns one of these on or off. Strategy options without `REGISTRY_STRATEGY`
+    /// change the strategy already set, and are warned about when it takes none of them.
+    /// `CACHER_OPTIONS_*` without `CACHER` change nothing, not even a cacher set in code, and
+    /// are warned about. So is a plain variable spelt as after `MOL_`, such as
+    /// `REQUEST_TIMEOUT` for `REQUESTTIMEOUT`; it is not read.
     fn with_env(self) -> Result<Self>;
 
     /// Applies the JSON file at `path`, then the environment variables over it, over the
@@ -138,6 +142,8 @@ struct Env {
     file: HashMap<String, (String, String)>,
     /// Lower case paths that an option has read, from `MOL_` variables or the file.
     used: HashSet<String>,
+    /// Plain variables spelt as after `MOL_` (`REQUEST_TIMEOUT`), with the name that is read.
+    misspelt: BTreeMap<String, String>,
 }
 
 impl Env {
@@ -178,6 +184,7 @@ impl Env {
             mol,
             file: HashMap::new(),
             used: HashSet::new(),
+            misspelt: BTreeMap::new(),
         }
     }
 
@@ -202,6 +209,12 @@ impl Env {
             let name = path.replace('.', "_").to_uppercase();
             if let Some(value) = self.vars.get(&name) {
                 return Some((name, value.clone()));
+            }
+        }
+        for name in mol_spellings(path) {
+            if self.vars.contains_key(&name) {
+                let read = path.replace('.', "_").to_uppercase();
+                self.misspelt.insert(name, read);
             }
         }
         in_file.and_then(|path| self.file.get(&path).cloned())
@@ -256,6 +269,9 @@ impl Env {
 
     /// Warns about `MOL_` variables and file keys that no option read.
     fn warn_unused(&self) {
+        for (var, read) in &self.misspelt {
+            tracing::warn!(variable = %var, "ignored, did you mean {read}?");
+        }
         for (path, (var, _)) in &self.mol {
             if !self.used.contains(path) {
                 tracing::warn!(variable = %var, option = %path, "unknown or unsupported option, ignored");
@@ -349,6 +365,28 @@ fn scalar_text(value: &Value) -> Option<String> {
         Value::Bool(_) | Value::Number(_) => Some(value.to_string()),
         _ => None,
     }
+}
+
+/// The names that a path such as `circuitBreaker.halfOpenTime` has after `MOL_`, with `_` or
+/// `__` between the levels, when they differ from its plain name.
+fn mol_spellings(path: &str) -> impl Iterator<Item = String> {
+    let mut words = String::new();
+    let mut lower = false;
+    for c in path.chars() {
+        if c.is_uppercase() && lower {
+            words.push('_');
+        }
+        lower = c.is_lowercase();
+        words.extend(c.to_uppercase());
+    }
+    let plain = path.replace('.', "_").to_uppercase();
+    let names = [words.replace('.', "_"), words.replace('.', "__")];
+    let second = (names[0] != names[1]).then(|| names[1].clone());
+    let [first, _] = names;
+    [Some(first), second]
+        .into_iter()
+        .flatten()
+        .filter(move |name| *name != plain)
 }
 
 /// `CIRCUIT_BREAKER__HALF_OPEN_TIME` is `circuitBreaker.halfOpenTime`.
@@ -685,7 +723,53 @@ fn strategy(env: &mut Env, current: &Strategy) -> Result<Option<Strategy>> {
     let vnodes = env.number("registry.strategyOptions.vnodes")?;
     let ring_size = env.number("registry.strategyOptions.ringSize")?;
     let Some((var, name)) = env.find("registry.strategy") else {
-        return Ok(None);
+        // Without `registry.strategy` the options go to the strategy the builder has.
+        return Ok(match current.clone() {
+            Strategy::CpuUsage(mut o) if sample_count.is_some() || low_cpu.is_some() => {
+                o.sample_count = sample_count.unwrap_or(o.sample_count);
+                o.low_cpu_usage = low_cpu.unwrap_or(o.low_cpu_usage);
+                Some(Strategy::CpuUsage(o))
+            }
+            Strategy::Latency(mut o)
+                if sample_count.is_some()
+                    || low_latency.is_some()
+                    || collect_count.is_some()
+                    || ping_interval.is_some() =>
+            {
+                o.sample_count = sample_count.unwrap_or(o.sample_count);
+                o.low_latency = low_latency.unwrap_or(o.low_latency);
+                o.collect_count = collect_count.unwrap_or(o.collect_count);
+                o.ping_interval = ping_interval.unwrap_or(o.ping_interval);
+                Some(Strategy::Latency(o))
+            }
+            Strategy::Shard(mut o)
+                if shard_key.is_some() || vnodes.is_some() || ring_size.is_some() =>
+            {
+                o.key = shard_key.unwrap_or(o.key);
+                o.vnodes = vnodes.unwrap_or(o.vnodes);
+                o.ring_size = ring_size.or(o.ring_size);
+                Some(Strategy::Shard(o))
+            }
+            _ => {
+                let set = [
+                    sample_count.map(|_: usize| "sampleCount"),
+                    low_cpu.map(|_: f64| "lowCpuUsage"),
+                    low_latency.map(|_| "lowLatency"),
+                    collect_count.map(|_: usize| "collectCount"),
+                    ping_interval.map(|_| "pingInterval"),
+                    shard_key.map(|_| "shardKey"),
+                    vnodes.map(|_: usize| "vnodes"),
+                    ring_size.map(|_| "ringSize"),
+                ];
+                for option in set.into_iter().flatten() {
+                    tracing::warn!(
+                        option = %format!("registry.strategyOptions.{option}"),
+                        "has no effect with the current strategy, set REGISTRY_STRATEGY"
+                    );
+                }
+                None
+            }
+        });
     };
     let normalized = name.to_ascii_lowercase();
     Ok(Some(match normalized.as_str() {

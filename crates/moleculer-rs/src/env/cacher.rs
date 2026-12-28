@@ -4,6 +4,15 @@ use moleculer_rs_core::{BrokerBuilder, MemoryCacher, MemoryLruCacher, Result};
 
 use super::{Env, invalid};
 
+const OPTIONS: [&str; 6] = [
+    "cacher.options.ttl",
+    "cacher.options.maxParamsLength",
+    "cacher.options.max",
+    "cacher.options.redis",
+    "cacher.options.prefix",
+    "cacher.options.pingInterval",
+];
+
 const TYPES: &str = "true, Memory, MemoryLRU, Redis or a redis:// URL";
 
 pub(super) fn apply(b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
@@ -18,6 +27,11 @@ pub(super) fn apply(b: BrokerBuilder, env: &mut Env) -> Result<BrokerBuilder> {
         ping_interval: env.millis("cacher.options.pingInterval")?,
     };
     let Some((var, name)) = plain.or(kind) else {
+        for option in OPTIONS {
+            if let Some((variable, _)) = env.find(option) {
+                tracing::warn!(%variable, "has no effect without CACHER, ignored");
+            }
+        }
         return Ok(b);
     };
     // Memory and Redis cachers take the same two options.
