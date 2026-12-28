@@ -14,9 +14,10 @@ use std::{
     },
 };
 
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use moleculer_rs_core::{
-    BalancedSubscription, BoxFuture, Cluster, Error, Incoming, Result, Subscription, Transporter,
+    BalancedSubscription, BoxFuture, Cluster, Error, Incoming, PacketType, Result, Subscription,
+    Transporter,
 };
 use tokio::task::JoinHandle;
 
@@ -228,10 +229,22 @@ impl Transporter for Nats {
                 });
                 let client = options.connect(servers).await.map_err(nats_error)?;
                 let mut readers = Vec::with_capacity(subscriptions.len());
+                let (mut responses, mut disconnects) = (None, None);
                 for Subscription { topic, kind } in subscriptions {
                     let subscriber = client.subscribe(topic).await.map_err(nats_error)?;
+                    match kind {
+                        PacketType::Response => responses = Some(subscriber),
+                        PacketType::Disconnect => disconnects = Some(subscriber),
+                        _ => {
+                            let limit = Limit::new(max, &reporter);
+                            readers.push(read(subscriber, kind, incoming.clone(), limit));
+                        }
+                    }
+                }
+                if let (Some(responses), Some(disconnects)) = (responses, disconnects) {
                     let limit = Limit::new(max, &reporter);
-                    readers.push(read(subscriber, kind, incoming.clone(), limit));
+                    let incoming = incoming.clone();
+                    readers.push(read_replies(responses, disconnects, incoming, limit));
                 }
                 // Subscriptions must reach the server before the first DISCOVER goes out.
                 client.flush().await.map_err(nats_error)?;
@@ -378,10 +391,46 @@ impl Limit {
     }
 }
 
+/// One task for `RES` and `DISCONNECT`: a node answers and then says goodbye, and the goodbye
+/// read first would fail a call that has its answer. The client queues messages in the order
+/// the server sends them, so what is queued when a `DISCONNECT` is read goes first.
+fn read_replies(
+    mut responses: async_nats::Subscriber,
+    mut disconnects: async_nats::Subscriber,
+    incoming: Incoming,
+    limit: Limit,
+) -> JoinHandle<()> {
+    // The queue of a subscription holds no more (the default `subscription_capacity`), so this
+    // is enough even when responses never stop coming.
+    const QUEUE: usize = 64 * 1024;
+    let deliver = move |kind, msg: async_nats::Message| {
+        if !limit.exceeded(&msg.subject, msg.payload.len()) {
+            incoming(kind, &msg.payload);
+        }
+    };
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                Some(msg) = responses.next() => deliver(PacketType::Response, msg),
+                Some(goodbye) = disconnects.next() => {
+                    for _ in 0..QUEUE {
+                        // Unconstrained: out of budget would look like an empty queue.
+                        let queued = tokio::task::unconstrained(responses.next()).now_or_never();
+                        let Some(Some(msg)) = queued else { break };
+                        deliver(PacketType::Response, msg);
+                    }
+                    deliver(PacketType::Disconnect, goodbye);
+                }
+                else => break,
+            }
+        }
+    })
+}
+
 /// Hands every message of `subscriber` to `incoming`, except those above the limit.
 fn read(
     mut subscriber: async_nats::Subscriber,
-    kind: moleculer_rs_core::PacketType,
+    kind: PacketType,
     incoming: Incoming,
     limit: Limit,
 ) -> JoinHandle<()> {
