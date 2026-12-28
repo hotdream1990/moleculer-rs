@@ -39,7 +39,9 @@ pub struct Request {
     /// `req.$alias.toString()`; only set for the same hooks.
     pub alias: Option<String>,
     /// The custom properties of the called action's schema (`roles`, `auth`, ...), as the extra
-    /// keys of `req.$action`; only set for the same hooks.
+    /// keys of `req.$action`; only set for the same hooks. They are those of one instance of the
+    /// action, a local one first, and another may serve the call: while instances differ, as in
+    /// a rolling deploy, check a new restriction in the action too.
     pub action_props: Map<String, Value>,
 }
 
