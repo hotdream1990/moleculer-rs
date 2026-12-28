@@ -29,6 +29,7 @@ let broker = BrokerBuilder::default()
 
 - A nested option is its path in upper case joined by `_`: `circuitBreaker.halfOpenTime` is `CIRCUITBREAKER_HALFOPENTIME`.
 - The `MOL_` form, `MOL_CIRCUIT_BREAKER__HALF_OPEN_TIME`, reaches the same option, wins over the plain name, and is logged when it names no option.
+- A plain name spelt as after `MOL_`, such as `REQUEST_TIMEOUT` or `NODE_ID`, is not read and is warned about.
 - Empty variables are ignored. Booleans are `true`, `false`, `1` or `0`. Lists are comma separated.
 - Times are in **milliseconds** unless the table says seconds.
 - A value that does not fit its option stops the start with an error that names the variable.

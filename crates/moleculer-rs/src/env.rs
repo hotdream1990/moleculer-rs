@@ -1,7 +1,7 @@
 //! Broker options from environment variables, as moleculer-runner reads them.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
     str::FromStr,
     time::{Duration, Instant},
@@ -90,7 +90,8 @@ pub trait BrokerBuilderEnv: Sized + sealed::Sealed {
     /// variable turns one of these on or off. Strategy options without `REGISTRY_STRATEGY`
     /// change the strategy already set, and are warned about when it does not take them.
     /// `CACHER_OPTIONS_*` without `CACHER` change nothing, not even a cacher set in code, and
-    /// are warned about.
+    /// are warned about. So is a plain variable spelt as after `MOL_`, such as
+    /// `REQUEST_TIMEOUT` for `REQUESTTIMEOUT`; it is not read.
     fn with_env(self) -> Result<Self>;
 
     /// Applies the JSON file at `path`, then the environment variables over it, over the
@@ -141,6 +142,8 @@ struct Env {
     file: HashMap<String, (String, String)>,
     /// Lower case paths that an option has read, from `MOL_` variables or the file.
     used: HashSet<String>,
+    /// Plain variables spelt as after `MOL_` (`REQUEST_TIMEOUT`), with the name that is read.
+    misspelt: BTreeMap<String, String>,
 }
 
 impl Env {
@@ -181,6 +184,7 @@ impl Env {
             mol,
             file: HashMap::new(),
             used: HashSet::new(),
+            misspelt: BTreeMap::new(),
         }
     }
 
@@ -205,6 +209,12 @@ impl Env {
             let name = path.replace('.', "_").to_uppercase();
             if let Some(value) = self.vars.get(&name) {
                 return Some((name, value.clone()));
+            }
+        }
+        for name in mol_spellings(path) {
+            if self.vars.contains_key(&name) {
+                let read = path.replace('.', "_").to_uppercase();
+                self.misspelt.insert(name, read);
             }
         }
         in_file.and_then(|path| self.file.get(&path).cloned())
@@ -259,6 +269,9 @@ impl Env {
 
     /// Warns about `MOL_` variables and file keys that no option read.
     fn warn_unused(&self) {
+        for (var, read) in &self.misspelt {
+            tracing::warn!(variable = %var, "ignored, did you mean {read}?");
+        }
         for (path, (var, _)) in &self.mol {
             if !self.used.contains(path) {
                 tracing::warn!(variable = %var, option = %path, "unknown or unsupported option, ignored");
@@ -352,6 +365,28 @@ fn scalar_text(value: &Value) -> Option<String> {
         Value::Bool(_) | Value::Number(_) => Some(value.to_string()),
         _ => None,
     }
+}
+
+/// The names that a path such as `circuitBreaker.halfOpenTime` has after `MOL_`, with `_` or
+/// `__` between the levels, when they differ from its plain name.
+fn mol_spellings(path: &str) -> impl Iterator<Item = String> {
+    let mut words = String::new();
+    let mut lower = false;
+    for c in path.chars() {
+        if c.is_uppercase() && lower {
+            words.push('_');
+        }
+        lower = c.is_lowercase();
+        words.extend(c.to_uppercase());
+    }
+    let plain = path.replace('.', "_").to_uppercase();
+    let names = [words.replace('.', "_"), words.replace('.', "__")];
+    let second = (names[0] != names[1]).then(|| names[1].clone());
+    let [first, _] = names;
+    [Some(first), second]
+        .into_iter()
+        .flatten()
+        .filter(move |name| *name != plain)
 }
 
 /// `CIRCUIT_BREAKER__HALF_OPEN_TIME` is `circuitBreaker.halfOpenTime`.
