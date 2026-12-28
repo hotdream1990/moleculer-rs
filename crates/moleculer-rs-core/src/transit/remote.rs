@@ -20,6 +20,7 @@ use crate::{
     packets::{PacketType, PingPacket, RequestPacket, ResponsePacket},
     registry::ActionEndpoint,
     stream::Stream,
+    tracker::Running,
 };
 
 /// Handler of every remote action endpoint: sends `REQ` now and waits for `RES`.
@@ -89,6 +90,29 @@ impl Transit {
     /// Whether the node is known to be gone; `false` for the balancer's empty node ID.
     pub(super) fn has_left(&self, node_id: &str) -> bool {
         !node_id.is_empty() && lock(&self.nodes).get(node_id).is_some_and(|n| !n.available)
+    }
+
+    /// The cancel signal of a streamed answer to `reader`, sent at once if it has left.
+    fn watch_reader(&self, reader: &Arc<str>) -> oneshot::Receiver<()> {
+        let (cancel, cancelled) = oneshot::channel();
+        let mut pumps = lock(&self.res_pumps);
+        // Checked under the lock, so this or `cancel_pumps` sees a node that leaves now.
+        if self.has_left(reader) {
+            let _ = cancel.send(());
+        } else {
+            let of_reader = pumps.entry(reader.clone()).or_default();
+            // A pump that has ended dropped its receiver.
+            of_reader.retain(|c| !c.is_closed());
+            of_reader.push(cancel);
+        }
+        cancelled
+    }
+
+    /// Stops sending the streamed answers nobody reads any more.
+    pub(super) fn cancel_pumps(&self, node_id: &str) {
+        for cancel in lock(&self.res_pumps).remove(node_id).into_iter().flatten() {
+            let _ = cancel.send(());
+        }
     }
 
     /// Fails the calls waiting on a node that left.
@@ -324,6 +348,7 @@ impl ServiceBroker {
             Err(err) => Box::pin(async move { Err(err) }),
         };
         let broker = self.clone();
+        let answering = self.0.tracker.as_ref().map(|t| t.answering());
         spawn_after_first_poll(endpoint.as_deref(), async move {
             // As a throw does in Moleculer, a panic answers with an error instead of leaving
             // the caller to wait for its timeout.
@@ -331,7 +356,8 @@ impl ServiceBroker {
                 Ok(result) => result,
                 Err(payload) => Err(panicked(payload)),
             };
-            if let Err(err) = broker.respond(id, sender, meta, result, done).await {
+            let sent = broker.respond(id, sender, meta, result, (done, answering));
+            if let Err(err) = sent.await {
                 tracing::warn!(%err, "unable to send response");
             }
         });
@@ -341,19 +367,20 @@ impl ServiceBroker {
     pub(super) fn refuse_request(&self, p: RequestPacket, err: Error) {
         let answer = self
             .clone()
-            .respond(p.id, p.sender, Meta::default(), Err(err), None);
+            .respond(p.id, p.sender, Meta::default(), Err(err), (None, None));
         spawn_logged(answer);
     }
 
-    /// Sends the `RES` of a request, or a streamed answer. `done` is dropped after the `RES`, the
-    /// opening one of a stream, as in Moleculer.
+    /// Sends the `RES` of a request, or a streamed answer. `done`, the two marks of a request
+    /// still to answer, is dropped after the `RES`, the opening one of a stream, as in
+    /// Moleculer.
     async fn respond(
         self,
         id: Arc<str>,
         sender: Arc<str>,
         meta: Meta,
         result: Result<Value>,
-        done: Option<oneshot::Sender<()>>,
+        done: (Option<oneshot::Sender<()>>, Option<Running>),
     ) -> Result<()> {
         let Some(transit) = self.transit() else {
             return Ok(());
@@ -394,7 +421,15 @@ impl ServiceBroker {
         (packet.stream, packet.seq) = streams::open(marks, &out);
         let opening = transit.send(PacketType::Response, Some(&sender), &packet)?;
         let chunk = streams::response_chunk(&packet);
-        let pump = streams::pump(self.clone(), PacketType::Response, sender, out, chunk, None);
+        let cancel = Some(transit.watch_reader(&sender));
+        let pump = streams::pump(
+            self.clone(),
+            PacketType::Response,
+            sender,
+            out,
+            chunk,
+            cancel,
+        );
         Box::pin(async move {
             opening.await?;
             drop(done);

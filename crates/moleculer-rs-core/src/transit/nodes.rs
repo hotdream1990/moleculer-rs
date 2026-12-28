@@ -184,6 +184,7 @@ impl ServiceBroker {
         self.registry().remove_node(node_id);
         transit.reject_pending(node_id);
         transit.close_streams(node_id);
+        transit.cancel_pumps(node_id);
         let event = json!({ "node": node, "unexpected": unexpected });
         self.announce("$node.disconnected", event);
         self.announce("$services.changed", json!({ "localService": false }));

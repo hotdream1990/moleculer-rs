@@ -72,6 +72,8 @@ pub(crate) struct Transit {
     pending: Mutex<FxHashMap<Arc<str>, Pending>>,
     req_streams: Mutex<HashMap<Arc<str>, streams::Inbound<crate::packets::RequestPacket>>>,
     res_streams: Mutex<HashMap<Arc<str>, streams::Inbound<ResponsePacket>>>,
+    /// Cancels the streamed answers still being sent, by the node reading them.
+    res_pumps: Mutex<HashMap<Arc<str>, Vec<oneshot::Sender<()>>>>,
     /// Estimated bytes of the stream chunks held out of order, in both stream maps.
     pooled_bytes: Arc<AtomicUsize>,
     nodes: Mutex<HashMap<Arc<str>, nodes::Node>>,
@@ -131,6 +133,7 @@ impl Transit {
             pending: Mutex::default(),
             req_streams: Mutex::default(),
             res_streams: Mutex::default(),
+            res_pumps: Mutex::default(),
             pooled_bytes: Arc::default(),
             nodes: Mutex::default(),
             catalog: Mutex::default(),
