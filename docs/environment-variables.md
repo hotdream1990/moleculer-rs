@@ -87,6 +87,8 @@ after `from_env`: `.transporter(Amqp::new(url).prefetch(20))`.
 | `REGISTRY_PREFERLOCAL` | `false` also balances to other nodes when the service is local |
 | `REGISTRY_STOPDELAY` | Default 100 |
 
+Without `REGISTRY_STRATEGY`, the strategy options change the strategy set in code; one it does not take is warned about.
+
 ## Discovery
 
 | Variable | Meaning |
@@ -118,6 +120,8 @@ All off by default.
 | `CACHER_OPTIONS_REDIS` | Redis URL when `CACHER=Redis` |
 | `CACHER_OPTIONS_PREFIX` | Redis key prefix, instead of `MOL-<namespace>` |
 | `CACHER_OPTIONS_PINGINTERVAL` | Redis ping, milliseconds |
+
+The `CACHER_OPTIONS_*` need `CACHER`: without it they are warned about and ignored, and do not change a cacher set in code.
 
 The cacher only serves the actions that are marked to be cached, e.g. `#[action(cache(keys = ["id"], ttl = 60))]`.
 
