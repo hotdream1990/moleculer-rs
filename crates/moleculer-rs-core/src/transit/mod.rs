@@ -375,6 +375,7 @@ impl Transit {
         // Nothing more arrives: waiting calls and incoming streams end now.
         lock(&self.pending).clear();
         self.close_all_streams();
+        self.cancel_all_pumps();
         self.set_active();
         self.set_gauges(0.0, 0.0);
         let event = serde_json::json!({ "graceFul": true });

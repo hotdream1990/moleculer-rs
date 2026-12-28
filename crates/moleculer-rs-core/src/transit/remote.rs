@@ -41,12 +41,22 @@ struct PendingGuard {
     /// Stops the task sending the request stream. A call that ends before a successful answer
     /// (timeout, error, dropped) does, so it does not go on sending.
     pump: Option<oneshot::Sender<()>>,
+    /// That task, until the `REQ` is out.
+    unsent: Option<(BoxFuture<()>, oneshot::Sender<()>)>,
 }
 
 impl Drop for PendingGuard {
     fn drop(&mut self) {
         if let Some(cancel) = self.pump.take() {
             let _ = cancel.send(());
+        }
+        // Dropped while the `REQ` was being sent: it may still arrive, and whoever got it
+        // waits for its stream to end.
+        if let Some((pump, cancel)) = self.unsent.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let _ = cancel.send(());
+            runtime.spawn(pump);
         }
         if let Some(transit) = self.broker.transit() {
             lock(&transit.pending).remove(&self.id);
@@ -97,7 +107,7 @@ impl Transit {
         let (cancel, cancelled) = oneshot::channel();
         let mut pumps = lock(&self.res_pumps);
         // Checked under the lock, so this or `cancel_pumps` sees a node that leaves now.
-        if self.has_left(reader) {
+        if self.has_left(reader) || !self.connected.load(Ordering::Acquire) {
             let _ = cancel.send(());
         } else {
             let of_reader = pumps.entry(reader.clone()).or_default();
@@ -111,6 +121,13 @@ impl Transit {
     /// Stops sending the streamed answers nobody reads any more.
     pub(super) fn cancel_pumps(&self, node_id: &str) {
         for cancel in lock(&self.res_pumps).remove(node_id).into_iter().flatten() {
+            let _ = cancel.send(());
+        }
+    }
+
+    /// Stops sending every streamed answer: nothing leaves a closed transporter.
+    pub(super) fn cancel_all_pumps(&self) {
+        for cancel in lock(&self.res_pumps).drain().flat_map(|(_, of)| of) {
             let _ = cancel.send(());
         }
     }
@@ -237,11 +254,16 @@ impl ServiceBroker {
             broker: self,
             id: ctx.id,
             pump: None,
+            unsent: pump,
         };
         Ok(async move {
             let mut guard = guard;
-            sent.await?;
-            guard.pump = pump.map(|(pump, cancel)| {
+            if let Err(err) = sent.await {
+                // It did not leave, so there is no stream to end.
+                guard.unsent = None;
+                return Err(err);
+            }
+            guard.pump = guard.unsent.take().map(|(pump, cancel)| {
                 tokio::spawn(pump);
                 cancel
             });
