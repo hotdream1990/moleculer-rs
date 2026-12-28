@@ -2,6 +2,7 @@
 // the caller (it names tables and columns); it is logged.
 
 use std::{
+    future::Future,
     sync::{
         OnceLock,
         atomic::{AtomicU64, Ordering::Relaxed},
@@ -75,6 +76,38 @@ pub fn db_error(err: sqlx::Error) -> Error {
         s if s.starts_with("08") || s == "53300" || s.starts_with("57P") => unavailable(&err),
         _ => internal(&err),
     }
+}
+
+/// Most times [`retry_conflicts`] runs a statement.
+const MOST_TRIES: u64 = 100;
+
+/// Runs a statement again while Postgres refuses it because of a concurrent one (SQLSTATE 40001),
+/// as a database whose default isolation is `repeatable read` or `serializable` does. Only for a
+/// statement that is a transaction of its own, such as `execute(&pool)`: inside a transaction the
+/// refused statement has aborted it, and the whole transaction is what has to run again.
+pub async fn retry_conflicts<T, F, Fut>(mut statement: F) -> std::result::Result<T, sqlx::Error>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = std::result::Result<T, sqlx::Error>>,
+{
+    let mut tries = 1;
+    loop {
+        match statement().await {
+            Err(err) if tries < MOST_TRIES && is_serialization_failure(&err) => {
+                // At once the first time, then a little later each time.
+                if tries > 1 {
+                    tokio::time::sleep(Duration::from_millis(tries.min(10))).await;
+                }
+                tries += 1;
+            }
+            done => return done,
+        }
+    }
+}
+
+fn is_serialization_failure(err: &sqlx::Error) -> bool {
+    err.as_database_error()
+        .is_some_and(|db| db.code().as_deref() == Some("40001"))
 }
 
 /// Whether the database could not be reached: a lost or refused connection, TLS, or a server that
