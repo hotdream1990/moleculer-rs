@@ -30,7 +30,8 @@ pub use route::*;
 pub struct Settings {
     /// Service name. Default: `api`.
     pub name: String,
-    /// Port. Default: `$PORT` or 3000.
+    /// Port. Default: `$PORT` or 3000. A `PORT` that is not a port number is warned about when
+    /// the gateway starts, and 3000 is used.
     pub port: u16,
     /// Address. Default: `$IP` or `0.0.0.0`.
     pub ip: String,
@@ -97,18 +98,20 @@ pub struct Settings {
     /// `Protected` and only services on this node (and `ApiGateway::handle()`) can change the
     /// routes; moleculer-web leaves both public, so any node of the cluster can.
     pub remote_route_actions: bool,
+    /// The value of `PORT` when it is not a port number, to warn about at start.
+    pub(crate) ignored_port: Option<String>,
     pub(crate) middlewares: Vec<Middleware>,
     pub(crate) on_error: Option<OnError>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
+        let env_port = std::env::var("PORT").ok().filter(|p| !p.is_empty());
+        let port = env_port.as_ref().and_then(|p| p.parse().ok());
         Self {
             name: "api".into(),
-            port: std::env::var("PORT")
-                .ok()
-                .and_then(|p| p.parse().ok())
-                .unwrap_or(3000),
+            port: port.unwrap_or(3000),
+            ignored_port: env_port.filter(|_| port.is_none()),
             ip: std::env::var("IP")
                 .ok()
                 .filter(|i| !i.is_empty())
@@ -146,6 +149,7 @@ impl Settings {
     /// Sets the port.
     pub fn port(mut self, port: u16) -> Self {
         self.port = port;
+        self.ignored_port = None;
         self
     }
 
