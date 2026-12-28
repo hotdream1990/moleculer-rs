@@ -191,9 +191,47 @@ pub fn hoist_options(args: impl IntoIterator<Item = String>) -> Vec<String> {
     [program, options, trailing, words, params].concat()
 }
 
+/// Warns about the variables that a service reads to join the cluster and `mol` does not.
+/// Values are not printed: a URL may carry a password.
+fn warn_ignored(opts: &ConnectOpts) {
+    let protocol = &opts.protocol_version;
+    let serializer = opts.serializer_name();
+    for (name, value) in std::env::vars_os() {
+        let (Some(name), Some(value)) = (name.to_str(), value.to_str()) else {
+            continue;
+        };
+        if value.is_empty() {
+            continue;
+        }
+        // As the broker reads names: `MOL_NODE_ID` is `MOL_NODEID`, and a `MOL_` variable
+        // reaches the same option as the plain one.
+        let (mol, path) = match name.strip_prefix("MOL_") {
+            Some(rest) => (true, rest.replace("__", ".").replace('_', "")),
+            None => (false, name.replace('_', ".")),
+        };
+        let flag = match path.to_ascii_lowercase().as_str() {
+            "transporter" if mol && opts.transporter != value => "pass --transporter",
+            "namespace" if mol && opts.namespace != value => "pass --namespace",
+            "serializer" if mol && !serializer.eq_ignore_ascii_case(value) => "pass --serializer",
+            "transit.protocolversion" if mol && protocol != value => "pass --protocol-version",
+            "nodeid" if mol && opts.node_id.as_deref() != Some(value) => "pass --node-id",
+            "registry.discoverer" if !value.eq_ignore_ascii_case("local") => {
+                "mol discovers nodes through the transporter only"
+            }
+            "transit.disableversioncheck" if value == "true" || value == "1" => {
+                "pass --protocol-version of the cluster"
+            }
+            "moleculer.config" if !mol => "pass its options as flags",
+            _ => continue,
+        };
+        eprintln!("warning: mol does not read {}: {flag}", printable(name));
+    }
+}
+
 /// Starts the CLI node and gives the cluster time to answer. Unlike a service, it fails at
 /// once when the transporter cannot connect.
 pub async fn connect(opts: &ConnectOpts) -> Result<ServiceBroker, String> {
+    warn_ignored(opts);
     let url = opts.transporter_url();
     let protocol = match opts.protocol_version.as_str() {
         "4" => ProtocolVersion::V4,

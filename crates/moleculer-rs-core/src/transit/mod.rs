@@ -19,7 +19,7 @@ use std::{
     panic::{self, AssertUnwindSafe},
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -74,6 +74,8 @@ pub(crate) struct Transit {
     res_streams: Mutex<HashMap<Arc<str>, streams::Inbound<ResponsePacket>>>,
     /// Cancels the streamed answers still being sent, by the node reading them.
     res_pumps: Mutex<HashMap<Arc<str>, Vec<oneshot::Sender<()>>>>,
+    /// Estimated bytes of the stream chunks held out of order, in both stream maps.
+    pooled_bytes: Arc<AtomicUsize>,
     nodes: Mutex<HashMap<Arc<str>, nodes::Node>>,
     /// Held while an INFO or a disconnect changes a node and the registry, so they apply one at
     /// a time: a transporter may read their topics in parallel. Taken before `nodes`.
@@ -132,6 +134,7 @@ impl Transit {
             req_streams: Mutex::default(),
             res_streams: Mutex::default(),
             res_pumps: Mutex::default(),
+            pooled_bytes: Arc::default(),
             nodes: Mutex::default(),
             catalog: Mutex::default(),
             announcements: OnceLock::new(),

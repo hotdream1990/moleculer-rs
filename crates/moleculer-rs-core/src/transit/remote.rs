@@ -121,13 +121,20 @@ impl Transit {
     }
 }
 
-/// A protected action is only for this node: other nodes do not see it in discovery, and one
-/// that names it anyway gets the error of an action that does not exist.
-fn is_hidden_from(visibility: &Visibility, sender: &str, own: &str) -> bool {
-    *visibility == Visibility::Protected && sender != own
-}
-
 impl ServiceBroker {
+    /// A protected action is only for this node: other nodes do not see it in discovery, and
+    /// one that names it anyway gets the error of an action that does not exist. A request under
+    /// this node's own ID is its own only while the node waits for the answer.
+    fn is_hidden(&self, visibility: &Visibility, sender: &str, id: &str) -> bool {
+        let sent_here = || {
+            sender == self.node_id()
+                && self
+                    .transit()
+                    .is_some_and(|t| lock(&t.pending).contains_key(id))
+        };
+        *visibility == Visibility::Protected && !sent_here()
+    }
+
     /// Encodes and registers the request right away; the returned future only holds what the
     /// answer needs, so it stays small.
     fn send_request(self, ctx: Context) -> Result<impl Future<Output = Result<Value>> + Send> {
@@ -295,7 +302,7 @@ impl ServiceBroker {
                 .registry()
                 .local_action(&p.action, self.node_id())
                 .and_then(
-                    |ep| match is_hidden_from(&ep.def.visibility, &sender, self.node_id()) {
+                    |ep| match self.is_hidden(&ep.def.visibility, &sender, &p.id) {
                         true => Err(Error::service_not_found(&p.action, Some(self.node_id()))),
                         false => Ok(ep),
                     },

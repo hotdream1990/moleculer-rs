@@ -178,13 +178,13 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                     }
                     actions.push(name.clone());
                 }
-                // A handler that returns no `Result` is reported at its return type.
-                let span = match &method.sig.output {
-                    syn::ReturnType::Type(_, ty) => ty.span(),
-                    syn::ReturnType::Default => ident.span(),
-                };
-                let span = span.resolved_at(Span::call_site());
+                // A handler that returns no `Result`, or a reply that cannot be sent, is
+                // reported at its return type.
+                let span = output_span(&method.sig);
                 let unwrap = quote_spanned!(span=> res?);
+                let reply = quote_spanned!(span=>
+                    { use ::moleculer_rs::ReplyValue as _; ::moleculer_rs::Reply(res).into_value() }
+                );
                 let timeout =
                     timeout.map(|ms| quote!(.timeout(::std::time::Duration::from_millis(#ms))));
                 let cache = cache.map(|spec| cache_call(*spec));
@@ -220,7 +220,7 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                         async move {
                             let res = #call;
                             let res = #unwrap;
-                            { use ::moleculer_rs::ReplyValue as _; ::moleculer_rs::Reply(res).into_value() }
+                            #reply
                         }
                     }
                 }) #timeout #fallback #(#hooks)* #cache #params #visibility #(#options)*))
@@ -233,6 +233,10 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                 options,
             } => {
                 let call = invoke(ident, &handler_shape(method)?);
+                // Without this, a handler that returns no `Result` is reported in the code that
+                // reads its params, which the user did not write.
+                let span = output_span(&method.sig);
+                let done = quote_spanned!(span=> let () = res?;);
                 let group = group.map(|g| quote!(.group(#g)));
                 let debounce =
                     debounce.map(|ms| quote!(.debounce(::std::time::Duration::from_millis(#ms))));
@@ -242,7 +246,11 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                     let this = this.clone();
                     move |ctx: ::moleculer_rs::Context| {
                         let this = this.clone();
-                        async move { #call }
+                        async move {
+                            let res = #call;
+                            #done
+                            ::core::result::Result::Ok(())
+                        }
                     }
                 }) #group #debounce #throttle #(#options)*))
             }
@@ -266,6 +274,15 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
             }
         }
     })
+}
+
+/// Where to report a mistake about what a handler returns.
+fn output_span(sig: &syn::Signature) -> Span {
+    let span = match &sig.output {
+        syn::ReturnType::Type(_, ty) => ty.span(),
+        syn::ReturnType::Default => sig.ident.span(),
+    };
+    span.resolved_at(Span::call_site())
 }
 
 fn hook(method: Tokens, ident: &syn::Ident) -> Tokens {

@@ -70,7 +70,7 @@ impl Outbox {
     }
 
     /// Creates the table and its indexes if they are not there; call it once the pool is open, or
-    /// create them in a migration.
+    /// create them in a migration. On a table that has its indexes it does not block writes.
     ///
     /// An index that a newer version adds to a table already there blocks writes while it is built.
     /// On a large table create it beforehand, e.g. for the table `outbox`:
@@ -128,11 +128,23 @@ impl Outbox {
             .execute(&mut *tx)
             .await
             .map_db()?;
-        for index in [&due, &sending] {
-            sqlx::query(sqlx::AssertSqlSafe(index.as_str()))
-                .execute(&mut *tx)
-                .await
-                .map_db()?;
+        // `CREATE INDEX IF NOT EXISTS` locks out writers even when the index is there.
+        for (suffix, sql) in [("due", &due), ("sending", &sending)] {
+            let there: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                   WHERE i.indrelid = to_regclass($1) AND c.relname = lower($2)::name)",
+            )
+            .bind(t)
+            .bind(format!("{index}_{suffix}"))
+            .fetch_one(&mut *tx)
+            .await
+            .map_db()?;
+            if !there {
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .execute(&mut *tx)
+                    .await
+                    .map_db()?;
+            }
         }
         tx.commit().await
     }

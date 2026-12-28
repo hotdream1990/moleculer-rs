@@ -89,6 +89,8 @@ let route = RouteConfig::new("/api")
 
 `meta.user` is `null` for an anonymous request, so test the value, not only that the key is there.
 
+The gateway checks visibility and `req.action_props` on one instance of the action (a local one first), and another may serve the call. While instances define an action differently, as in a rolling deploy that adds a restriction, do not rely on these alone: check in the action too.
+
 `authentication` and `authorization` are set on a route, not on an alias. To leave a few aliases public, give them a route of their own, with names that tell the two apart:
 
 ```rust,ignore
