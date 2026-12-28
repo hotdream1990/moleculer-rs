@@ -19,7 +19,6 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 ### Other
 
 - *(moleculer-rs-core)* rewrap the rustdoc of stop
-- Merge branch 'main' of https://github.com/hotdream1990/moleculer-rs into fix/core-audit
 - add the changelog sections of moleculer-rs 1.7.0, core 1.5.0 and cli 0.13.0
 
 ## [1.5.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-core-v1.4.0...moleculer-rs-core-v1.5.0) - 2026-12-26

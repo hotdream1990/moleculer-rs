@@ -13,7 +13,6 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Other
 
-- Merge pull request #107 from hotdream1990/fix/web-upload-drop
 - *(moleculer-rs-web)* action visibility and properties are checked on one instance
 - *(web)* add the request body fix to the 1.4.1 changelog
 
