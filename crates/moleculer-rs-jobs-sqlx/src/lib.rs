@@ -83,7 +83,8 @@ impl PgJobStore {
     /// version up to date (the columns `meta` and `progress` are added, `owner` may be null). The
     /// service of [`Jobs`](moleculer_rs_jobs::Jobs) does it when it starts when the table or a
     /// column is missing; call it yourself to do it at another time. A table made by a migration
-    /// needs `meta jsonb`, `progress jsonb` and a nullable `owner`.
+    /// needs `meta jsonb`, `progress jsonb` and a nullable `owner`. A table that is up to date is
+    /// not locked.
     pub async fn ensure_table(&self) -> Result<()> {
         // The SQL of this store is built with `format!` from the table name, which `table`
         // checked as a plain identifier, and every value is a bind: that is why it is given to
@@ -126,6 +127,25 @@ impl PgJobStore {
             .execute(&mut *tx)
             .await
             .map_db()?;
+        // `ALTER TABLE` and `CREATE INDEX` lock the table even when they have nothing to do.
+        let complete: bool = sqlx::query_scalar(
+            "SELECT
+               (SELECT count(*) FROM pg_attribute WHERE attrelid = to_regclass($1)
+                  AND NOT attisdropped AND (attname IN ('meta', 'progress')
+                  OR (attname = 'owner' AND NOT attnotnull))) = 3
+               AND (SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                  WHERE i.indrelid = to_regclass($1) AND c.relname IN
+                  (lower($2 || '_running')::name, lower($2 || '_node')::name,
+                   lower($2 || '_expires')::name)) = 3",
+        )
+        .bind(t)
+        .bind(&index)
+        .fetch_one(&mut *tx)
+        .await
+        .map_db()?;
+        if complete {
+            return tx.commit().await;
+        }
         for sql in statements {
             sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .execute(&mut *tx)
