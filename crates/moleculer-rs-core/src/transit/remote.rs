@@ -20,6 +20,7 @@ use crate::{
     packets::{PacketType, PingPacket, RequestPacket, ResponsePacket},
     registry::ActionEndpoint,
     stream::Stream,
+    tracker::Running,
 };
 
 /// Handler of every remote action endpoint: sends `REQ` now and waits for `RES`.
@@ -317,6 +318,7 @@ impl ServiceBroker {
             Err(err) => Box::pin(async move { Err(err) }),
         };
         let broker = self.clone();
+        let answering = self.0.tracker.as_ref().map(|t| t.answering());
         spawn_after_first_poll(endpoint.as_deref(), async move {
             // As a throw does in Moleculer, a panic answers with an error instead of leaving
             // the caller to wait for its timeout.
@@ -324,7 +326,8 @@ impl ServiceBroker {
                 Ok(result) => result,
                 Err(payload) => Err(panicked(payload)),
             };
-            if let Err(err) = broker.respond(id, sender, meta, result, done).await {
+            let sent = broker.respond(id, sender, meta, result, (done, answering));
+            if let Err(err) = sent.await {
                 tracing::warn!(%err, "unable to send response");
             }
         });
@@ -334,19 +337,20 @@ impl ServiceBroker {
     pub(super) fn refuse_request(&self, p: RequestPacket, err: Error) {
         let answer = self
             .clone()
-            .respond(p.id, p.sender, Meta::default(), Err(err), None);
+            .respond(p.id, p.sender, Meta::default(), Err(err), (None, None));
         spawn_logged(answer);
     }
 
-    /// Sends the `RES` of a request, or a streamed answer. `done` is dropped after the `RES`, the
-    /// opening one of a stream, as in Moleculer.
+    /// Sends the `RES` of a request, or a streamed answer. `done`, the two marks of a request
+    /// still to answer, is dropped after the `RES`, the opening one of a stream, as in
+    /// Moleculer.
     async fn respond(
         self,
         id: Arc<str>,
         sender: Arc<str>,
         meta: Meta,
         result: Result<Value>,
-        done: Option<oneshot::Sender<()>>,
+        done: (Option<oneshot::Sender<()>>, Option<Running>),
     ) -> Result<()> {
         let Some(transit) = self.transit() else {
             return Ok(());

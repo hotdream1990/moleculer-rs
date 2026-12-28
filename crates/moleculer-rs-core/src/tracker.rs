@@ -24,7 +24,7 @@ pub(crate) struct Counter {
 }
 
 /// Decrements the count when the handler future ends, also on cancel.
-struct Running(Arc<Counter>);
+pub(crate) struct Running(Arc<Counter>);
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -55,11 +55,12 @@ impl Counter {
     }
 }
 
-/// Counts running local requests and events per service, and outgoing remote requests per
-/// broker, so `stop` can wait for them.
+/// Counts running local requests and events per service, outgoing remote requests per broker
+/// and incoming remote requests not answered yet, so `stop` can wait for them.
 #[derive(Default)]
 pub(crate) struct Tracker {
     broker: Arc<Counter>,
+    answers: Arc<Counter>,
     services: Mutex<HashMap<Arc<str>, Arc<Counter>>>,
 }
 
@@ -79,6 +80,16 @@ impl Tracker {
             Some(counter) => counter.drained(timeout).await,
             None => true,
         }
+    }
+
+    /// Held for an incoming request until its `RES` is sent: the handler ends before that.
+    pub fn answering(&self) -> Running {
+        self.answers.enter()
+    }
+
+    /// Waits for the answers of the incoming remote requests to be sent.
+    pub async fn drained_answers(&self, timeout: Duration) -> bool {
+        self.answers.drained(timeout).await
     }
 
     /// Waits for the outgoing remote requests (`stopping`).

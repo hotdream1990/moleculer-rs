@@ -16,6 +16,9 @@ use crate::{
     Error, Result, ServiceBroker, dispatch::CatchPanic, prepare::Prepared, services::ServiceHook,
 };
 
+/// What `stop` still gives the answers to leave when its timeout is used up.
+const ANSWER_GRACE: Duration = Duration::from_millis(100);
+
 tokio::task_local! {
     /// The broker this task is stopping, so a `stop` from one of its hooks does not wait for
     /// itself.
@@ -274,6 +277,7 @@ impl ServiceBroker {
             }
         }
         let services = self.local_services();
+        let deadline = tokio::time::Instant::now().checked_add(self.options().shutdown_timeout);
         let results = join_all(services.iter().map(|svc| self.run_stopped(svc))).await;
         // Like `Promise.all`, only the first failure is reported.
         if let Some(err) = results.into_iter().find_map(Result::err) {
@@ -288,6 +292,17 @@ impl ServiceBroker {
             let payload =
                 json!({ "error": error, "module": "broker", "type": "failedServicesStop" });
             self.emit_internal("$broker.error", payload).await;
+        }
+        // The last handlers have ended, their answers may still be on the way out: they must
+        // leave before the DISCONNECT, which makes the callers give up.
+        if let Some(tracker) = &self.0.tracker {
+            let left = deadline.map_or(Duration::MAX, |d| {
+                d.saturating_duration_since(tokio::time::Instant::now())
+            });
+            // A handler over the timeout was reported above; no second full wait for it.
+            if !tracker.drained_answers(left.max(ANSWER_GRACE)).await {
+                tracing::warn!("some requests were not answered before the disconnect");
+            }
         }
         // Reporters stop first: a last report must not hit a closed transporter.
         let reporters = self.0.reporters.iter();
