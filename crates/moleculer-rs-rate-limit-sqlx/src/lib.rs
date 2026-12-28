@@ -128,7 +128,8 @@ impl PgRateLimit {
         self
     }
 
-    /// Creates the table and its index if they are not there.
+    /// Creates the table and its index if they are not there. On a table that has its index it
+    /// does not block writes.
     pub async fn ensure_table(&self) -> Result<()> {
         // One node at a time: two `CREATE TABLE IF NOT EXISTS` at once can fail on a new database.
         let mut tx = self.pg.begin().await?;
@@ -140,16 +141,29 @@ impl PgRateLimit {
         // The table name was checked by `table` as a plain identifier, and every value is a bind:
         // that is why the SQL is given to sqlx as `AssertSqlSafe`.
         let (t, index) = (&self.table, self.table.replace('.', "_"));
-        for sql in [
-            format!(
-                "CREATE TABLE IF NOT EXISTS {t} (
-                   key text PRIMARY KEY,
-                   count bigint NOT NULL,
-                   reset_at timestamptz NOT NULL
-                 )"
-            ),
-            format!("CREATE INDEX IF NOT EXISTS {index}_reset_at ON {t} (reset_at)"),
-        ] {
+        let create = format!(
+            "CREATE TABLE IF NOT EXISTS {t} (
+               key text PRIMARY KEY,
+               count bigint NOT NULL,
+               reset_at timestamptz NOT NULL
+             )"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(create))
+            .execute(&mut *tx)
+            .await
+            .map_db()?;
+        // `CREATE INDEX IF NOT EXISTS` locks out writers even when the index is there.
+        let indexed: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+               WHERE i.indrelid = to_regclass($1) AND c.relname = lower($2)::name)",
+        )
+        .bind(t)
+        .bind(format!("{index}_reset_at"))
+        .fetch_one(&mut *tx)
+        .await
+        .map_db()?;
+        if !indexed {
+            let sql = format!("CREATE INDEX IF NOT EXISTS {index}_reset_at ON {t} (reset_at)");
             sqlx::query(sqlx::AssertSqlSafe(sql))
                 .execute(&mut *tx)
                 .await
