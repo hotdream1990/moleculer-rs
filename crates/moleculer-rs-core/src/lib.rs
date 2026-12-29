@@ -7,6 +7,8 @@ mod broker;
 mod builder;
 mod cacher;
 mod call;
+#[cfg(feature = "cbor")]
+mod cbor;
 mod context;
 mod debug;
 mod debugging;

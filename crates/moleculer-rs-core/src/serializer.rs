@@ -58,11 +58,8 @@ impl Serializer {
             Self::MsgPack => rmp_serde::to_vec_named(value).map_err(|err| invalid(err.to_string())),
             #[cfg(feature = "cbor")]
             Self::Cbor => {
-                let value =
-                    ciborium::Value::serialized(value).map_err(|e| invalid(e.to_string()))?;
                 let mut out = Vec::with_capacity(PACKET_CAPACITY);
-                ciborium::into_writer(&crate::wire::cbor_for_js(value), &mut out)
-                    .map_err(|e| invalid(e.to_string()))?;
+                crate::cbor::write(value, &mut out).map_err(|e| invalid(e.to_string()))?;
                 Ok(out)
             }
         }
@@ -107,12 +104,9 @@ impl Serializer {
                 T::deserialize(&mut de).map_err(|err| err.to_string())
             }
             #[cfg(feature = "cbor")]
-            Self::Cbor => ciborium::from_reader(data)
+            Self::Cbor => crate::cbor::read(data)
                 .map_err(|err| err.to_string())
-                .and_then(|value| {
-                    let json = crate::wire::cbor_to_json(value);
-                    serde_json::from_value(json).map_err(|err| err.to_string())
-                }),
+                .and_then(|json| serde_json::from_value(json).map_err(|err| err.to_string())),
         }
     }
 }

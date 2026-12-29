@@ -17,6 +17,8 @@ BENCH_INFLIGHT=100 ./bench/docker.sh   # calls in flight of the loaded run (defa
 
 Each run also saves its raw numbers, with the machine, Node.js, Moleculer, NestJS and rustc versions, to `bench/results/` (not committed).
 
+The serializers have their own run, `./bench/serializers.sh`; what it measures and its results are in [docs/serializers.md](../docs/serializers.md).
+
 ## What is measured
 
 | Scenario | How |
