@@ -5,14 +5,22 @@
 //! - `local-call <secs>` / `local-emit <secs>`: sequential local calls / events.
 //! - `server <nats-url>`: serve `math.add`, print `ready`, run until killed.
 //! - `client <nats-url> <secs> <concurrency>`: call `math.add` over NATS.
+//!
+//! - `codec <params.json>`: encode and decode the file's JSON in each serializer, without a broker.
+//!
+//! For `server` and `client`: `BENCH_PAYLOAD=buffer` calls `math.echo` with a 64 KiB Buffer instead,
+//! `BENCH_CASE=<params.json>` calls it with the file's JSON, and `BENCH_SERIALIZER=JSONExt|CBOR|MsgPack`
+//! (the last two need the `serializers` feature) changes the format. See `bench/serializers.sh`.
 
 use std::{
     future::Future,
     time::{Duration, Instant},
 };
 
-use moleculer_rs::{nats::Nats, prelude::*};
+use moleculer_rs::{Serializer, nats::Nats, prelude::*};
 use tokio::task::JoinSet;
+
+mod codec;
 
 /// mimalloc on macOS, whose system allocator is several times slower. On Linux, glibc's allocator
 /// measured faster than mimalloc for this load, so it is kept.
@@ -24,13 +32,59 @@ const WARMUP: Duration = Duration::from_secs(1);
 /// Read the clock once per this many operations, as the JS side does.
 const CLOCK_EVERY: u64 = 256;
 
+const BUFFER_LEN: usize = 64 * 1024;
+
 fn math() -> Service {
-    Service::new("math").action(Action::new("add", |ctx: Context| async move {
-        let p = &ctx.params;
-        Ok(json!(
-            p["a"].as_i64().unwrap_or(0) + p["b"].as_i64().unwrap_or(0)
-        ))
-    }))
+    Service::new("math")
+        .action(Action::new("add", |ctx: Context| async move {
+            let p = &ctx.params;
+            Ok(json!(
+                p["a"].as_i64().unwrap_or(0) + p["b"].as_i64().unwrap_or(0)
+            ))
+        }))
+        .action(Action::new("echo", |ctx: Context| async move {
+            Ok(ctx.params.clone())
+        }))
+}
+
+fn serializer() -> Result<Serializer> {
+    match std::env::var("BENCH_SERIALIZER").as_deref() {
+        Err(_) | Ok("JSON") => Ok(Serializer::Json),
+        Ok("JSONExt") => Ok(Serializer::JsonExt),
+        #[cfg(feature = "serializers")]
+        Ok("CBOR") => Ok(Serializer::Cbor),
+        #[cfg(feature = "serializers")]
+        Ok("MsgPack") => Ok(Serializer::MsgPack),
+        Ok(other) => Err(Error::client(
+            format!("unknown serializer '{other}'"),
+            "USAGE",
+        )),
+    }
+}
+
+/// Reads the parameters of a serializer case.
+fn case(path: &str) -> Result<Value> {
+    let bytes = std::fs::read(path).map_err(|e| Error::server(format!("{path}: {e}")))?;
+    Serializer::Json.decode(&bytes)
+}
+
+/// The action and parameters of the remote run.
+fn request() -> Result<(&'static str, Value)> {
+    if let Ok(path) = std::env::var("BENCH_CASE") {
+        return Ok(("math.echo", case(&path)?));
+    }
+    Ok(
+        if std::env::var("BENCH_PAYLOAD").is_ok_and(|p| p == "buffer") {
+            // The same bytes as the JS side, in the shape Rust holds a Node.js Buffer.
+            let data: Vec<u8> = (0..BUFFER_LEN).map(|i| (i * 31 + 7) as u8).collect();
+            (
+                "math.echo",
+                json!({ "buf": { "type": "Buffer", "data": data } }),
+            )
+        } else {
+            ("math.add", json!({ "a": 1, "b": 2 }))
+        },
+    )
 }
 
 /// One thread, as Node.js runs. `BENCH_SERVER_THREADS=N` gives the server N Tokio workers instead,
@@ -65,6 +119,7 @@ async fn run(args: Vec<String>) -> Result<()> {
         "local-emit" => local(secs(1), true).await,
         "server" => server(arg(1)).await,
         "client" => client(arg(1), secs(2), arg(3).parse().unwrap_or(1)).await,
+        "codec" => codec::run(&case(arg(1))?),
         other => Err(Error::client(format!("unknown command '{other}'"), "USAGE")),
     }
 }
@@ -133,6 +188,7 @@ async fn local(duration: Duration, events: bool) -> Result<()> {
 async fn server(url: &str) -> Result<()> {
     let broker = ServiceBroker::builder()
         .node_id("bench-rs-server")
+        .serializer(serializer()?)
         .transporter(Nats::new(url))
         .service(math())
         .build();
@@ -144,13 +200,19 @@ async fn server(url: &str) -> Result<()> {
 async fn client(url: &str, duration: Duration, concurrency: usize) -> Result<()> {
     let broker = ServiceBroker::builder()
         .node_id(format!("bench-rs-client-{}", std::process::id()))
+        .serializer(serializer()?)
         .transporter(Nats::new(url))
         .build();
     broker.start().await?;
     broker
         .wait_for_services(&["math"], Duration::from_secs(10))
         .await?;
-    expect_sum(&broker).await?;
+    let (action, params) = request()?;
+    if action == "math.add" {
+        expect_sum(&broker).await?;
+    } else if broker.call(action, params.clone()).await? != params {
+        return Err(Error::server("math.echo changed the params"));
+    }
     load(&broker, WARMUP, concurrency).await?;
     let mut latencies = load(&broker, duration, concurrency).await?;
     latencies.sort_unstable();
@@ -166,17 +228,18 @@ async fn client(url: &str, duration: Duration, concurrency: usize) -> Result<()>
     broker.stop().await
 }
 
-/// `concurrency` loops calling `math.add` for `duration`; returns latencies in µs.
+/// `concurrency` loops calling the remote action for `duration`; returns latencies in µs.
 async fn load(broker: &ServiceBroker, duration: Duration, concurrency: usize) -> Result<Vec<u32>> {
     let end = Instant::now() + duration;
     let mut tasks = JoinSet::new();
     for _ in 0..concurrency {
         let broker = broker.clone();
+        let (action, params) = request()?;
         tasks.spawn(async move {
             let mut latencies = Vec::new();
             while Instant::now() < end {
                 let started = Instant::now();
-                broker.call("math.add", json!({ "a": 1, "b": 2 })).await?;
+                broker.call(action, params.clone()).await?;
                 latencies.push(started.elapsed().as_micros() as u32);
             }
             Ok::<_, Error>(latencies)

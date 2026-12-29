@@ -8,8 +8,18 @@ const CLOCK_EVERY = 256;
 
 const math = {
 	name: "math",
-	actions: { add: ctx => ctx.params.a + ctx.params.b }
+	actions: { add: ctx => ctx.params.a + ctx.params.b, echo: ctx => ctx.params }
 };
+
+// BENCH_PAYLOAD=buffer calls math.echo with a 64 KiB Buffer; BENCH_SERIALIZER changes the format.
+const serializer = process.env.BENCH_SERIALIZER || "JSON";
+let [action, params] =
+	process.env.BENCH_PAYLOAD === "buffer"
+		? ["math.echo", { buf: Buffer.from({ length: 64 * 1024 }, (_, i) => (i * 31 + 7) & 255) }]
+		: ["math.add", { a: 1, b: 2 }];
+// BENCH_CASE=<params.json> calls math.echo with the file's JSON (bench/serializers.sh).
+if (process.env.BENCH_CASE)
+	[action, params] = ["math.echo", JSON.parse(require("fs").readFileSync(process.env.BENCH_CASE, "utf8"))];
 const sink = { name: "sink", events: { "bench.event"() {} } };
 
 const broker = opts => new ServiceBroker({ logger: false, ...opts });
@@ -55,7 +65,7 @@ async function local(secs, events) {
 }
 
 async function server(url) {
-	const b = broker({ nodeID: "bench-js-server", transporter: url });
+	const b = broker({ nodeID: "bench-js-server", transporter: url, serializer });
 	b.createService(math);
 	await b.start();
 	console.log("ready");
@@ -67,7 +77,7 @@ async function load(b, secs, concurrency) {
 		const latencies = [];
 		while (now() < end) {
 			const started = process.hrtime.bigint();
-			await b.call("math.add", { a: 1, b: 2 });
+			await b.call(action, params);
 			latencies.push(Number((process.hrtime.bigint() - started) / 1000n));
 		}
 		return latencies;
@@ -76,10 +86,12 @@ async function load(b, secs, concurrency) {
 }
 
 async function client(url, secs, concurrency) {
-	const b = broker({ nodeID: `bench-js-client-${process.pid}`, transporter: url });
+	const b = broker({ nodeID: `bench-js-client-${process.pid}`, transporter: url, serializer });
 	await b.start();
 	await b.waitForServices(["math"], 10000);
-	await expectSum(() => b.call("math.add", { a: 1, b: 2 }));
+	if (action === "math.add") await expectSum(() => b.call(action, params));
+	else if (JSON.stringify(await b.call(action, params)) !== JSON.stringify(params))
+		throw new Error("math.echo changed the params");
 	await load(b, WARMUP, concurrency);
 	const latencies = (await load(b, secs, concurrency)).sort((x, y) => x - y);
 	const pct = p => latencies[Math.floor((latencies.length - 1) * p)];
