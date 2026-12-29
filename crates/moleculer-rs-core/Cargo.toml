@@ -18,7 +18,7 @@ default = ["simd-json"]
 simd-json = ["dep:sonic-rs"]
 msgpack = ["dep:rmp-serde"]
 # CBOR, `serializer: "CBOR"` in Moleculer (cbor-x).
-cbor = ["dep:ciborium"]
+cbor = ["dep:cbor2"]
 
 [dependencies]
 arc-swap.workspace = true
@@ -29,7 +29,7 @@ futures-util.workspace = true
 gethostname.workspace = true
 md5.workspace = true
 rmp-serde = { workspace = true, optional = true }
-ciborium = { workspace = true, optional = true }
+cbor2 = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
