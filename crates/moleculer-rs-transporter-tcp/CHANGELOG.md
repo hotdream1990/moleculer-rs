@@ -8,6 +8,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Other
 
+- update if-addrs to 0.16 (was 0.15)
 - updated the following local packages: moleculer-rs-core
 
 ## [1.1.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-transporter-tcp-v1.0.2...moleculer-rs-transporter-tcp-v1.1.0) - 2026-12-26

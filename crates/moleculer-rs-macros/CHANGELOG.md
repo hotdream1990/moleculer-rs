@@ -18,6 +18,12 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - *(macros)* keep clippy quiet on event handlers
 - *(macros)* report a late ctx and a wrong handler return type where they are written
 
+## [1.3.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-macros-v1.2.1...moleculer-rs-macros-v1.3.0) - 2026-12-26
+
+### Added
+
+- the arguments of a handler are the params of their names, and `ctx` is optional
+
 ## [1.2.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-macros-v1.2.0...moleculer-rs-macros-v1.2.1) - 2026-12-26
 
 ### Fixed
