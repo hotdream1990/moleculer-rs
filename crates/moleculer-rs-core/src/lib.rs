@@ -32,6 +32,7 @@ mod outgoing;
 mod packets;
 mod param;
 mod pattern;
+mod payload;
 mod prepare;
 mod registry;
 mod serializer;

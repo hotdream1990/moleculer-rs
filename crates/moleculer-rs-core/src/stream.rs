@@ -3,10 +3,10 @@
 use std::{fmt, pin::Pin, sync::Arc};
 
 use futures_util::{StreamExt, stream::BoxStream};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
-use crate::{Error, Result};
+use crate::{Error, Result, payload::Payload};
 
 /// A piece of a stream: bytes, or any value in object mode.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,27 +42,28 @@ impl From<Value> for Chunk {
 }
 
 impl Chunk {
-    /// Wire form: Node's JSON shape of a `Buffer`, or the value itself.
-    pub(crate) fn into_value(self) -> Value {
+    /// What a packet carries for the chunk.
+    pub(crate) fn into_payload(self) -> Payload {
         match self {
-            Self::Bytes(data) => json!({ "type": "Buffer", "data": data }),
-            Self::Value(value) => value,
+            Self::Bytes(data) => Payload::Bytes(data),
+            Self::Value(value) => Payload::Json(value),
         }
     }
 
     /// Reads a chunk received from the wire.
-    pub(crate) fn from_wire(value: Value, object_mode: bool) -> Self {
-        if object_mode {
-            return Self::Value(value);
-        }
-        match value {
-            Value::Object(ref obj) if obj.get("type").and_then(Value::as_str) == Some("Buffer") => {
+    pub(crate) fn from_wire(payload: Payload, object_mode: bool) -> Self {
+        match payload {
+            payload if object_mode => Self::Value(payload.into_json()),
+            Payload::Bytes(data) => Self::Bytes(data),
+            Payload::Json(Value::String(text)) => Self::Bytes(text.into_bytes()),
+            Payload::Json(Value::Object(ref obj))
+                if obj.get("type").and_then(Value::as_str) == Some("Buffer") =>
+            {
                 let data = obj.get("data").and_then(Value::as_array);
                 let bytes = data.map(|d| d.iter().filter_map(|b| b.as_u64()).map(|b| b as u8));
                 Self::Bytes(bytes.map(Iterator::collect).unwrap_or_default())
             }
-            Value::String(text) => Self::Bytes(text.into_bytes()),
-            other => Self::Value(other),
+            Payload::Json(other) => Self::Value(other),
         }
     }
 }

@@ -128,7 +128,7 @@ pub(crate) fn any_value<'de, D: Deserializer<'de>>(d: D) -> Result<Value, D::Err
     d.deserialize_any(AnyVisitor)
 }
 
-struct Any(Value);
+pub(crate) struct Any(pub Value);
 
 impl<'de> Deserialize<'de> for Any {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -136,10 +136,10 @@ impl<'de> Deserialize<'de> for Any {
     }
 }
 
-struct AnyVisitor;
+pub(crate) struct AnyVisitor;
 
 /// Most items reserved up front for an array, whatever length its sender announces.
-const MAX_PREALLOC: usize = 4096;
+pub(crate) const MAX_PREALLOC: usize = 4096;
 
 impl<'de> Visitor<'de> for AnyVisitor {
     type Value = Value;
