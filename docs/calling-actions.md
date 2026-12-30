@@ -35,6 +35,37 @@ let res = ctx.call("users.get", json!({ "id": 1 })).await?;
 Inside a handler use `ctx.call`, not `ctx.broker.call`: only `ctx.call` passes meta, the request ID, the
 call level and the timeout on.
 
+## A client the compiler checks
+
+`client = MathClient` makes a type with one method for each action of the block. A wrong action name, a
+missing param or a wrong type then does not compile:
+
+```rust,ignore
+#[service(name = "math", client = MathClient)]
+impl Math {
+    #[action]
+    async fn add(&self, a: i64, b: i64) -> Result<i64> { Ok(a + b) }
+}
+
+// in a handler of any service
+let sum = Math::client(&ctx).add(1, 2).await?;
+
+// outside a handler, and with options
+let opts = CallOptions::default().timeout(Duration::from_secs(2));
+let sum = Math::client(&broker).with_options(opts).add(1, 2).await?;
+```
+
+It is a normal call of `math.add`: balanced over the nodes, with meta, timeout, retries and cache. The node
+that calls needs only the type, not the service, so a service that other binaries call belongs in a library
+crate they share. String calls keep working next to it, and are the way to call services in other languages.
+
+- A struct among the params needs `Serialize` too, and one in the reply `Deserialize`.
+- `None` is sent as a missing param. An action that takes only `ctx` gets a method that takes JSON.
+- The reply is read as the type that the method returns: an `after` hook that changes its shape makes the call
+  fail with `INVALID_REPLY`.
+- Not covered: actions of mixins, services with type parameters, replies that are streams, and the settings
+  `$noVersionPrefix` and `$noServiceNamePrefix`.
+
 ## Timeout and retries
 
 ```rust,ignore

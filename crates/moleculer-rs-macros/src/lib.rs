@@ -5,6 +5,7 @@
 //! compile into anything useful alone, and the two are released together. A test in
 //! `moleculer-rs` checks that every path written here is exported there.
 
+mod client;
 mod parse;
 
 use proc_macro::TokenStream;
@@ -67,6 +68,13 @@ use parse::{
 /// `Service`. What this service declares wins over its mixins, and earlier mixins win over
 /// later ones.
 ///
+/// `client = MathClient` also makes the type `MathClient` with a method for each action of this
+/// block (not of the mixins), so that the compiler checks the name, the params and the reply of a
+/// call: `Math::client(&ctx).add(1, 2).await?`. It takes a `&Context` or a `&ServiceBroker`, and
+/// `with_options` sets the `CallOptions`. A type of yours among the params then also needs
+/// `Serialize`, and one in a reply `Deserialize`. An action that takes only the `Context` has a
+/// method that takes its params as JSON.
+///
 /// ```ignore
 /// #[service(name = "math", version = 1)]
 /// impl Math {
@@ -117,6 +125,12 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
     let name = args
         .name
         .ok_or_else(|| syn::Error::new_spanned(&item.self_ty, "missing `name = \"...\"`"))?;
+    let mut client = (args.client)
+        .map(|ident| {
+            let (version, settings) = (args.version.as_ref(), args.settings.as_ref());
+            client::Client::new(ident, &name, version, settings, &item)
+        })
+        .transpose()?;
     let version = match args.version {
         Some(Lit::Int(v)) => {
             let v: u32 = v.base10_parse()?;
@@ -177,6 +191,12 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
                         return Err(syn::Error::new_spanned(ident, message));
                     }
                     actions.push(name.clone());
+                }
+                // A private action is not registered.
+                let private = (visibility.as_ref().or(args.visibility.as_ref()))
+                    .is_some_and(|v| v == "Private");
+                if let Some(client) = client.as_mut().filter(|_| !private) {
+                    client.add(&name, method, &shape)?;
                 }
                 // A handler that returns no `Result`, or a reply that cannot be sent, is
                 // reported at its return type.
@@ -258,10 +278,13 @@ fn expand(attr: Tokens, mut item: ItemImpl) -> syn::Result<Tokens> {
         parts.push(quote!(#(#cfg)* let built = built #part;));
     }
 
+    let client = client.map(client::Client::finish);
     let self_ty = &item.self_ty;
     let (impl_generics, _, where_clause) = item.generics.split_for_impl();
     Ok(quote! {
         #item
+
+        #client
 
         impl #impl_generics ::core::convert::From<#self_ty> for ::moleculer_rs::Service #where_clause {
             #[allow(unused_variables)]

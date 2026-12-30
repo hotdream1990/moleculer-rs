@@ -75,7 +75,7 @@ fn read<T: DeserializeOwned>(value: Option<&Value>) -> serde_json::Result<T> {
     })
 }
 
-fn reply<T: DeserializeOwned>(action: &str, value: Value) -> Result<T> {
+pub(crate) fn reply<T: DeserializeOwned>(action: &str, value: Value) -> Result<T> {
     serde_json::from_value(value).map_err(|err| {
         let message = format!("The reply of '{action}' does not fit the type asked for: {err}");
         Error::new(message, 500, "INVALID_REPLY")
