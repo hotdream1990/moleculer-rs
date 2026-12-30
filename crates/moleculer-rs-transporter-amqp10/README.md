@@ -6,7 +6,15 @@ Plugin crate of [moleculer-rs](https://github.com/hotdream1990/moleculer-rs): ad
 
 URLs: `amqp10://user:pass@host:5672` or `amqp://...`; percent-encode special characters of the user name and password (`@` is `%40`).
 
-RabbitMQ 4 refuses the plain queue names that Moleculer uses as addresses unless `rabbitmq.conf` has `deprecated_features.permit.amqp_address_v1 = true`.
+RabbitMQ 4 refuses the plain queue names that Moleculer uses as addresses unless `rabbitmq.conf` permits them:
+
+```ini
+deprecated_features.permit.amqp_address_v1 = true
+deprecated_features.permit.transient_nonexcl_queues = true
+```
+
+The second line is for the queues that RabbitMQ itself makes for such addresses. Without it, RabbitMQ 4.4 does not
+start again while one of them is left: it stops with `failed_to_deny_deprecated_features`.
 Its topics are at `/topic/`, so also set `Amqp10::new(url).topic_prefix("/topic/")`, and `topicPrefix` on the JS nodes.
 
 ## TLS

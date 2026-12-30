@@ -63,7 +63,8 @@ Node.js to Node.js (`MsgPack` there is its `Notepack` serializer):
 Rust is far behind Node.js on the Buffer. Node.js keeps a Buffer as raw bytes, which MessagePack and CBOR copy
 as they are. In Rust the params are a `serde_json::Value`, which has no bytes, so a Buffer is
 `{ "type": "Buffer", "data": [..] }` with one number per byte, whatever the serializer. For large binary data,
-use a [stream](calling-actions.md#streams), or pass a reference to where the data is stored.
+use a [stream](calling-actions.md#streams) with MessagePack, which keeps its chunks as raw bytes, or pass a
+reference to where the data is stored.
 
 ## Run it
 
