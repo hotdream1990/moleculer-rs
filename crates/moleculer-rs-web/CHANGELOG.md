@@ -4,6 +4,12 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [1.4.3](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-web-v1.4.2...moleculer-rs-web-v1.4.3) - 2026-12-30
+
+### Other
+
+- updated the following local packages: moleculer-rs-core
+
 ## [1.4.2](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-web-v1.4.1...moleculer-rs-web-v1.4.2) - 2026-12-28
 
 ### Fixed

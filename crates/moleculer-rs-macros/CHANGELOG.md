@@ -4,6 +4,12 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [1.4.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-macros-v1.3.1...moleculer-rs-macros-v1.4.0) - 2026-12-30
+
+### Added
+
+- *(macros)* typed client of a service with `client = MathClient`
+
 ## [1.3.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-macros-v1.3.0...moleculer-rs-macros-v1.3.1) - 2026-12-28
 
 ### Fixed

@@ -4,6 +4,12 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.7.2](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-tracing-exporters-v0.7.1...moleculer-rs-tracing-exporters-v0.7.2) - 2026-12-30
+
+### Other
+
+- updated the following local packages: moleculer-rs-core
+
 ## [0.7.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-tracing-exporters-v0.7.0...moleculer-rs-tracing-exporters-v0.7.1) - 2026-12-26
 
 ### Added
