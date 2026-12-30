@@ -4,6 +4,12 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.13.2](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-cli-v0.13.1...moleculer-rs-cli-v0.13.2) - 2026-12-30
+
+### Other
+
+- updated the following local packages: moleculer-rs
+
 ## [0.13.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-cli-v0.13.0...moleculer-rs-cli-v0.13.1) - 2026-12-28
 
 ### Fixed

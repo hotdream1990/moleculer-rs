@@ -4,6 +4,12 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.9.2](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-transporter-amqp10-v0.9.1...moleculer-rs-transporter-amqp10-v0.9.2) - 2026-12-30
+
+### Other
+
+- updated the following local packages: moleculer-rs-core
+
 ## [0.9.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-transporter-amqp10-v0.9.0...moleculer-rs-transporter-amqp10-v0.9.1) - 2026-12-28
 
 ### Fixed

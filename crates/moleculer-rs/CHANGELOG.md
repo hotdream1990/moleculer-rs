@@ -4,6 +4,17 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [1.8.0](https://github.com/hotdream1990/moleculer-rs/compare/v1.7.1...v1.8.0) - 2026-12-30
+
+### Added
+
+- *(macros)* typed client of a service with `client = MathClient`
+
+### Other
+
+- compare the serializers, with a benchmark
+- gRPC services behind actions, and gateway nodes
+
 ## [1.7.1](https://github.com/hotdream1990/moleculer-rs/compare/v1.7.0...v1.7.1) - 2026-12-28
 
 ### Fixed

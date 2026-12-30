@@ -4,6 +4,12 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.6.3](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-sqlx-v0.6.2...moleculer-rs-sqlx-v0.6.3) - 2026-12-30
+
+### Other
+
+- updated the following local packages: moleculer-rs-core
+
 ## [0.6.2](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-sqlx-v0.6.1...moleculer-rs-sqlx-v0.6.2) - 2026-12-28
 
 ### Fixed

@@ -4,6 +4,12 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.3.2](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-storage-s3-v0.3.1...moleculer-rs-storage-s3-v0.3.2) - 2026-12-30
+
+### Other
+
+- updated the following local packages: moleculer-rs-core
+
 ## [0.3.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-storage-s3-v0.3.0...moleculer-rs-storage-s3-v0.3.1) - 2026-12-26
 
 ### Added
