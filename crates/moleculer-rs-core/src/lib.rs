@@ -9,6 +9,7 @@ mod cacher;
 mod call;
 #[cfg(feature = "cbor")]
 mod cbor;
+mod client;
 mod context;
 mod debug;
 mod debugging;
@@ -54,6 +55,9 @@ pub use builder::BrokerBuilder;
 pub use cacher::{
     CacheOptions, Cacher, EnabledIf, Keygen, LockOptions, MemoryCacher, MemoryLruCacher, Unlock,
 };
+pub use client::ActionClient;
+#[doc(hidden)]
+pub use client::ClientParams;
 pub use context::{
     CallOptions, Context, EventInfo, EventOptions, EventType, Fallback, ServiceInfo,
 };

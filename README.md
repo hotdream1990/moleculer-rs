@@ -85,7 +85,7 @@ More in [examples](https://github.com/hotdream1990/moleculer-rs/tree/main/crates
 
 ## Guides
 
-- [Calling actions](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/calling-actions.md): typed params and results, timeouts, retries, meta, streams, cache
+- [Calling actions](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/calling-actions.md): typed params and results, a typed client, timeouts, retries, meta, streams, cache
 - [Errors](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/errors.md)
 - [Hooks and middlewares](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/middleware-and-hooks.md)
 - [Testing services](https://github.com/hotdream1990/moleculer-rs/blob/main/docs/testing-services.md)

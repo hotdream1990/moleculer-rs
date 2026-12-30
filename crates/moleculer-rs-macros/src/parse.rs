@@ -18,6 +18,8 @@ pub struct ServiceArgs {
     pub mixins: Vec<Expr>,
     /// The visibility of the actions that do not set one.
     pub visibility: Option<syn::Ident>,
+    /// The name of the typed client to make.
+    pub client: Option<syn::Ident>,
 }
 
 pub fn service_args(attr: proc_macro2::TokenStream) -> syn::Result<ServiceArgs> {
@@ -29,6 +31,7 @@ pub fn service_args(attr: proc_macro2::TokenStream) -> syn::Result<ServiceArgs> 
         metadata: None,
         mixins: Vec::new(),
         visibility: None,
+        client: None,
     };
     let mut seen = Vec::new();
     let parser = syn::meta::parser(|meta| {
@@ -51,10 +54,12 @@ pub fn service_args(attr: proc_macro2::TokenStream) -> syn::Result<ServiceArgs> 
             args.mixins = list.into_iter().collect();
         } else if meta.path.is_ident("visibility") {
             args.visibility = Some(visibility_value(&meta)?);
+        } else if meta.path.is_ident("client") {
+            args.client = Some(meta.value()?.parse()?);
         } else {
             return Err(meta.error(
-                "expected `name`, `version`, `dependencies`, `settings`, `metadata`, `mixins` \
-                 or `visibility`",
+                "expected `name`, `version`, `dependencies`, `settings`, `metadata`, `mixins`, \
+                 `visibility` or `client`",
             ));
         }
         Ok(())

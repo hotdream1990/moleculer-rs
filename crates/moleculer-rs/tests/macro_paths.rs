@@ -9,19 +9,24 @@ use moleculer_rs::{Context, Error, Result, Service, ServiceBroker, Value, json, 
 // Fails to compile when this crate stops exporting one of them.
 #[allow(unused_imports)]
 use moleculer_rs::{
-    Action, CacheOptions, Event, HandlerTracing, Reply, ReplyValue, Visibility, serde_json,
+    Action, ActionClient, CacheOptions, CallOptions, ClientParams, Event, HandlerTracing, Reply,
+    ReplyValue, Visibility, serde_json,
 };
 
 /// The names after `::moleculer_rs::` in the source of the macros crate.
 const EXPORTED: &[&str] = &[
     "Action",
+    "ActionClient",
     "CacheOptions",
+    "CallOptions",
+    "ClientParams",
     "Context",
     "Error",
     "Event",
     "HandlerTracing",
     "Reply",
     "ReplyValue",
+    "Result",
     "Service",
     "Value",
     "Visibility",
@@ -30,7 +35,7 @@ const EXPORTED: &[&str] = &[
 
 struct All;
 
-#[service(name = "all", version = 1)]
+#[service(name = "all", version = 1, client = AllClient)]
 impl All {
     #[action(
         params = r#"{ "id": "number" }"#,
