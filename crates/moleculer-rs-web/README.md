@@ -134,6 +134,41 @@ Middlewares run after the body parsers: a request whose body is refused (a 400 o
 
 Stopping the broker stops accepting connections and waits for the open ones to finish their requests. A reply stream that never ends, such as a server-sent event stream, keeps the stop waiting. With the broker's `tracking` on, the connections still open after `shutdown_timeout` (or after the `$shutdownTimeout` setting of the gateway service) are closed, on HTTP/1 and HTTP/2, and the gateway logs a warning.
 
+To end such streams at once, with a last message for the client, signal them from the `stopped` hook of the service that sends them. It runs while the gateway waits, if both are on the same node:
+
+```rust,ignore
+struct Feed {
+    stopping: tokio::sync::watch::Sender<()>, // Feed { stopping: watch::Sender::new(()) }
+}
+
+#[service(name = "feed")]
+impl Feed {
+    #[action]
+    async fn open(&self, ctx: Context) -> Result<()> {
+        ctx.meta.insert("$responseType", "text/event-stream");
+        let (tx, stream) = Stream::channel(64, false);
+        let mut stopping = self.stopping.subscribe();
+        tokio::spawn(async move {
+            // In a loop, with the source of the events as one more branch.
+            tokio::select! {
+                _ = tx.closed() => {}
+                _ = stopping.changed() => {
+                    let _ = tx.send("event: end\ndata:\n\n").await;
+                }
+            }
+        });
+        ctx.reply_stream(stream);
+        Ok(())
+    }
+
+    #[stopped]
+    async fn stopped(&self, _broker: ServiceBroker) -> Result<()> {
+        self.stopping.send_replace(());
+        Ok(())
+    }
+}
+```
+
 ## Compression
 
 Responses are sent as they are unless compression is set, on the gateway, a route or the static files:

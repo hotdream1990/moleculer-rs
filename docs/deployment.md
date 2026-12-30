@@ -13,6 +13,9 @@ let broker = ServiceBroker::builder()
 broker.run().await
 ```
 
+Streams that never end, such as server-sent events, hold the stop for that long. End them from a `stopped`
+hook: see [Stopping](../crates/moleculer-rs-web/README.md#stopping) in the gateway's README.
+
 `tracking` does not bound the whole stop: a `stopped` hook that hangs keeps the process alive. Add a
 deadline of your own, below the grace period of the platform (10 s in Docker, 30 s in Kubernetes):
 
