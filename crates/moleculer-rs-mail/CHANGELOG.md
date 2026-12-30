@@ -8,6 +8,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Other
 
+- update base64 0.23 (was 0.22)
 - updated the following local packages: moleculer-rs-core
 
 ## [0.3.1](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-mail-v0.3.0...moleculer-rs-mail-v0.3.1) - 2026-12-26
