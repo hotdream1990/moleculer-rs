@@ -44,6 +44,18 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - *(core)* the log level in $node.options
 - *(core)* publish the version of moleculer-rs and the protocol of each node
 
+## [1.4.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-core-v1.3.0...moleculer-rs-core-v1.4.0) - 2026-12-26
+
+### Added
+
+- let a transporter acknowledge a message once it is handled: `receive_tracked` and `Cluster::until_connected`
+
+## [1.3.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-core-v1.2.0...moleculer-rs-core-v1.3.0) - 2026-12-26
+
+### Added
+
+- `Context::param`, `Context::call_as` and `BrokerBuilder::run`
+
 ## [1.2.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-core-v1.1.0...moleculer-rs-core-v1.2.0) - 2026-12-26
 
 ### Added

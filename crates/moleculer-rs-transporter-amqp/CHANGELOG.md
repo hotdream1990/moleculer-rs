@@ -20,6 +20,12 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 - ask for core 1.5 inside the workspace
 
+## [0.9.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-transporter-amqp-v0.8.0...moleculer-rs-transporter-amqp-v0.9.0) - 2026-12-26
+
+### Changed
+
+- [**breaking**] a request is acknowledged once its answer is sent, not when it is received, and an event of a `disable_balancer` queue once its handlers are done, as Moleculer JS does. A node that dies while handling one no longer loses it, so a handler can run again. `prefetch` (default 1) now limits how many requests of a queue a node handles at once: raise it, or set it to 0 for no limit
+
 ## [0.8.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-transporter-amqp-v0.7.0...moleculer-rs-transporter-amqp-v0.8.0) - 2026-12-26
 
 ### Added

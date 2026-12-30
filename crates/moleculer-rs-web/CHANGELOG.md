@@ -29,6 +29,16 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - *(web)* do not serve internal actions (`$node.list` and the like) and the `listAliases` of a gateway over HTTP, by name or through `auto_aliases`: they gave the nodes, settings and routes of the system to anyone. To serve one, name it in an alias on a route that checks who is calling: `.alias("GET health", "$node.health")`
 - *(web)* read off a request body that was left unread, so a client that is still sending keeps its connection and gets the response
 
+## [1.4.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-web-v1.3.0...moleculer-rs-web-v1.4.0) - 2026-12-26
+
+### Added
+
+- setters for every `RouteConfig` option, and `RouteConfig::node_info`, a route for a project page that answers only this machine
+
+### Other
+
+- update brotli to 9 (was 8)
+
 ## [1.3.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-web-v1.2.3...moleculer-rs-web-v1.3.0) - 2026-12-26
 
 ### Added

@@ -39,6 +39,18 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 - ask for core 1.5 inside the workspace
 
+## [1.6.0](https://github.com/hotdream1990/moleculer-rs/compare/v1.5.0...v1.6.0) - 2026-12-26
+
+### Changed
+
+- the AMQP transporters of `from_env` are at 0.9: a request is acknowledged after its handler, and a node handles one request of a queue at a time by default
+
+## [1.5.0](https://github.com/hotdream1990/moleculer-rs/compare/v1.4.0...v1.5.0) - 2026-12-26
+
+### Added
+
+- shorter handlers and start: the arguments of a handler are the params of their names, `ctx` is optional, and `BrokerBuilder::run` starts the broker and waits
+
 ## [1.4.0](https://github.com/hotdream1990/moleculer-rs/compare/v1.3.1...v1.4.0) - 2026-12-26
 
 ### Added
