@@ -21,6 +21,7 @@ use super::{Transit, lock};
 use crate::{
     Error, Result, ServiceBroker,
     packets::{PacketType, RequestPacket, ResponsePacket},
+    payload::Payload,
     stream::{Chunk, Stream},
 };
 
@@ -51,7 +52,7 @@ fn markers<'a>(
 /// A packet of a stream; `T` is the opening packet (seq 0).
 pub(super) enum Piece<T> {
     Start(T),
-    Chunk(Value),
+    Chunk(Payload),
     End,
     Fail(Error),
 }
@@ -166,7 +167,8 @@ impl<T> Inbound<T> {
             return true;
         }
         let size = match &piece {
-            Piece::Chunk(value) => weight(value),
+            Piece::Chunk(Payload::Json(value)) => weight(value),
+            Piece::Chunk(Payload::Bytes(data)) => data.len(),
             Piece::Fail(err) => {
                 let data = err.data.as_ref().map_or(0, weight);
                 err.message.len() + err.stack.as_ref().map_or(0, String::len) + data
@@ -209,7 +211,7 @@ fn reserve(total: &AtomicUsize, size: usize) -> bool {
     fits
 }
 
-/// Rough size of a value on the wire; a chunk of bytes is an array of numbers.
+/// Rough size of a value on the wire.
 fn weight(value: &Value) -> usize {
     match value {
         Value::String(text) => text.len(),
@@ -354,7 +356,7 @@ impl Transit {
                 sender,
                 id: id.clone(),
                 success: false,
-                data: Value::Null,
+                data: Payload::default(),
                 error: Some(error),
                 meta: Map::new(),
                 headers: Map::new(),
@@ -424,7 +426,7 @@ fn close<T>(
 
 /// An outgoing stream packet after the opening one.
 pub(super) enum Out {
-    Chunk(Value),
+    Chunk(Payload),
     End,
     Fail(Error),
 }
@@ -475,12 +477,12 @@ pub(super) async fn pump<T: Serialize>(
                 let parts = bytes.chunks(max);
                 (
                     parts
-                        .map(|b| Out::Chunk(Chunk::Bytes(b.to_vec()).into_value()))
+                        .map(|b| Out::Chunk(Chunk::Bytes(b.to_vec()).into_payload()))
                         .collect(),
                     false,
                 )
             }
-            Some(Ok(chunk)) => (vec![Out::Chunk(chunk.into_value())], false),
+            Some(Ok(chunk)) => (vec![Out::Chunk(chunk.into_payload())], false),
             Some(Err(err)) => (vec![Out::Fail(err)], true),
             None => (vec![Out::End], true),
         };
@@ -521,7 +523,7 @@ pub(super) fn request_chunk(
     move |seq, out| {
         let mut p = base.clone();
         p.seq = Some(seq);
-        p.params = Value::Null;
+        p.params = Payload::default();
         p.stream = Some(false);
         match out {
             Out::Chunk(value) => (p.stream, p.params) = (Some(true), value),

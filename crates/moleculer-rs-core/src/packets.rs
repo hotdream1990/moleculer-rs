@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 use crate::{
     Error, Result, Serializer,
     error::or_default,
+    payload::Payload,
     wire::{any_obj, any_value, arc_str, flag, opt_arc_str, protocol_ver, truthy},
 };
 
@@ -96,8 +97,8 @@ pub(crate) struct RequestPacket {
     pub id: Arc<str>,
     #[serde(deserialize_with = "arc_str")]
     pub action: Arc<str>,
-    #[serde(default, deserialize_with = "any_value")]
-    pub params: Value,
+    #[serde(default)]
+    pub params: Payload,
     #[serde(
         default,
         deserialize_with = "any_obj",
@@ -156,8 +157,8 @@ pub(crate) struct ResponsePacket {
     #[serde(deserialize_with = "arc_str")]
     pub id: Arc<str>,
     pub success: bool,
-    #[serde(default, deserialize_with = "any_value")]
-    pub data: Value,
+    #[serde(default)]
+    pub data: Payload,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<Error>,
     #[serde(

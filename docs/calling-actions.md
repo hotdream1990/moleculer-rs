@@ -118,6 +118,10 @@ if let Some(input) = ctx.stream.clone() {
 
 `stream.next().await` reads it chunk by chunk, `stream.bytes().await` reads all of it.
 
+Between nodes, use the `MsgPack` [serializer](serializers.md) for many or large streams of bytes: it sends them
+as they are. JSON writes each byte as a number, which takes about four times the size and much more CPU, and the
+other answers of the node wait behind those packets.
+
 Uploads through the gateway arrive the same way, in `ctx.stream`. With a `multipart:` alias each file is
 one call, and `ctx.params` (not meta) holds `$fieldname`, `$filename`, `$encoding` and `$mimetype` next
 to the form fields. With a `stream:` alias `ctx.params` holds the path and query params.

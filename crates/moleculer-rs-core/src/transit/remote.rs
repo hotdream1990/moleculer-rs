@@ -198,7 +198,7 @@ impl ServiceBroker {
             sender: self.node_id_arc(),
             id: ctx.id.clone(),
             action: action.clone(),
-            params: ctx.params,
+            params: ctx.params.into(),
             meta: wire_meta,
             headers,
             // Moleculer always sends a number, 0 for no timeout.
@@ -299,7 +299,7 @@ impl ServiceBroker {
             }
             meta.extend(res_meta);
             if res.success {
-                return Ok(res.data);
+                return Ok(res.data.into_json());
             }
             let mut err = res
                 .error
@@ -355,7 +355,7 @@ impl ServiceBroker {
                     action: Some(ep.def.name.clone()),
                     event: None,
                     service: Some(ep.def.service.clone()),
-                    params: p.params,
+                    params: p.params.into_json(),
                     meta: meta.clone(),
                     level: p.level.max(1),
                     request_id: p.request_id.unwrap_or(p.id),
@@ -434,7 +434,7 @@ impl ServiceBroker {
             sender: self.node_id_arc(),
             id,
             success,
-            data,
+            data: data.into(),
             error,
             meta: meta.to_map(),
             headers: match transit.v4 {
