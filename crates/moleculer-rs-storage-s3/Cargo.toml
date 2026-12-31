@@ -16,7 +16,8 @@ repository.workspace = true
 [dependencies]
 moleculer-rs-core.workspace = true
 moleculer-rs-storage.workspace = true
-aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "rustls", "default-https-client", "behavior-version-latest"] }
+# Not just "1": a project that declares an older Rust would get an old SDK, with rustls 0.21 and open advisories.
+aws-sdk-s3 = { version = "1.166", default-features = false, features = ["rt-tokio", "rustls", "default-https-client", "behavior-version-latest"] }
 tokio = { workspace = true, features = ["fs", "io-util"] }
 
 [lints]
