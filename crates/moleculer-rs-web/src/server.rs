@@ -41,7 +41,7 @@ use crate::{
     body::Deadline,
     errors::service_unavailable,
     gateway::Gateway,
-    request_body::RequestBody,
+    request_body::{BoxError, RequestBody},
     response::{Body, Resp, error_response, to_json},
     settings::{RouteConfig, Settings},
     tls::Https,
@@ -60,7 +60,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
 struct Job {
     parts: Parts,
     body: RequestBody,
-    remote: SocketAddr,
+    remote: Option<SocketAddr>,
     reply: oneshot::Sender<Resp>,
 }
 
@@ -72,6 +72,8 @@ struct Running {
 pub(crate) struct Server {
     pub(crate) gateway: Gateway,
     action: String,
+    /// Whether the gateway opens a port of its own.
+    listens: bool,
     ip: String,
     port: u16,
     ignored_port: Option<String>,
@@ -96,6 +98,7 @@ impl Server {
         Arc::new(Self {
             gateway: Gateway::new(settings),
             action: format!("{}.rest", settings.name),
+            listens: settings.server,
             ip: settings.ip.clone(),
             port: settings.port,
             ignored_port: settings.ignored_port.clone(),
@@ -131,7 +134,7 @@ impl Server {
                 if let Some(job) = server.take(id) {
                     let resp = server
                         .gateway
-                        .rest(&ctx, job.parts, job.body, Some(job.remote))
+                        .rest(&ctx, job.parts, job.body, job.remote)
                         .await;
                     let _ = job.reply.send(resp);
                 }
@@ -158,6 +161,10 @@ impl Server {
 
     pub(crate) async fn start(self: Arc<Self>, broker: ServiceBroker) -> Result<()> {
         *self.broker.lock().unwrap_or_else(|e| e.into_inner()) = Some(broker.clone());
+        if !self.listens {
+            tracing::info!("API Gateway started without a server of its own");
+            return Ok(());
+        }
         let acceptor = self
             .https
             .as_ref()
@@ -384,50 +391,90 @@ async fn handle(
     }: Conn,
     req: hyper::Request<Incoming>,
 ) -> Result<Response<Out>, Infallible> {
-    let (mut parts, body) = req.into_parts();
-    let deadline =
-        (!server.request_timeout.is_zero()).then(|| Instant::now() + server.request_timeout);
+    let (parts, body) = req.into_parts();
+    let deadline = server.deadline();
     let body = RequestBody::new(body, &parts, deadline);
-    if let Some(at) = deadline {
-        parts.extensions.insert(Deadline(at));
+    Ok(server
+        .answer(&broker, parts, body, deadline, Some(peer))
+        .await)
+}
+
+impl Server {
+    /// When a request that starts now must be fully received.
+    fn deadline(&self) -> Option<Instant> {
+        (!self.request_timeout.is_zero()).then(|| Instant::now() + self.request_timeout)
     }
-    let correlation: Option<std::sync::Arc<str>> = request_id(&parts.headers).map(Into::into);
-    let id = server.next_id();
-    let (reply, mut wait) = oneshot::channel();
-    // A client that goes away drops this future: the job must not stay behind.
-    let _waiting = Waiting(&server, id);
-    server
-        .jobs
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(
+
+    /// Answers a request that a server of the application received.
+    pub(crate) async fn serve<B>(
+        &self,
+        req: hyper::Request<B>,
+        remote: Option<SocketAddr>,
+    ) -> Response<Out>
+    where
+        B: hyper::body::Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<BoxError>,
+    {
+        let broker = self
+            .broker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        // Not started yet, or stopped.
+        let Some(broker) = broker else {
+            let err = service_unavailable();
+            return build(error_response(Map::new(), HeaderMap::new(), &err));
+        };
+        let (parts, body) = req.into_parts();
+        let deadline = self.deadline();
+        let body = RequestBody::given(body, &parts, deadline);
+        self.answer(&broker, parts, body, deadline, remote).await
+    }
+
+    /// Runs a request through the `rest` action.
+    async fn answer(
+        &self,
+        broker: &ServiceBroker,
+        mut parts: Parts,
+        body: RequestBody,
+        deadline: Option<Instant>,
+        remote: Option<SocketAddr>,
+    ) -> Response<Out> {
+        if let Some(at) = deadline {
+            parts.extensions.insert(Deadline(at));
+        }
+        let correlation: Option<std::sync::Arc<str>> = request_id(&parts.headers).map(Into::into);
+        let id = self.next_id();
+        let (reply, mut wait) = oneshot::channel();
+        // A client that goes away drops this future: the job must not stay behind.
+        let _waiting = Waiting(self, id);
+        self.jobs.lock().unwrap_or_else(|e| e.into_inner()).insert(
             id,
             Job {
                 parts,
                 body,
-                remote: peer,
+                remote,
                 reply,
             },
         );
-    let mut opts = server.gateway.root_call_options();
-    if opts.request_id.is_none() {
-        opts.request_id = correlation;
-    }
-    let outcome = match broker
-        .call_with(&server.action, json!({ "id": id }), opts)
-        .await
-    {
-        // `rest` replies before it returns. No reply means that something else answered the
-        // call, such as the `fallback` of the root options: waiting could take for ever.
-        Ok(_) => wait.try_recv().map_err(|_| service_unavailable()),
-        Err(err) => {
-            server.take(id);
-            Err(err)
+        let mut opts = self.gateway.root_call_options();
+        if opts.request_id.is_none() {
+            opts.request_id = correlation;
         }
-    };
-    Ok(build(outcome.unwrap_or_else(|err| {
-        error_response(Map::new(), HeaderMap::new(), &err)
-    })))
+        let outcome = match broker
+            .call_with(&self.action, json!({ "id": id }), opts)
+            .await
+        {
+            // `rest` replies before it returns. No reply means that something else answered the
+            // call, such as the `fallback` of the root options: waiting could take for ever.
+            Ok(_) => wait.try_recv().map_err(|_| service_unavailable()),
+            Err(err) => {
+                self.take(id);
+                Err(err)
+            }
+        };
+        build(outcome.unwrap_or_else(|err| error_response(Map::new(), HeaderMap::new(), &err)))
+    }
 }
 
 /// Takes the job of a request back out when the request ends before the `rest` action took it.
@@ -455,7 +502,7 @@ fn request_id(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// A response body: whole bytes, or a file or stream read in chunks as the client takes them.
-type Out = UnsyncBoxBody<Bytes, std::io::Error>;
+pub(crate) type Out = UnsyncBoxBody<Bytes, std::io::Error>;
 
 const FILE_CHUNK: usize = 64 * 1024;
 

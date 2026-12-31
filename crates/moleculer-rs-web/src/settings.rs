@@ -35,6 +35,10 @@ pub struct Settings {
     pub port: u16,
     /// Address. Default: `$IP` or `0.0.0.0`.
     pub ip: String,
+    /// Whether the gateway opens its own port. `false` leaves that to a server of yours, which gives
+    /// the requests to [`GatewayHandle::serve`](crate::GatewayHandle::serve); the port, address,
+    /// `https`, `http2` and `http_server_timeout` are not used then. Default: true.
+    pub server: bool,
     /// Path prefix of all routes.
     pub path: Option<String>,
     /// Routes. When empty, one route at `/` serves every published action by its name.
@@ -116,6 +120,7 @@ impl Default for Settings {
                 .ok()
                 .filter(|i| !i.is_empty())
                 .unwrap_or_else(|| "0.0.0.0".into()),
+            server: true,
             path: None,
             routes: Vec::new(),
             cors: None,
@@ -156,6 +161,12 @@ impl Settings {
     /// Sets the address.
     pub fn ip(mut self, ip: impl Into<String>) -> Self {
         self.ip = ip.into();
+        self
+    }
+
+    /// Whether the gateway opens its own port; see [`Settings::server`](Self#structfield.server).
+    pub fn server(mut self, on: bool) -> Self {
+        self.server = on;
         self
     }
 
