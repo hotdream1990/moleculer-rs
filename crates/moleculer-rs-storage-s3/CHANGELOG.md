@@ -4,6 +4,12 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.3.3](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-storage-s3-v0.3.2...moleculer-rs-storage-s3-v0.3.3) - 2026-12-31
+
+### Fixed
+
+- *(moleculer-rs-storage-s3)* require aws-sdk-s3 1.166
+
 ## [0.3.2](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-storage-s3-v0.3.1...moleculer-rs-storage-s3-v0.3.2) - 2026-12-30
 
 ### Other
