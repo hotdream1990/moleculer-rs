@@ -10,7 +10,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use http_body_util::BodyExt;
+use http_body_util::{BodyExt, combinators::UnsyncBoxBody};
 use hyper::{
     Version,
     body::{Body, Frame, Incoming, SizeHint},
@@ -19,9 +19,46 @@ use hyper::{
 };
 use tokio::runtime::Handle;
 
+pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Where a body comes from: a connection of the gateway, or the server of the application.
+enum Source {
+    Own(Incoming),
+    Given(UnsyncBoxBody<Bytes, BoxError>),
+}
+
+impl Body for Source {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        match self.get_mut() {
+            Self::Own(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
+            Self::Given(body) => Pin::new(body).poll_frame(cx),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        match self {
+            Self::Own(body) => body.is_end_stream(),
+            Self::Given(body) => body.is_end_stream(),
+        }
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        match self {
+            Self::Own(body) => body.size_hint(),
+            Self::Given(body) => body.size_hint(),
+        }
+    }
+}
+
 pub(crate) struct RequestBody {
     /// Taken when dropped.
-    incoming: Option<Incoming>,
+    incoming: Option<Source>,
     /// When the request must be fully received; the rest is not read off any longer than this.
     deadline: Option<Instant>,
     /// Whether what is left must be read off: not with HTTP/2, which ends one stream alone, nor
@@ -33,6 +70,20 @@ pub(crate) struct RequestBody {
 
 impl RequestBody {
     pub(crate) fn new(incoming: Incoming, parts: &Parts, deadline: Option<Instant>) -> Self {
+        Self::of(Source::Own(incoming), parts, deadline)
+    }
+
+    /// The body of a request that another server received.
+    pub(crate) fn given<B>(body: B, parts: &Parts, deadline: Option<Instant>) -> Self
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<BoxError>,
+    {
+        let body = body.map_err(Into::into).boxed_unsync();
+        Self::of(Source::Given(body), parts, deadline)
+    }
+
+    fn of(incoming: Source, parts: &Parts, deadline: Option<Instant>) -> Self {
         let waits = parts
             .headers
             .get(EXPECT)
@@ -54,12 +105,12 @@ impl RequestBody {
 
 impl Body for RequestBody {
     type Data = Bytes;
-    type Error = hyper::Error;
+    type Error = BoxError;
 
     fn poll_frame(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
         let Some(incoming) = self.incoming.as_mut() else {
             return Poll::Ready(None);
         };

@@ -389,7 +389,7 @@ fn data_stream(
                         Err(Box::new(BodyTooLarge) as BoxError)
                     }
                     Ok(chunk) if gate.over(chunk.len()) => Err(Box::new(HeaderTooLong) as BoxError),
-                    other => other.map_err(|e| Box::new(e) as BoxError),
+                    other => other,
                 };
                 if let Ok(chunk) = &item {
                     read += chunk.len() as u64;

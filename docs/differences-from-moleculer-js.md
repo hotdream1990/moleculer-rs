@@ -7,8 +7,6 @@ are not. For moving a service over, see [replacing-a-js-service.md](replacing-a-
 
 - **Hot reload**, `SERVICEDIR`, `.env` files and `moleculer-runner`: services are compiled in. The variables
   of the runner are read by [`from_env`](environment-variables.md).
-- **Embedding the gateway** in another HTTP server (moleculer-web's `server: false` and `express()`): the
-  gateway runs its own server.
 - **GraphQL**: there is no counterpart of moleculer-apollo-server.
 - **WebSockets** in the gateway (moleculer-web has none either; that is moleculer-io).
 - **Tracing exporters** `Jaeger` and the dd-trace based `Datadog`. For Jaeger use the OpenTelemetry bridge,
@@ -24,6 +22,9 @@ are not. For moving a service over, see [replacing-a-js-service.md](replacing-a-
 
 ## Works differently
 
+- The gateway in another HTTP server: `Settings::server(false)` and `GatewayHandle::serve` in place of
+  moleculer-web's `server: false` and `express()`; see
+  [its README](../crates/moleculer-rs-web/README.md#in-a-server-of-your-own).
 - Services are `#[service]` blocks or `Service` values, not schema objects. Methods are plain Rust methods.
 - Params are JSON values or a struct of yours; results of `call` are JSON values.
 - Nothing is logged until you set up a subscriber (`init_logging`, feature `logging`).

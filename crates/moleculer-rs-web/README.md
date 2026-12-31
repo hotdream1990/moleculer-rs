@@ -169,6 +169,29 @@ impl Feed {
 }
 ```
 
+## In a server of your own
+
+`Settings::server(false)` opens no port. Your server then gives the requests to `GatewayHandle::serve`, so the gateway can share a port with other handlers, such as a WebSocket endpoint, and sit under your own layers. With axum:
+
+```rust,ignore
+let gateway = ApiGateway::new(Settings::default().server(false).route(route));
+let handle = gateway.handle();
+let broker = ServiceBroker::builder().service(gateway).build();
+broker.start().await?;
+
+let app = axum::Router::new()
+    .route("/health", get(|| async { "ok" }))
+    .fallback(move |ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request| {
+        let gateway = handle.clone();
+        async move { gateway.serve(req, Some(peer)).await }
+    })
+    .into_make_service_with_connect_info::<SocketAddr>();
+axum::serve(listener, app).await?;
+broker.stop().await?;
+```
+
+Every setting of the routes works as before. The connections are your server's: the port, TLS, HTTP/2, header timeouts and what happens to open connections on stop are set there. Until the broker has started, and after it has stopped, the answer is a 503.
+
 ## Compression
 
 Responses are sent as they are unless compression is set, on the gateway, a route or the static files:

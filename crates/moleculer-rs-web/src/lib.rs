@@ -59,8 +59,15 @@ mod static_http;
 mod tls;
 mod upload;
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::SocketAddr,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+};
 
+use bytes::Bytes;
+use hyper::body::{Body, Frame, SizeHint};
 use moleculer_rs_core::{Result, Service};
 
 // The types of these crates are in the API: `HeaderMap` in the hooks, `Level` in the settings.
@@ -164,11 +171,52 @@ impl GatewayHandle {
         self.0.add_route(route, to_bottom, None).await
     }
 
+    /// Answers a request that a server of yours received (moleculer-web's `express()`), so the
+    /// gateway can share a port with other handlers; turn its own server off with
+    /// [`Settings::server`]. `remote` is the address of the client, for the rate limits and hooks.
+    ///
+    /// The answer is a 503 while the broker is not running. Your server keeps its own connections:
+    /// their timeouts, TLS and closing them on stop are up to it.
+    pub async fn serve<B>(
+        &self,
+        req: http::Request<B>,
+        remote: Option<SocketAddr>,
+    ) -> http::Response<ResponseBody>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        self.0.serve(req, remote).await.map(ResponseBody)
+    }
+
     /// Removes the route of that name, else the one of that path; tells whether there was one.
     pub fn remove_route(&self, name_or_path: &str) -> bool {
         let gateway = &self.0.gateway;
         gateway.remove_route(Some(name_or_path), None)
             || gateway.remove_route(None, Some(name_or_path))
+    }
+}
+
+/// The body of a response of [`GatewayHandle::serve`].
+pub struct ResponseBody(server::Out);
+
+impl Body for ResponseBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<std::io::Result<Frame<Bytes>>>> {
+        Pin::new(&mut self.0).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.0.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.0.size_hint()
     }
 }
 
