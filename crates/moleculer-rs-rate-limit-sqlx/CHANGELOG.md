@@ -4,6 +4,12 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.7.4](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-rate-limit-sqlx-v0.7.3...moleculer-rs-rate-limit-sqlx-v0.7.4) - 2026-12-31
+
+### Other
+
+- updated the following local packages: moleculer-rs-web
+
 ## [0.7.3](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-rate-limit-sqlx-v0.7.2...moleculer-rs-rate-limit-sqlx-v0.7.3) - 2026-12-30
 
 ### Other

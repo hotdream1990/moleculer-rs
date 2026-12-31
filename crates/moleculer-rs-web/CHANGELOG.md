@@ -4,6 +4,17 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [1.5.0](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-web-v1.4.3...moleculer-rs-web-v1.5.0) - 2026-12-31
+
+### Added
+
+- *(moleculer-rs-web)* serve the gateway from a server of the application
+
+### Other
+
+- *(moleculer-rs-web)* end server-sent event streams when the broker stops
+- changelog sections of the versions released on 2026-12-26 by hand
+
 ## [1.4.3](https://github.com/hotdream1990/moleculer-rs/compare/moleculer-rs-web-v1.4.2...moleculer-rs-web-v1.4.3) - 2026-12-30
 
 ### Other
